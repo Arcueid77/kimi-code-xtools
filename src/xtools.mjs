@@ -5,6 +5,9 @@ import { createRemoteSidebar } from './remote-sidebar.mjs';
 import { installCrossDeviceSearch } from './cross-device-search.mjs';
 import { remoteHostOrigin, remoteIdOrigin } from './remote-identity.mjs';
 import { createRemoteTerminal } from './remote-terminal.mjs';
+import { watchReleaseReload } from './desktop-update.mjs';
+import { installRemoteSessionUrls, sessionIdAtPath } from './remote-session-url.mjs';
+import { groupRemoteProjects } from './project-groups.mjs';
 
 const app = document.querySelector('#app');
 const sidebarSearch = '.sidebar-actions > button.search';
@@ -68,6 +71,7 @@ let followingNativeState = false;
 let tooltipId = 0;
 const meter = createTpsMeter(schedule);
 observeKapSocket(window, meter);
+installRemoteSessionUrls(window);
 const remote = installRemoteAdapter(window, { observeFrame: (data) => meter.observe(data), onChange: schedule });
 const terminal = createRemoteTerminal({
   storage: window.localStorage,
@@ -84,7 +88,7 @@ function activeSession() {
 }
 
 function terminalContext() {
-  const routeId = window.location.pathname.match(/^\/sessions\/([^/]+)$/)?.[1];
+  const routeId = sessionIdAtPath(window.location.pathname);
   const route = remoteIdOrigin(routeId);
   const active = remoteIdOrigin(activeSession());
   const workspace = store('kimi.workspaces')?.visibleWorkspace?.hostId;
@@ -280,6 +284,8 @@ function syncProjectPicker(row, standalone, view, selected) {
   const ghost = row.querySelector('button.ws-ghost');
   if (!ghost) row.querySelector('.xtools-empty-project-picker')?.remove();
   const menu = ghost ? emptyProjectMenu(row, ghost) : row.querySelector(projectMenu);
+  const hosts = store('kimi.hosts');
+  if (menu && hosts) groupRemoteProjects(menu, store('kimi.workspaces').workspacesView, hosts.hosts, (id) => hosts.blocked(id));
   const add = menu?.querySelector(ghost ? '.xtools-add-project' : nativeAddProject);
   if (!add) return;
   let option = menu.querySelector('.xtools-no-project');
@@ -380,7 +386,7 @@ if (app) {
     if (records.some((record) => {
       if (record.type === 'attributes') return true;
       const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-      if (target?.closest(localeText)) return true;
+      if (target?.closest(`${localeText}, .ws-list`)) return true;
       return [...record.addedNodes, ...record.removedNodes].some((node) =>
         node.nodeType === Node.ELEMENT_NODE && (node.matches(hostElements) || node.querySelector(hostElements)));
     })) schedule();
@@ -389,7 +395,9 @@ if (app) {
   uiObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
   window.addEventListener('popstate', schedule);
   document.addEventListener('visibilitychange', schedule);
+  document.addEventListener('input', (event) => { if (event.target?.closest('.ws-search')) schedule(); });
   remote.start();
+  watchReleaseReload(window, remote.releaseStatus);
   installCrossDeviceSearch(document, { search: remote.search, openSession: remote.openSession, language, cachedMatches: cachedSearchMatches });
   schedule();
 }

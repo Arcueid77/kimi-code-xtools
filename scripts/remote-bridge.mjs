@@ -1,11 +1,13 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { desktopAccount, desktopInstances, kimiDirectory, RelayConnection, relayPath, RemoteError } from './remote-auth.mjs';
+import { releaseStatus, startReleaseMonitor } from './release-updater.mjs';
+import { writeJson } from './update-state.mjs';
 
 export const bridgeVersion = 1;
 const rendererOrigin = 'app://renderer';
@@ -52,15 +54,9 @@ async function bodyOf(req, limit = requestLimit) {
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
 
-async function publish(path, value) {
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
-  await rename(temporary, path);
-}
-
 export async function startRemoteBridge({
   directory = kimiDirectory(), stateDir = bridgeDirectory(), loadAccount = () => desktopAccount(directory),
-  relay = new RelayConnection(directory), Socket = WebSocket,
+  relay = new RelayConnection(directory), Socket = WebSocket, build, monitorUpdates = false,
 } = {}) {
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const lockFile = join(stateDir, 'bridge.pid');
@@ -158,7 +154,13 @@ export async function startRemoteBridge({
     const disconnect = new AbortController();
     res.once('close', () => { if (!res.writableEnded) disconnect.abort(); });
     try {
-      if (req.url === '/health' && req.method === 'GET') return json(res, 200, { version: bridgeVersion, rendererAt });
+      if (req.url === '/health' && req.method === 'GET') return json(res, 200, {
+        version: bridgeVersion, build, rendererAt, releaseUpdates: monitorUpdates,
+      });
+      if (req.method === 'GET' && (req.url === '/updates' || req.url.startsWith('/updates?'))) {
+        const loadedRepair = new URL(req.url, 'http://localhost').searchParams.get('repair');
+        return json(res, 200, await releaseStatus(stateDir, build, loadedRepair));
+      }
       if (req.url === '/shutdown' && req.method === 'POST') {
         json(res, 200, { stopping: true });
         res.once('finish', () => { void close(); });
@@ -247,7 +249,8 @@ export async function startRemoteBridge({
     server.listen(0, '127.0.0.1', resolveReady);
   });
   const endpoint = { version: bridgeVersion, port: server.address().port, secret, pid: process.pid };
-  await publish(endpointFile, endpoint);
+  await writeJson(endpointFile, endpoint);
+  const stopUpdates = monitorUpdates ? startReleaseMonitor(stateDir) : () => {};
   const monitor = setInterval(() => {
     if (browserSockets.size) void state().catch(() => closeStreams());
     else if (cached) void desktopInstances(directory).then((records) => {
@@ -258,6 +261,7 @@ export async function startRemoteBridge({
   async function close() {
     if (closing) return;
     closing = true;
+    stopUpdates();
     clearInterval(monitor);
     for (const socket of browserSockets) socket.terminate();
     socketServer.close();
@@ -271,7 +275,8 @@ export async function startRemoteBridge({
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
-    const bridge = await startRemoteBridge({});
+    const [stateDir, build] = process.argv.slice(2);
+    const bridge = await startRemoteBridge({ stateDir, build, monitorUpdates: process.platform === 'win32' });
     if (bridge) for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void bridge.close(); });
   } catch {
     console.error('XTools Remote Control bridge could not start.');

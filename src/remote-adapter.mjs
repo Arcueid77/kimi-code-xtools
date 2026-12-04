@@ -1,5 +1,6 @@
 import { originalBody, originalPath, remoteHost, remoteHostOrigin, remoteIdOrigin, tagRemote } from './remote-identity.mjs';
 import { searchAcrossDevices } from './cross-device-search.mjs';
+import { sessionIdAtPath, sessionPath } from './remote-session-url.mjs';
 
 const protocol = 'xtools.bearer.';
 const api = '/api/v1';
@@ -125,7 +126,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
 
   function closeRemoteView() {
     const current = new URL(window.location.href);
-    if (!remoteIdOrigin(decodeURIComponent(current.pathname.split('/').at(-1)))) return;
+    if (!remoteIdOrigin(sessionIdAtPath(current.pathname))) return;
     current.pathname = '/';
     current.hash = '';
     window.history.replaceState(null, '', current);
@@ -550,7 +551,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
 
   function openSession(id) {
     const location = new URL(window.location.href);
-    location.pathname = `/sessions/${encodeURIComponent(id)}`;
+    location.pathname = sessionPath(window, id);
     location.hash = '';
     window.history.pushState(null, '', location);
     window.dispatchEvent(new window.PopStateEvent('popstate'));
@@ -559,6 +560,10 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
   return {
     describe: () => ({ status, inventory, selection: selection(), hosts: remoteKinds(), snapshots }),
     refresh,
+    releaseStatus: async (loadedRepair) => (await bridge(
+      loadedRepair ? `/updates?${new URLSearchParams({ repair: loadedRepair })}` : '/updates',
+      { signal: AbortSignal.timeout(3_000) },
+    )).json(),
     start() {
       if (timer) return;
       void refresh();
@@ -574,7 +579,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
         const host = remoteHost(inventory.account, device);
         snapshots.delete(host);
         const current = new URL(window.location.href);
-        if (remoteIdOrigin(decodeURIComponent(current.pathname.split('/').at(-1)))?.host === host) closeRemoteView();
+        if (remoteIdOrigin(sessionIdAtPath(current.pathname))?.host === host) closeRemoteView();
       }
       window.localStorage.setItem(`${selectionKey}.${inventory.account}`, JSON.stringify([...selected]));
       report();

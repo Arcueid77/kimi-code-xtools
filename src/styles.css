@@ -249,6 +249,10 @@
 }
 .xtools-rc-help { margin: 4px 6px; }
 .xtools-rc-native-row { display: none !important; }
+.xtools-rc-project-source { display: none !important; }
+.xtools-rc-project-group-button::before { content: '›'; flex: none; }
+.xtools-rc-project-group-button[aria-expanded="true"]::before { transform: rotate(90deg); }
+.xtools-rc-project-group-items { padding-inline-start: var(--space-3, 12px); }
 .xtools-rc-active:not(.xtools-rc-terminal-ready) .chat-header .ch-terminal { display: none; }
 .xtools-rc-scope {
   min-width: 0;

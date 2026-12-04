@@ -1,42 +1,38 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { bridgeRequest, liveBridge, readBridgeEndpoint, writeAtomic } from './update-state.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const name = 'KimiCodeXToolsRemote';
+const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs'];
 
 export function isWindowsDesktop(renderer) {
   return process.platform === 'win32' && existsSync(join(dirname(dirname(renderer)), 'Kimi Code.exe'));
 }
 
-function profileDirectory() { return join(homedir(), '.kimi-code-xtools', 'remote'); }
+export function profileDirectory() { return join(homedir(), '.kimi-code-xtools', 'remote'); }
 
-async function getEndpoint() {
-  try {
-    const info = JSON.parse(await readFile(join(profileDirectory(), 'endpoint.json'), 'utf8'));
-    if (info?.version !== 1 || !Number.isInteger(info.port) || info.port < 1 || info.port > 65535 ||
-        typeof info.secret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(info.secret)) return null;
-    return info;
-  } catch { return null; }
-}
-
-function control(endpoint, path, method = 'GET') {
-  return fetch(`http://127.0.0.1:${endpoint.port}${path}`, {
-    method, signal: AbortSignal.timeout(1_200), redirect: 'error',
-    headers: { origin: 'app://renderer', authorization: `Bearer ${endpoint.secret}` },
-  });
+export async function bridgeStatus(base = profileDirectory()) {
+  return (await liveBridge(base))?.health ?? null;
 }
 
 export async function bridgeReady() {
-  const endpoint = await getEndpoint();
-  return Boolean(endpoint && (await control(endpoint, '/health').catch(() => null))?.ok);
+  return Boolean(await bridgeStatus());
+}
+
+export function npmCli() {
+  const candidate = process.env.npm_execpath;
+  if (candidate && existsSync(candidate)) return realpathSync(candidate);
+  const bundled = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  return existsSync(bundled) ? realpathSync(bundled) : null;
 }
 
 function getWs() {
@@ -44,8 +40,8 @@ function getWs() {
   try {
     return dirname(require.resolve('ws/package.json'));
   } catch {
-    const npm = process.env.npm_execpath;
-    if (!npm || !existsSync(npm)) throw new Error('请从源码目录运行 npm ci，再安装 XTools。');
+    const npm = npmCli();
+    if (!npm) throw new Error('请从源码目录运行 npm ci，再安装 XTools。');
     execFileSync(process.execPath, [npm, 'ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'], {
       cwd: project, stdio: 'inherit', windowsHide: true,
     });
@@ -55,43 +51,117 @@ function getWs() {
 
 function quote(command) { return `"${command}"`; }
 
-export async function installBridge() {
-  const base = profileDirectory();
+function background(file, args) {
+  const child = spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: true });
+  child.on('error', () => {});
+  child.unref();
+  return child;
+}
+
+const windowsStartup = {
+  register(loader) {
+    execFileSync('reg.exe', ['add', key, '/v', name, '/t', 'REG_SZ', '/d', `wscript.exe ${quote(loader)}`, '/f'],
+      { windowsHide: true, stdio: 'ignore' });
+  },
+  unregister() {
+    try { execFileSync('reg.exe', ['delete', key, '/v', name, '/f'], { windowsHide: true, stdio: 'ignore' }); } catch {}
+  },
+  restart(loader) { background('wscript.exe', [loader]); },
+};
+
+async function stopBridge(base, endpoint) {
+  await bridgeRequest(endpoint, '/shutdown', 'POST').catch(() => {});
+  for (let tries = 0; tries < 35; tries += 1) {
+    if ((await readBridgeEndpoint(base))?.secret !== endpoint.secret) return;
+    await delay(100);
+  }
+  throw new Error('现有 XTools 后台未能退出。');
+}
+
+async function waitForBridge(base, matches = () => true) {
+  for (let tries = 0; tries < 60; tries += 1) {
+    const live = await liveBridge(base);
+    if (live && matches(live)) return live;
+    await delay(100);
+  }
+  throw new Error('XTools 后台未在规定时间内就绪。');
+}
+
+export async function installBridge({ base = profileDirectory(), startup = windowsStartup } = {}) {
   mkdirSync(base, { recursive: true, mode: 0o700 });
   if (realpathSync(base) !== base) throw new Error('XTools 后台目录指向其他位置。');
   const ws = getWs();
-  const scripts = ['remote-auth.mjs', 'remote-bridge.mjs'];
-  const modules = scripts.map((name) => readFileSync(join(project, 'scripts', name)));
+  const modules = helperFiles.map((file) => readFileSync(join(project, 'scripts', file)));
   const revision = createHash('sha256').update(Buffer.concat([...modules, readFileSync(join(ws, 'package.json'))])).digest('hex').slice(0, 16);
   const deployment = join(base, 'versions', revision);
-  mkdirSync(join(deployment, 'node_modules', 'ws'), { recursive: true, mode: 0o700 });
-  if (!realpathSync(deployment).startsWith(base + '\\')) throw new Error('XTools 后台版本路径无效。');
-  for (const [index, name] of scripts.entries()) writeFileSync(join(deployment, name), modules[index], { mode: 0o600 });
-  cpSync(ws, join(deployment, 'node_modules', 'ws'), { recursive: true });
+  mkdirSync(deployment, { recursive: true, mode: 0o700 });
+  if (realpathSync(deployment) !== deployment) throw new Error('XTools 后台版本路径无效。');
+  for (const [index, file] of helperFiles.entries()) {
+    const target = join(deployment, file);
+    if (!existsSync(target)) writeFileSync(target, modules[index], { flag: 'wx', mode: 0o600 });
+    else if (!readFileSync(target).equals(modules[index])) throw new Error(`XTools 后台文件内容不匹配：${file}`);
+  }
+  const dependency = join(deployment, 'node_modules', 'ws');
+  mkdirSync(dependency, { recursive: true, mode: 0o700 });
+  if (realpathSync(dependency) !== dependency) throw new Error('XTools 后台依赖目录指向其他位置。');
+  cpSync(ws, dependency, { recursive: true, force: false });
 
   const entry = join(deployment, 'remote-bridge.mjs');
   const loader = join(base, 'run-remote.vbs');
-  const command = `${quote(process.execPath)} ${quote(entry)}`;
-  writeFileSync(loader, `Set shell = CreateObject("WScript.Shell")\r\nshell.Run "${command.replaceAll('"', '""')}", 0, False\r\n`, { mode: 0o600 });
-  execFileSync('reg.exe', ['add', key, '/v', name, '/t', 'REG_SZ', '/d', `wscript.exe ${quote(loader)}`, '/f'], { windowsHide: true, stdio: 'ignore' });
+  const oldLoader = await readFile(loader).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  const command = [process.execPath, entry, base, revision].map(quote).join(' ');
+  const script = `\uFEFFSet shell = CreateObject("WScript.Shell")\r\nshell.Run "${command.replaceAll('"', '""')}", 0, False\r\n`;
+  const prior = await liveBridge(base);
+  let child;
+  let retired = false;
+  let registered = false;
+  let changed = false;
 
-  const prior = await getEndpoint();
-  if (prior) {
-    await control(prior, '/shutdown', 'POST').catch(() => {});
-    for (let tries = 0; tries < 20 && (await getEndpoint())?.secret === prior.secret; tries += 1) await delay(100);
+  async function rollback() {
+    if (changed) {
+      if (oldLoader) await writeAtomic(loader, oldLoader);
+      else await unlink(loader);
+    }
+    if (registered && !oldLoader) startup.unregister();
+    if (child) {
+      const current = await readBridgeEndpoint(base);
+      if (current?.pid === child.pid) await stopBridge(base, current);
+      else if (child.exitCode === null) child.kill();
+    }
+    if ((retired || child) && oldLoader) {
+      startup.restart(loader);
+      await waitForBridge(base, ({ health }) => !prior?.health.build || health.build === prior.health.build);
+    }
   }
-  const child = spawn(process.execPath, [entry], { detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
-  for (let tries = 0; tries < 25; tries += 1) {
-    const endpoint = await getEndpoint();
-    if (endpoint && (await control(endpoint, '/health').catch(() => null))?.ok) return;
-    await delay(100);
+
+  try {
+    if (prior?.health.build !== revision) {
+      if (prior) {
+        await stopBridge(base, prior.endpoint);
+        retired = true;
+      }
+      child = background(process.execPath, [entry, base, revision]);
+      await waitForBridge(base, ({ endpoint, health }) => endpoint.pid === child.pid && health.build === revision);
+    }
+    startup.register(loader);
+    registered = true;
+    await writeAtomic(loader, Buffer.from(script, 'utf16le'));
+    changed = true;
+    return { revision, rollback, dependency };
+  } catch (error) {
+    try { await rollback(); } catch (failure) {
+      throw new Error(`${error.message} 恢复原后台失败：${failure.message}`);
+    }
+    throw error;
   }
-  throw new Error('XTools 已加载入口，但远控后台未能启动。');
 }
 
 export async function uninstallBridge() {
-  try { execFileSync('reg.exe', ['delete', key, '/v', name, '/f'], { windowsHide: true, stdio: 'ignore' }); } catch {}
-  const endpoint = await getEndpoint();
-  if (endpoint) await control(endpoint, '/shutdown', 'POST').catch(() => {});
+  windowsStartup.unregister();
+  const base = profileDirectory();
+  const current = await liveBridge(base);
+  if (current) await stopBridge(base, current.endpoint);
 }

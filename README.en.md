@@ -64,3 +64,27 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 | `npm run desktop:uninstall` | Restores the original startup entry. Restart the client after removal. |
 
 For a custom install directory, append `-- --app "installation path"` to the command.
+
+### GitHub Release updates
+
+Install this version of XTools, then enable updates from the source directory. For a custom Desktop installation, append `--app "installation directory"` after `enable`.
+
+```powershell
+npm run desktop:update -- enable
+```
+
+The Windows sign-in helper uses your existing gh and Git sign-in to check the repository's latest stable Release every six hours. Each Release tag is fetched into a separate checkout under `.kimi-code-xtools\remote\updates\releases` in your user directory. Windows requests administrator approval when it needs to write to a protected Desktop installation.
+
+Open windows reload after the installation is confirmed. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
+
+| Command | Purpose |
+| --- | --- |
+| `npm run desktop:update -- check` | Check for a stable Release now. |
+| `npm run desktop:update -- status` | Show the installed Release, check status, or failure reason. |
+| `npm run desktop:update -- disable` | Disable future automatic checks. |
+
+### Repair after Kimi Code updates
+
+Each installation keeps an offline copy outside the Desktop directory. When a Kimi Code update replaces the XTools entry or its assets, the helper restores the last installed version after the new Desktop assets settle. This recovery runs independently of GitHub Release checks.
+
+If the status says the repair is waiting for a refresh, reopen Kimi Code or navigate to **New Session** before pressing Ctrl+R. See `npm run desktop:update -- status` for the installed Release and repair state.

@@ -22,6 +22,8 @@ TPS 按最近一次模型请求的输出 Token 数和流式生成耗时计算。
 
 远程主机使用当前登录账号。主机上的 Kimi Code Desktop 需保持运行并开启远程控制。文件和任务保留在会话所属主机。[远控维护说明](docs/remote-control.md)
 
+新建会话的项目选择器先列出本地项目，再按主机分组显示远端项目。
+
 终端可以绑定 SSH 别名、`user@host` 或带端口的 `ssh://user@host:port`。从会话右上角打开终端，或使用 Ctrl + 反引号。Windows 主机打开其默认 SSH Shell，其他主机有项目路径时从该目录启动。清空 SSH 地址并保存即可解除绑定。
 
 ## 安装
@@ -64,3 +66,27 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 | `npm run desktop:uninstall` | 恢复原始启动入口。卸载后重启客户端。 |
 
 自定义安装目录也可用于检查与卸载。在命令末尾追加 `-- --app "安装目录"`。
+
+### GitHub Release 自动更新
+
+安装这版 XTools 后，在源码目录启用自动更新。自定义安装目录可在 `enable` 后追加 `--app "安装目录"`。
+
+```powershell
+npm run desktop:update -- enable
+```
+
+Windows 登录后台使用现有的 gh 和 Git 登录，每 6 小时检查一次当前仓库的最新正式 Release。更新按 tag 拉取到用户目录下的 `.kimi-code-xtools\remote\updates\releases`。Windows 保护的客户端目录会在需要写入时请求管理员授权。
+
+安装确认后，打开的窗口会加载新版，远端会话会回到原来的主机和会话。客户端关闭时，下次打开会直接加载新版。
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm run desktop:update -- check` | 立即检查正式 Release。 |
+| `npm run desktop:update -- status` | 查看已安装的 Release、检查状态或失败原因。 |
+| `npm run desktop:update -- disable` | 关闭后续自动检查。 |
+
+### Kimi Code 升级后的自动修复
+
+每次安装都会在客户端目录外保存离线缓存。Kimi Code 升级完成后，后台发现 XTools 的入口或资源缺失，就从缓存恢复上次安装的版本。离线修复独立于 GitHub Release 检查。
+
+如果状态显示「已修复，待刷新」，当前窗口可能还没有加载 XTools。可以正常退出并重开 Kimi Code，或先切到「新建会话」再按 Ctrl+R。已安装的版本和修复状态均可通过 `npm run desktop:update -- status` 查看。
