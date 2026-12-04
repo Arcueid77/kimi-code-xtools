@@ -3,10 +3,10 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import test from 'node:test';
-import { createFeatureManager } from '../src/feature-manager.mjs';
+import { createFeatureManager, createScope } from '../src/feature-manager.mjs';
 import { featurePreset, setFeatureMode } from '../src/feature-config.mjs';
 import { createPatchManager } from '../src/patch-manager.mjs';
-import { installRemoteAdapter, nativeAccountDevices } from '../src/remote-adapter.mjs';
+import { createRemoteAdapter, installRemoteAdapter, nativeAccountDevices } from '../src/remote-adapter.mjs';
 import { startControlHost } from '../scripts/control-host.mjs';
 import { doctor } from '../scripts/desktop-doctor.mjs';
 import { runDesktop, setDesktopSafe } from '../scripts/desktop.mjs';
@@ -199,10 +199,48 @@ test('the control service stays usable without starting RC, and hard safe mode s
   assert.equal((await (await post('/features/remote')).json()).remoteActive, false);
   assert.equal(starts, 1);
   assert.equal(closes, 1);
+  assert.equal((await (await post('/features', featurePreset())).json()).remoteActive, false);
+  const reopens = await Promise.all([post('/features/remote'), post('/features/remote')]);
+  for (const response of reopens) assert.equal((await response.json()).remoteActive, true);
+  assert.equal(starts, 2);
   assert.equal((await post('/features/safe')).status, 200);
   await host.close();
+  assert.equal(closes, 2);
   assert.equal(await isSafeMode(base), true);
   assert.equal(await startControlHost({ stateDir: base, startBridge }), null);
+});
+
+test('remote activation keeps retrying until the maintenance host accepts it', async () => {
+  let allowStart = false;
+  let attempts = 0;
+  let stateReads = 0;
+  const window = {
+    location: { href: 'app://renderer/?kimi_origin=http://127.0.0.1:3000' },
+    localStorage: { getItem: () => null, setItem() {} },
+    async fetch(input) {
+      const path = new URL(input.url ?? input).pathname;
+      if (path === '/api/v1/hosts') return Response.json({ code: 0, data: { hosts: [] } });
+      if (path === '/api/v1/fs:home') return Response.json({ data: { home: 'C:/Profile' } });
+      if (path === '/api/v1/fs:content') return Response.json({ version: 1, port: 4000, secret: 'x'.repeat(43) });
+      if (path === '/features/remote') { attempts += 1; return Response.json({ remoteActive: allowStart }); }
+      if (path === '/state') { stateReads += 1; return Response.json({ account: 'account', devices: [] }); }
+      throw new Error('Unexpected request');
+    },
+  };
+  const adapter = createRemoteAdapter(window);
+  const scope = createScope();
+  adapter.startCore(scope, false);
+  await adapter.refresh(true);
+  assert.equal(adapter.describe().status, 'bridge-unavailable');
+  assert.equal(stateReads, 0);
+
+  allowStart = true;
+  await adapter.refresh(true);
+  await adapter.refresh(true);
+  assert.equal(adapter.describe().status, 'ready');
+  assert.equal(attempts, 2);
+  assert.equal(stateReads, 2);
+  await scope.dispose();
 });
 
 test('hard safe CLI lifecycle restores the native entry independently of the UI and doctor detects missing assets', async (context) => {

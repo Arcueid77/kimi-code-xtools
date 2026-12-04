@@ -1,7 +1,9 @@
-const lists = new WeakMap();
+import { icon } from './native-ui.mjs';
+
+const lists = new Map();
 const sourceClass = 'xtools-rc-project-source';
 
-export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel) {
+export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel, nativeUi) {
   const list = menu.querySelector('.ws-list');
   if (!list) return;
   const query = menu.querySelector('.ws-search input')?.value.trim() ?? '';
@@ -27,7 +29,7 @@ export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel)
     const container = menu.ownerDocument.createElement('div');
     container.className = 'xtools-rc-project-groups';
     list.append(container);
-    state = { container, expanded: new Set(), sources: new Map() };
+    state = { container, expanded: new Set(), sources: new Map(), views: [] };
     lists.set(list, state);
   }
   const next = new Set(projects.map(({ row }) => row));
@@ -42,12 +44,14 @@ export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel)
     row.classList.add(sourceClass);
     if (!row.disabled) row.disabled = true;
   }
-  const signature = JSON.stringify([query, projects.map(({ host, row, disabled }) =>
+  const signature = JSON.stringify([query, nativeUi.has('MenuItem'), projects.map(({ host, row, disabled }) =>
     [host.id, host.name, row.dataset.xtoolsWorkspace, row.textContent, row.getAttribute('aria-selected'), disabled])]);
   const rows = projects.map(({ row }) => row);
   if (state.signature === signature && rows.every((row, i) => state.rows[i] === row)) return;
   state.signature = signature;
   state.rows = rows;
+  for (const view of state.views) view.dispose();
+  state.views.length = 0;
   state.container.replaceChildren();
   state.container.hidden = projects.length === 0;
 
@@ -61,14 +65,12 @@ export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel)
     const document = menu.ownerDocument;
     const group = document.createElement('div');
     group.dataset.xtoolsProjectHost = host.id;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'ui-menu-item xtools-rc-project-group-button';
-    button.textContent = host.name || host.host;
+    const title = host.name || host.host;
+    const heading = document.createElement('div');
     const body = document.createElement('div');
     body.className = 'xtools-rc-project-group-items';
     body.setAttribute('role', 'group');
-    body.setAttribute('aria-label', host.name || host.host);
+    body.setAttribute('aria-label', title);
     const copies = items.map(({ row, path, disabled }) => {
       const copy = row.cloneNode(true);
       copy.classList.remove(sourceClass);
@@ -81,32 +83,50 @@ export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel)
       body.append(copy);
       return { copy, disabled };
     });
+    let view;
+    let fallback;
     const show = (open) => {
       body.hidden = !open;
-      button.setAttribute('aria-expanded', String(open));
+      fallback?.setAttribute('aria-expanded', String(open));
       for (const { copy, disabled } of copies) copy.disabled = !open || disabled;
+      view?.update();
     };
-    button.addEventListener('click', (event) => {
+    const toggle = (event) => {
       event.stopPropagation();
       const open = body.hidden;
       if (open) state.expanded.add(host.id);
       else state.expanded.delete(host.id);
       show(open);
-    });
+    };
     show(Boolean(query) || state.expanded.has(host.id));
-    group.append(button, body);
+    group.append(heading, body);
     state.container.append(group);
+    if (nativeUi.has('MenuItem')) {
+      view = nativeUi.mount(heading, (api) => api.vnode(api.MenuItem, {
+        class: 'xtools-rc-project-group-button', role: 'button', expanded: !body.hidden, onClick: toggle,
+      }, { default: () => [icon(api, body.hidden ? 'chevron-right' : 'chevron-down'), title] }));
+    }
+    if (view) state.views.push(view);
+    else {
+      fallback = document.createElement('button');
+      fallback.type = 'button';
+      fallback.className = 'ui-menu-item xtools-rc-project-group-button xtools-project-menu-item';
+      fallback.textContent = title;
+      fallback.addEventListener('click', toggle);
+      heading.append(fallback);
+      show(!body.hidden);
+    }
   }
 }
 
-export function clearProjectGroups(root, blocked) {
-  for (const list of root.querySelectorAll('.ws-list')) {
-    const state = lists.get(list);
-    if (!state) continue;
+export function clearProjectGroups(root, blocked, detachedOnly = false) {
+  for (const [list, state] of lists) {
+    if (detachedOnly && root.contains(list)) continue;
     for (const [row, host] of state.sources) {
       row.classList.remove(sourceClass);
       row.disabled = blocked(host);
     }
+    for (const view of state.views) view.dispose();
     state.container.remove();
     lists.delete(list);
   }

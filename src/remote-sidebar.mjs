@@ -1,10 +1,13 @@
-import { remoteHost, remoteIdOrigin } from './remote-identity.mjs';
+import { remoteIdOrigin } from './remote-identity.mjs';
+import { icon } from './native-ui.mjs';
 
 const messages = {
   zh: {
     title: '远程主机', manage: '管理', refresh: '刷新', connect: '选择要接入的远程主机',
-    offline: '离线', ready: '在线', loading: '正在加载…', noDevices: '暂无可接入的设备',
-    failure: '无法连接远控后台', terminal: '终端', ssh: 'SSH 地址', save: '保存', cancel: '取消',
+    offline: '离线', online: '在线', disconnected: '未连接', unknown: '状态未知',
+    lastOnline: '上次在线', lastOffline: '上次离线', loading: '正在加载…', noDevices: '暂无可接入的设备',
+    connecting: '正在获取设备…', failure: '远控后台未连接', terminal: '终端', ssh: 'SSH 地址', save: '保存', cancel: '取消',
+    loadFailed: '未能加载项目和会话', empty: '暂无项目和会话', noCache: '暂无缓存', retry: '重试',
     invalidSsh: '请输入 SSH 别名、user@host 或 ssh://user@host:port。',
     cached: (time) => `上次缓存 ${time}`,
     nativeUnavailable: '当前客户端的管理控件不可用。',
@@ -12,8 +15,10 @@ const messages = {
   },
   en: {
     title: 'Remote hosts', manage: 'Manage', refresh: 'Refresh', connect: 'Select remote hosts to connect',
-    offline: 'Offline', ready: 'Online', loading: 'Loading…', noDevices: 'No devices to connect',
-    failure: 'Remote Control is unavailable', terminal: 'Terminal', ssh: 'SSH address', save: 'Save', cancel: 'Cancel',
+    offline: 'Offline', online: 'Online', disconnected: 'Disconnected', unknown: 'Status unknown',
+    lastOnline: 'Last seen online', lastOffline: 'Last seen offline', loading: 'Loading…', noDevices: 'No devices to connect',
+    connecting: 'Finding devices…', failure: 'Remote Control is disconnected', terminal: 'Terminal', ssh: 'SSH address', save: 'Save', cancel: 'Cancel',
+    loadFailed: 'Could not load projects and chats', empty: 'No projects or chats', noCache: 'No cached projects or chats', retry: 'Retry',
     invalidSsh: 'Enter an SSH alias, user@host, or ssh://user@host:port.',
     cached: (time) => `Last cached at ${time}`,
     nativeUnavailable: 'The native device controls are unavailable on this Desktop build.',
@@ -44,6 +49,28 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
     return api.vnode(api.Button, { variant: 'ghost', size: 'xs', ...props }, { default: () => label });
   }
 
+  function statusBadge(api, device, label) {
+    const last = device.lastStatus === 'online' ? label.lastOnline : device.lastStatus === 'offline' ? label.lastOffline : '';
+    return api.vnode('span', { class: 'xtools-rc-status', 'data-device-status': device.status }, [
+      api.vnode('span', { class: 'xtools-rc-current-status' }, label[device.status]),
+      last ? api.vnode('span', { class: 'xtools-rc-last-status' }, last) : null,
+    ]);
+  }
+
+  function feedback(api, message, { loading = false, retry, cached } = {}) {
+    const h = api.vnode;
+    return h('div', { class: 'xtools-rc-feedback', role: 'status' }, [
+      h('div', { class: 'xtools-rc-feedback-content' }, [
+        loading && api.Spinner ? h(api.Spinner, { size: 'sm' }) : null,
+        h('span', null, message),
+        retry ? nativeButton(api, labels().retry, { onClick: retry }) : null,
+      ]),
+      cached ? h('span', { class: 'xtools-rc-cache-note' }, cached) : null,
+    ]);
+  }
+
+  function loadDevice(host) { void adapter.load(host).catch(() => {}); }
+
   function createManager({ close } = {}) {
     const root = element('div', 'xtools-rc-manager-mount');
     let editing;
@@ -63,22 +90,20 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
     function renderView(api) {
       const state = adapter.describe();
       const label = labels();
-      const devices = state.inventory?.devices ?? [];
+      const { devices } = state;
       const h = api.vnode;
       const rows = [h('p', { class: 'xtools-rc-help' }, label.connect)];
       for (const device of devices) {
-        const host = remoteHost(state.inventory.account, device.id);
-        const selected = state.selection.includes(device.id);
-        const online = state.status === 'ready' && device.online;
+        const { hostId: host, selected, status } = device;
         const binding = terminal.targetFor(host);
-        rows.push(h('div', { class: 'xtools-rc-device', key: device.id }, [
+        rows.push(h('div', { class: 'xtools-rc-device', key: device.id, 'data-xtools-device': host }, [
           h(api.Checkbox, {
-            modelValue: selected, label: device.name, title: device.name, class: 'xtools-rc-device-choice',
+            modelValue: selected, disabled: state.status !== 'ready', label: device.name, title: device.name, class: 'xtools-rc-device-choice',
             'onUpdate:modelValue': (value) => {
               adapter.select(device.id, value);
               if (value) {
                 collapsed.delete(host);
-                if (online) void adapter.load(host).catch(() => {});
+                if (status === 'online') loadDevice(host);
               } else if (editing === host) {
                 editing = undefined;
                 editorButton = undefined;
@@ -87,7 +112,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
               schedule();
             },
           }, { default: () => device.name }),
-          h('span', { class: 'xtools-rc-status' }, online ? label.ready : label.offline),
+          statusBadge(api, device, label),
           selected && terminal.available ? nativeButton(api, h('span', { class: 'xtools-rc-terminal-label' }, label.terminal), {
             class: 'xtools-rc-terminal-edit', icon: 'terminal', title: binding ?? label.ssh,
             'data-bound': binding ? '' : undefined, 'aria-expanded': editing === host,
@@ -122,14 +147,14 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
           if (invalid) rows.push(h('p', { class: 'xtools-rc-help', role: 'alert' }, label.invalidSsh));
         }
       }
-      if (state.status !== 'ready' || !devices.length) rows.push(h('p', { class: 'xtools-rc-help' },
-        state.status === 'ready' ? label.noDevices : state.status === 'idle' ? label.loading :
-          state.status === 'login-required' ? label.login : label.failure));
-      rows.push(nativeButton(api, label.refresh, { onClick: () => void adapter.refresh(true) }));
+      if (state.status !== 'ready' || !devices.length) rows.push(feedback(api,
+        state.status === 'ready' ? label.noDevices : state.status === 'idle' ? label.connecting :
+          state.status === 'login-required' ? label.login : label.failure, { loading: state.status === 'idle' }));
+      rows.push(nativeButton(api, label.refresh, { disabled: state.checking, onClick: () => void adapter.refresh(true) }));
       const controls = h('div', { class: 'xtools-rc-manager', role: 'group', 'aria-label': label.title }, rows);
       return close ? h(api.Menu, {
         id: 'xtools-rc-sidebar-manager', role: 'dialog', 'aria-label': label.title, class: 'xtools-rc-manager-menu',
-        onVnodeMounted: ({ el }) => el?.querySelector('.ui-check__input, .ui-button')?.focus(),
+        onVnodeMounted: ({ el }) => el?.querySelector('.ui-check__input:not([disabled]), .ui-button:not([disabled])')?.focus(),
         onKeydown(event) {
           if (event.key !== 'Escape' || event.isComposing) return;
           event.preventDefault();
@@ -166,6 +191,34 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
     header?.querySelector('.xtools-rc-manage')?.focus();
     schedule();
   } });
+  const popover = typeof sidebarManager.root.showPopover === 'function';
+  if (popover) {
+    sidebarManager.root.setAttribute('popover', 'auto');
+    sidebarManager.root.classList.add('xtools-rc-manager-popover');
+    sidebarManager.root.addEventListener('toggle', (event) => {
+      if (event.newState === 'closed' && managing) { managing = false; schedule(); }
+    });
+  }
+
+  function positionManager() {
+    const anchor = header?.querySelector('.xtools-rc-manage');
+    if (!popover || !anchor) return;
+    const doc = anchor.ownerDocument;
+    const { width, right, top } = header.getBoundingClientRect();
+    const viewport = doc.documentElement;
+    const panelWidth = Math.min(Math.max(width + 16, 210), viewport.clientWidth - 16);
+    const left = right + panelWidth + 4 <= viewport.clientWidth ? right + 4 : Math.max(8, right - panelWidth);
+    const panel = sidebarManager.root;
+    panel.style.width = `${panelWidth}px`;
+    panel.style.left = `${left}px`;
+    panel.style.top = `${Math.max(8, Math.min(top, viewport.clientHeight - panel.offsetHeight - 8))}px`;
+  }
+
+  function dismissManager() {
+    if (!managing) return;
+    managing = false;
+    schedule();
+  }
 
   function renderScope(state, app) {
     const id = activeSession();
@@ -186,7 +239,8 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
   }
 
   function restore(row, order) {
-    row.classList.remove('xtools-rc-native-grouped', 'xtools-rc-host-collapsed');
+    row.removeAttribute('data-xtools-rc-host-row');
+    row.removeAttribute('data-xtools-rc-host-collapsed');
     row.style.order = order;
   }
 
@@ -204,32 +258,34 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
     }
     for (const row of keyboardRows) if (!focusable.has(row)) {
       row.removeAttribute('tabindex');
-      row.classList.remove('xtools-rc-keyboard-row');
+      row.removeAttribute('data-xtools-rc-keyboard-row');
       keyboardRows.delete(row);
     }
     for (const row of focusable) if (!row.hasAttribute('tabindex')) {
       row.tabIndex = 0;
-      row.classList.add('xtools-rc-keyboard-row');
+      row.toggleAttribute('data-xtools-rc-keyboard-row', true);
       keyboardRows.add(row);
     }
   }
 
   function clearList() {
+    managing = false;
     sidebarManager.dispose();
     headerView?.dispose();
     headerView = undefined;
     header?.remove();
     header = undefined;
-    for (const { heading, note } of headings.values()) {
-      heading.remove();
-      note.remove();
+    for (const { root, view } of headings.values()) {
+      view?.dispose();
+      root.remove();
     }
     headings.clear();
     for (const [row, order] of decorated) restore(row, order);
     decorated.clear();
     updateRowFocus([]);
     list?.removeEventListener('keydown', onRowKey);
-    list?.classList.remove('xtools-rc-grouped');
+    list?.removeEventListener('scroll', dismissManager);
+    list?.removeAttribute('data-xtools-rc-grouped');
   }
 
   function render(app) {
@@ -240,19 +296,21 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       clearList();
       list = target;
       list?.addEventListener('keydown', onRowKey);
+      list?.addEventListener('scroll', dismissManager);
     }
     if (!list) return;
     if (account !== state.inventory?.account) {
       account = state.inventory?.account;
       collapsed.clear();
     }
-    list.classList.add('xtools-rc-grouped');
+    // Vue replaces the native class string when the projects section is folded.
+    list.toggleAttribute('data-xtools-rc-grouped', true);
     if (!header) {
       header = element('section', 'xtools-rc-sidebar');
       header.style.order = '10';
       const top = element('div', 'xtools-rc-section-head');
       header.append(top);
-      const renderHeader = (api) => api.vnode('div', { class: 'xtools-rc-device' }, [
+      const renderHeader = (api) => [
         api.vnode('span', { class: 'xtools-rc-section-title' }, labels().title),
         nativeButton(api, labels().manage, {
           class: 'xtools-rc-manage', 'aria-haspopup': 'dialog', 'aria-expanded': managing,
@@ -262,7 +320,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
             schedule();
           },
         }),
-      ]);
+      ];
       list.append(header);
       headerView = nativeUi.mount(top, renderHeader);
       if (!headerView) text(top, labels().title);
@@ -275,9 +333,16 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
     if (managing) {
       if (sidebarManager.root.parentElement !== header) header.append(sidebarManager.root);
       sidebarManager.render();
+      if (popover) {
+        if (!sidebarManager.root.matches(':popover-open')) {
+          sidebarManager.root.showPopover();
+          sidebarManager.root.querySelector('.ui-check__input:not([disabled]), .ui-button:not([disabled])')?.focus();
+        }
+        positionManager();
+      }
     } else if (sidebarManager.root.isConnected) sidebarManager.dispose();
 
-    const groups = new Map(state.hosts.map((host, index) => [host.id, { host, index, rows: [] }]));
+    const groups = new Map(state.devices.filter((device) => device.selected).map((device, index) => [device.hostId, { device, index, rows: [] }]));
     const sessions = new Map((store('kimi.sessions')?.sessions ?? []).map((session) => [session.id, session]));
     for (const row of list.querySelectorAll(':scope > :is([data-ws-id], [data-session-id], .done-group)')) {
       const id = row.dataset.wsId ?? row.dataset.sessionId ?? row.querySelector('[data-session-id]')?.dataset.sessionId;
@@ -290,49 +355,60 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       restore(row, order);
       decorated.delete(row);
     }
-    for (const [id, { heading, note }] of headings) if (!groups.has(id)) {
-      heading.remove();
-      note.remove();
+    for (const [id, { root, view }] of headings) if (!groups.has(id)) {
+      view?.dispose();
+      root.remove();
       headings.delete(id);
     }
-    for (const [id, { host, index, rows }] of groups) {
-      let { heading, note } = headings.get(id) ?? {};
-      if (!heading) {
-        heading = element('button', 'xtools-rc-host-heading');
-        heading.type = 'button';
-        heading.dataset.xtoolsHost = id;
-        heading.append(element('span', 'xtools-rc-device-name'), element('span', 'xtools-rc-status'));
-        heading.addEventListener('click', () => {
-          if (collapsed.has(id)) collapsed.delete(id);
-          else collapsed.add(id);
-          if (!collapsed.has(id) && adapter.describe().hosts.some((item) => item.id === id && item.status === 'ready')) {
-            void adapter.load(id).catch(() => {});
-          }
-          schedule();
-        });
-        note = element('p', 'xtools-rc-cache-note');
-        headings.set(id, { heading, note });
-        list.append(heading, note);
-      }
+    for (const [id, { device, index, rows }] of groups) {
       const open = !collapsed.has(id);
-      const label = labels();
-      const cached = state.snapshots.get(id);
-      heading.style.order = String(20 + index * 2);
-      note.style.order = heading.style.order;
-      heading.setAttribute('aria-expanded', String(open));
-      text(heading.firstElementChild, host.name);
-      text(heading.lastElementChild, host.status === 'ready' ? label.ready : label.offline);
-      note.hidden = !open || !cached || host.status === 'ready';
-      const cachedText = note.hidden ? '' : label.cached(new Date(cached.updatedAt).toLocaleTimeString(language() === 'zh' ? 'zh-CN' : 'en'));
-      text(note, cachedText);
-      heading.title = cachedText || host.name;
+      let card = headings.get(id);
+      if (!card) {
+        card = { root: element('div', 'xtools-rc-host') };
+        headings.set(id, card);
+        list.append(card.root);
+      }
+      card.device = device;
+      card.cache = state.snapshots.get(id);
+      card.root.style.order = String(20 + index * 2);
+      if (card.view) card.view.update();
+      else card.view = nativeUi.mount(card.root, (api) => renderHost(api, card));
       for (const row of rows) {
         if (!decorated.has(row)) decorated.set(row, row.style.order);
         row.style.order = String(21 + index * 2);
-        row.classList.add('xtools-rc-native-grouped');
-        row.classList.toggle('xtools-rc-host-collapsed', !open);
+        row.setAttribute('data-xtools-rc-host-row', id);
+        row.toggleAttribute('data-xtools-rc-host-collapsed', !open);
       }
     }
+  }
+
+  function renderHost(api, { device, cache }) {
+    const h = api.vnode;
+    const label = labels();
+    const { hostId, status, load } = device;
+    const open = !collapsed.has(hostId);
+    const cached = cache && status !== 'online' ? label.cached(new Date(cache.updatedAt).toLocaleTimeString(language() === 'zh' ? 'zh-CN' : 'en')) : '';
+    const controls = [h(api.MenuItem ?? api.Button, {
+      class: 'xtools-rc-host-heading', role: 'button', variant: 'ghost', 'data-xtools-host': hostId,
+      title: cached || device.name, expanded: open, 'aria-expanded': open,
+      onClick() {
+        if (open) collapsed.add(hostId);
+        else {
+          collapsed.delete(hostId);
+          if (status === 'online') loadDevice(hostId);
+        }
+        schedule();
+      },
+    }, { default: () => [icon(api, open ? 'chevron-down' : 'chevron-right'),
+      h('span', { class: 'xtools-rc-device-name' }, device.name), statusBadge(api, device, label)] })];
+    if (open && status !== 'online') {
+      controls.push(h('p', { class: 'xtools-rc-cache-note' }, cached || label.noCache));
+    } else if (open && (load === 'loading' || load === 'idle')) {
+      controls.push(feedback(api, label.loading, { loading: true }));
+    } else if (open && load === 'failed') {
+      controls.push(feedback(api, label.loadFailed, { retry: () => loadDevice(hostId) }));
+    } else if (open && cache?.projects.length === 0 && cache.chats.length === 0) controls.push(feedback(api, label.empty));
+    return controls;
   }
 
   return { render, createManager, dispose(app) {

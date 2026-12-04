@@ -51,7 +51,7 @@ const words = {
   },
 };
 
-export function createFeaturePage(document, api, language) {
+export function createFeaturePage(document, api, language, nativeUi) {
   const definitions = new Map(featureDefinitions.map((feature) => [feature.id, feature]));
   const root = document.createElement('div');
   const summary = document.createElement('div');
@@ -64,6 +64,7 @@ export function createFeaturePage(document, api, language) {
   const output = document.createElement('pre');
   output.className = 'xtools-feature-diagnostics';
   const rows = new Map();
+  const buttons = [];
   let updated = '';
   let note = '';
 
@@ -72,6 +73,7 @@ export function createFeaturePage(document, api, language) {
     node.type = 'button';
     node.className = 'xtools-workspace-button';
     node.addEventListener('click', action);
+    buttons.push({ node, action });
     return node;
   }
 
@@ -93,7 +95,7 @@ export function createFeaturePage(document, api, language) {
   profile.append(profileLabel, preset);
   const recommended = button(() => { note = ''; void api.preset('standard'); });
   const probe = button(() => { note = ''; void api.probe(); });
-  const disable = button(() => { note = 'explainRestart'; void api.disableAll(); });
+  const disable = button(() => { note = ''; void api.disableAll(); });
   const safe = button(async () => { if (!(await api.safe())) { note = 'failedSafe'; render(); } });
   summary.className = 'xtools-feature-actions';
   summary.append(profile, recommended, probe, disable);
@@ -129,7 +131,7 @@ export function createFeaturePage(document, api, language) {
     const zh = language() === 'zh';
     const copy = words[zh ? 'zh' : 'en'];
     const key = JSON.stringify([value, zh, note]);
-    if (updated === key) return;
+    if (updated === key && (!nativeUi.available || buttons.every(({ view }) => view))) return;
     updated = key;
     profileLabel.textContent = copy.profile;
     preset.value = value.settings.profile;
@@ -156,6 +158,12 @@ export function createFeaturePage(document, api, language) {
     const { desktopVersion, bundle, bundleHash, revision, terminal } = value.boot;
     output.textContent = JSON.stringify({ desktopVersion, bundle, bundleHash, revision, terminal,
       profile: value.settings.profile, features: value.states, hookConflicts: value.hookConflicts }, null, 2);
+    for (const entry of buttons) {
+      if (!entry.view) entry.view = nativeUi.replace(entry.node, 'Button', (ui) => ui.vnode(ui.Button, {
+        size: 'sm', variant: 'secondary', onClick: entry.action,
+      }, { default: () => entry.node.textContent }));
+      else entry.view.update();
+    }
   }
-  return { root, diagnostics, render };
+  return { root, diagnostics, render, dispose() { for (const { view } of buttons) view?.dispose(); } };
 }

@@ -79,6 +79,7 @@ export function createRemoteAdapter(window, {
   const pages = new Map();
   const snapshots = new Map();
   const refreshed = new Map();
+  const failedLoads = new Set();
   const operations = new Map();
   const synthetic = new WeakSet();
   let localHosts = [];
@@ -86,7 +87,7 @@ export function createRemoteAdapter(window, {
   let sessions;
   let attachments;
   let searchScope;
-  let activation;
+  let bridgeActive = false;
   let inventory;
   let pending;
   let status = 'idle';
@@ -104,12 +105,28 @@ export function createRemoteAdapter(window, {
     } catch { return []; }
   }
 
-  function remoteKinds() {
+  function deviceViews() {
     if (!inventory || capability === 'superseded') return [];
-    const selected = selection().map((id) => inventory.devices.find((device) => device.id === id) ?? { id, name: id, online: false });
-    return selected.map((device) => ({
-      id: remoteHost(inventory.account, device.id), name: device.name, host: 'Remote Control', enabled: true,
-      status: device.online && status === 'ready' ? 'ready' : 'disconnected',
+    const selected = new Set(selection());
+    const devices = new Map(inventory.devices.map((device) => [device.id, device]));
+    return [...new Set([...devices.keys(), ...selected])].map((id) => {
+      const device = devices.get(id);
+      const hostId = remoteHost(inventory.account, id);
+      const lastStatus = device ? (device.online ? 'online' : 'offline') : 'unknown';
+      return {
+        id, hostId, name: device?.name ?? id, listed: Boolean(device), selected: selected.has(id),
+        status: status === 'ready' ? lastStatus : 'disconnected',
+        lastStatus: status !== 'ready' && device ? lastStatus : undefined,
+        version: device?.version, platform: device?.platform,
+        load: refreshed.has(hostId) ? 'loading' : failedLoads.has(hostId) ? 'failed' : snapshots.has(hostId) ? 'loaded' : 'idle',
+      };
+    });
+  }
+
+  function remoteKinds(devices = deviceViews()) {
+    return devices.filter((device) => device.selected).map((device) => ({
+      id: device.hostId, name: device.name, host: 'Remote Control', enabled: true,
+      status: device.status === 'online' ? 'ready' : 'disconnected',
       remote_version: device.version, remote_platform: device.platform,
     }));
   }
@@ -139,6 +156,7 @@ export function createRemoteAdapter(window, {
     for (const socket of connections) socket.close();
     snapshots.clear();
     refreshed.clear();
+    failedLoads.clear();
     operations.clear();
     pages.clear();
     if (leave) closeRemoteView();
@@ -170,7 +188,8 @@ export function createRemoteAdapter(window, {
     const scope = core;
     if (!scope || capability === 'superseded') return;
     if (!force && Date.now() - lastCheck < 8_000) return;
-    pending ??= (async () => {
+    if (pending) return pending;
+    const request = (async () => {
       lastCheck = Date.now();
       const priorOnline = new Set(eligible().map((host) => host.id));
       try {
@@ -181,10 +200,11 @@ export function createRemoteAdapter(window, {
           if (native.status === 404 || native.status === 405) checkHosts(null);
           if (!native.ok || !checkHosts((await native.json()).data)) return;
         }
-        if (!legacy && !activation) {
-          activation = control.activate().catch(() => null);
-          await activation;
+        if (!legacy && !bridgeActive) {
+          const result = await control.activate();
           if (core !== scope || capability === 'superseded') return;
+          if (!result.remoteActive) throw new Error('bridge-unavailable');
+          bridgeActive = true;
         }
         const response = await bridge(force ? '/state?refresh=1' : '/state');
         const payload = await response.json();
@@ -203,10 +223,19 @@ export function createRemoteAdapter(window, {
         setStatus(['bridge-unavailable', 'desktop-unavailable', 'login-required', 'permission-denied', 'version-unsupported',
           'relay-unavailable'].includes(error.message) ? error.message : 'connection-lost');
         if (status === 'login-required') { clearRemote(true); inventory = undefined; }
-        if (status === 'bridge-unavailable') activation = undefined;
+        if (status === 'bridge-unavailable' || error.name === 'TypeError' || error.name === 'TimeoutError') {
+          bridgeActive = false;
+          transport.clear();
+        }
       }
       report();
-    })().finally(() => { pending = undefined; });
+    })().finally(() => {
+      if (pending !== request) return;
+      pending = undefined;
+      onChange();
+    });
+    pending = request;
+    onChange();
     return pending;
   }
 
@@ -555,26 +584,36 @@ export function createRemoteAdapter(window, {
 
   async function load(host, more = false) {
     const scope = sessions;
-    if (!scope || capability === 'superseded') return;
+    if (!scope || !eligible().some((item) => item.id === host)) return;
     if (refreshed.has(host)) return refreshed.get(host);
-    const pending = (async () => {
-      const prior = snapshots.get(host);
-      const token = more ? prior?.next : undefined;
-      if (more && !token) return;
-      const path = `/sessions?${new URLSearchParams({ archived: 'false', page_size: '50', ...(token ? { page_token: token } : {}) })}`;
+    const prior = snapshots.get(host);
+    const token = more ? prior?.next : undefined;
+    if (more && !token) return;
+    const path = `/sessions?${new URLSearchParams({ archived: 'false', page_size: '50', ...(token ? { page_token: token } : {}) })}`;
+    failedLoads.delete(host);
+    const request = (async () => {
       try {
         const [projects, chats] = await Promise.all(['/workspaces', path].map(async (part) => {
           const response = await proxy(host, part, remoteRequest(part));
-          if (!response.ok) throw new Error('remote-connection-lost');
-          return (await response.json()).data;
+          const { code, data } = await response.json();
+          if (!response.ok || code !== 0 || !Array.isArray(data?.items)) throw new Error('remote-list-unavailable');
+          return data;
         }));
-        if (sessions !== scope || !remoteKinds().some((item) => item.id === host)) return;
-        snapshots.set(host, { projects: projects.items ?? [], chats: more ? combineRecords(prior?.chats ?? [], chats.items) : chats.items,
+        if (sessions !== scope || refreshed.get(host) !== request) return;
+        snapshots.set(host, { projects: projects.items, chats: more ? combineRecords(prior?.chats ?? [], chats.items) : chats.items,
           updatedAt: Date.now(), next: chats.next_page_token });
-      } finally { onChange(); }
-    })().finally(() => refreshed.delete(host));
-    refreshed.set(host, pending);
-    return pending;
+      } catch (error) {
+        if (sessions === scope && refreshed.get(host) === request) failedLoads.add(host);
+        throw error;
+      }
+    })().finally(() => {
+      if (refreshed.get(host) !== request) return;
+      refreshed.delete(host);
+      onChange();
+    });
+    refreshed.set(host, request);
+    onChange();
+    return request;
   }
 
   function openSession(id) {
@@ -588,7 +627,10 @@ export function createRemoteAdapter(window, {
 
   return {
     control,
-    describe: () => ({ status, inventory, selection: selection(), hosts: remoteKinds(), snapshots, capability }),
+    describe() {
+      const devices = deviceViews();
+      return { status, inventory, devices, selection: selection(), checking: Boolean(pending), hosts: remoteKinds(devices), snapshots, capability };
+    },
     refresh,
     releaseStatus: control.releaseStatus,
     checkForUpdate: control.checkForUpdate,
@@ -603,7 +645,7 @@ export function createRemoteAdapter(window, {
       scope.own(() => {
         if (core !== scope) return;
         core = undefined;
-        activation = undefined;
+        bridgeActive = false;
         pending = undefined;
         inventory = undefined;
         setStatus('idle');
@@ -626,8 +668,10 @@ export function createRemoteAdapter(window, {
         pages.clear();
         operations.clear();
         refreshed.clear();
+        failedLoads.clear();
         onSessionsClosed();
       });
+      report();
       for (const host of eligible()) void load(host.id).catch(() => {});
     },
     startAttachments(scope) {
@@ -642,17 +686,19 @@ export function createRemoteAdapter(window, {
     },
     resetCapability() {
       capability = 'unknown';
-      activation = undefined;
+      bridgeActive = false;
       if (core) void refresh(true);
     },
     select(device, enabled) {
-      if (!sessions || !inventory?.devices.some((entry) => entry.id === device)) return;
+      if (!sessions || !inventory || (enabled && !inventory.devices.some((entry) => entry.id === device))) return;
       const selected = new Set(selection());
       if (enabled) selected.add(device);
       else {
         selected.delete(device);
         const host = remoteHost(inventory.account, device);
         snapshots.delete(host);
+        refreshed.delete(host);
+        failedLoads.delete(host);
         const current = new URL(window.location.href);
         if (remoteIdOrigin(sessionIdAtPath(current.pathname))?.host === host) closeRemoteView();
       }

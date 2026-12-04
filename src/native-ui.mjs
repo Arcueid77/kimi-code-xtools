@@ -1,3 +1,6 @@
+export const nativeComponents = ['Checkbox', 'Button', 'Input', 'Menu'];
+export const nativeVisuals = ['Icon', 'IconButton', 'MenuItem', 'Spinner', 'Switch'];
+
 export function createNativeUi(window, root, manifest) {
   let api;
   let pending;
@@ -5,16 +8,18 @@ export function createNativeUi(window, root, manifest) {
     if (!manifest) return false;
     pending ??= (async () => {
       try {
-        const components = ['Checkbox', 'Button', 'Input', 'Menu'];
-        const names = ['createApp', 'vnode', ...components];
+        const names = ['createApp', 'vnode', ...nativeComponents, ...nativeVisuals];
         const entries = await Promise.all(names.map(async (name) => {
-          const { file, symbol } = manifest[name];
-          if (!/^[\w.-]+\.js$/.test(file) || !/^[\w$]+$/.test(symbol)) throw new Error('native-ui-manifest');
-          return [name, (await import(new URL(`/assets/${file}`, window.location.href).href))[symbol]];
+          const { file, symbol } = manifest[name] ?? {};
+          if (!/^[\w.-]+\.js$/.test(file) || !/^[\w$]+$/.test(symbol)) return [name, undefined];
+          try {
+            const imported = (await import(new URL(`/assets/${file}`, window.location.href).href))[symbol];
+            return [name, nativeVisuals.includes(name) && imported?.__name !== name ? undefined : imported];
+          } catch { return [name, undefined]; }
         }));
         const loaded = Object.fromEntries(entries);
         if (typeof loaded.createApp !== 'function' || typeof loaded.vnode !== 'function' ||
-            components.some((name) => loaded[name]?.__name !== name)) return false;
+            nativeComponents.some((name) => loaded[name]?.__name !== name)) return false;
         api = loaded;
         return true;
       } catch { return false; }
@@ -33,5 +38,19 @@ export function createNativeUi(window, root, manifest) {
     return { update: () => instance.$forceUpdate(), dispose: () => view.unmount() };
   }
 
-  return { load, mount, get available() { return Boolean(api); } };
+  function replace(original, component, render) {
+    if (!original?.parentNode || !api?.[component]) return null;
+    const anchor = original.ownerDocument.createElement('span');
+    anchor.className = 'xtools-native-control';
+    original.replaceWith(anchor);
+    const view = mount(anchor, render);
+    if (!view) { anchor.replaceWith(original); return null; }
+    return { update: view.update, dispose() { view.dispose(); anchor.replaceWith(original); } };
+  }
+
+  return { load, mount, replace, has: (name) => Boolean(api?.[name]), get available() { return Boolean(api); } };
+}
+
+export function icon(api, name, size = 'sm', props = {}) {
+  return api.Icon ? api.vnode(api.Icon, { name, size, 'aria-hidden': 'true', ...props }) : null;
 }

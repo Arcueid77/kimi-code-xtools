@@ -1,5 +1,5 @@
 import { createTpsMeter, observeKapSocket } from './tps.mjs';
-import { findStandaloneWorkspace, openStandaloneSession, standaloneRoot } from './workspace.mjs';
+import { findStandaloneWorkspace, hasStandaloneDefaultName, isRemoteStandaloneWorkspace, openStandaloneSession, standaloneRoot } from './workspace.mjs';
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
 import { installCrossDeviceSearch } from './cross-device-search.mjs';
@@ -13,8 +13,8 @@ import { createFeatureManager, createScope, defineFeature } from './feature-mana
 import { createPatchManager } from './patch-manager.mjs';
 import { featureDefinitions, featurePreset, normalizeFeatures, setFeatureMode } from './feature-config.mjs';
 import { kapOrigin } from './local-control.mjs';
-import { createNativeUi } from './native-ui.mjs';
-const sidebarSearch = '.sidebar-actions > button.search';
+import { createNativeUi, icon } from './native-ui.mjs';
+const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
 const composerToolbar = '.toolbar-right';
 const contextUsage = '.ctx-group';
 const modelPicker = 'button.model-pill[aria-haspopup="menu"]';
@@ -24,6 +24,8 @@ const nativeAddProject = ':scope > .ui-menu-item[role="button"]:not(.xtools-no-p
 const localeText = '.sidebar-actions .search-input, .ws-ghost, .ws-panel > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker, projectRow, projectMenu, '.ws-ghost',
   '.session-list-panel', '.chat-header'].join(', ');
+const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .done-group, .gh';
+const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search'];
 const copy = {
   zh: {
     noProject: '不关联项目', chooseProject: '选择项目',
@@ -50,10 +52,15 @@ export function createFeatureRuntime(window, app, boot, initial) {
   let manager;
   let stored = true;
   let sync = Promise.resolve();
+  let savingPreferences;
   let standaloneScope;
   let meter;
   let frame;
   const originalNames = new Map();
+  const standaloneControls = new Map();
+  let entryIcon;
+  let entryNode;
+  let entrySizing;
 
   function language() {
     const locale = app?.__vue_app__?.config?.globalProperties?.$i18n?.locale ?? document.documentElement.lang;
@@ -81,6 +88,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
   let opening = false;
   let lastError = false;
   let tooltipId = 0;
+  let nativeFeedPending = false;
   const patches = createPatchManager(window, {
     onError: (id, reason) => manager?.runtimeError(id, reason),
     onHealthy: (id) => manager?.healthy(id),
@@ -114,7 +122,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
   const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule, terminal, nativeUi, store });
   const remoteManager = remoteSidebar.createManager();
   const workspacePage = createWorkspacePage({
-    app, language, remote: { ...control, refresh: remote.refresh }, manager: remoteManager,
+    app, language, nativeUi, remote: { ...control, refresh: remote.refresh }, manager: remoteManager,
     onChange: schedule,
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation') }),
     openStandalone: openNewChat,
@@ -278,7 +286,8 @@ export function createFeatureRuntime(window, app, boot, initial) {
     if (!picker) {
       picker = document.createElement('details');
       picker.className = 'xtools-empty-project-picker';
-      picker.innerHTML = '<summary></summary><div class="xtools-empty-project-menu"></div>';
+      picker.innerHTML = '<summary class="ws-chip" role="button"></summary><div class="xtools-empty-project-menu"></div>';
+      for (const name of nativeAdd.getAttributeNames()) if (name.startsWith('data-v-')) picker.firstElementChild.setAttribute(name, '');
       const add = button('ui-menu-item xtools-project-menu-item xtools-add-project', '', () => {
         picker.open = false;
         nativeAdd.click();
@@ -327,15 +336,21 @@ export function createFeatureRuntime(window, app, boot, initial) {
     const menu = ghost ? emptyProjectMenu(row, ghost) : row.querySelector(projectMenu);
     const add = menu?.querySelector(ghost ? '.xtools-add-project' : nativeAddProject);
     if (!add) return;
-    let option = menu.querySelector('.xtools-no-project');
-    if (!option) {
-      option = button('ui-menu-item xtools-project-menu-item xtools-no-project', '', (event) => {
+    let control = standaloneControls.get(menu);
+    if (!control) {
+      const choose = (event) => {
         event.stopPropagation();
         if (ghost) menu.parentElement.open = false;
-        else if (chip?.getAttribute('aria-expanded') === 'true') chip.click();
-        if (option.getAttribute('aria-pressed') !== 'true') void openNewChat();
-      });
-      option.innerHTML = `
+        else {
+          const trigger = row.querySelector('button.ws-chip:not(.ws-ghost)');
+          if (trigger?.getAttribute('aria-expanded') === 'true') trigger.click();
+        }
+        if (!control.selected) void openNewChat();
+      };
+      const slot = document.createElement('div');
+      slot.className = 'xtools-native-control xtools-no-project-slot';
+      const fallback = button('ui-menu-item xtools-project-menu-item xtools-no-project', '', choose);
+      fallback.innerHTML = `
         <svg class="xtools-no-project-icon" width="16" height="16" viewBox="0 0 16 16" fill="none"
           stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.5"/><path d="m4.2 11.8 7.6-7.6"/>
@@ -345,11 +360,22 @@ export function createFeatureRuntime(window, app, boot, initial) {
           stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="m3 8 3 3 7-7"/>
         </svg>`;
+      slot.append(fallback);
+      control = { slot, fallback, choose };
+      standaloneControls.set(menu, control);
     }
-    if (add.nextElementSibling !== option) add.after(option);
-    option.disabled = opening;
-    option.setAttribute('aria-pressed', String(selected));
-    option.querySelector('.xtools-no-project-label').textContent = text().noProject;
+    if (add.nextElementSibling !== control.slot) add.after(control.slot);
+    control.selected = selected;
+    if (!control.view) control.view = nativeUi.replace(control.fallback, 'MenuItem', (api) => api.vnode(api.MenuItem, {
+      class: 'xtools-no-project', role: 'button', selected: control.selected, disabled: opening,
+      'aria-pressed': control.selected, onClick: control.choose,
+    }, { icon: () => icon(api, 'message'), default: () => text().noProject }));
+    if (control.view) control.view.update();
+    else {
+      control.fallback.disabled = opening;
+      control.fallback.setAttribute('aria-pressed', String(selected));
+      control.fallback.querySelector('.xtools-no-project-label').textContent = text().noProject;
+    }
 
     if (!standalone || !view) return;
     for (const nativeOption of menu.querySelectorAll('.ws-row')) {
@@ -367,10 +393,19 @@ export function createFeatureRuntime(window, app, boot, initial) {
 
   function renderShell() {
     const search = app.querySelector(sidebarSearch);
+    if (entryNode && !entryNode.isConnected) {
+      entryIcon?.dispose();
+      entrySizing?.disconnect();
+      entryIcon = undefined;
+      entryNode = undefined;
+    }
     if (search && !search.nextElementSibling?.classList.contains('xtools-entry')) {
       let entry = search.parentElement.querySelector('.xtools-entry');
       if (!entry) {
-        entry = button('xtools-entry', '', () => {
+        entry = search.cloneNode(false);
+        for (const name of entry.getAttributeNames()) if (name.startsWith('aria-') || name === 'title') entry.removeAttribute(name);
+        entry.classList.add('xtools-entry');
+        entry.addEventListener('click', () => {
           workspacePage.toggle();
           schedule();
         });
@@ -380,10 +415,24 @@ export function createFeatureRuntime(window, app, boot, initial) {
             <path d="M4 7h9m4 0h3M4 17h3m4 0h9"/>
             <circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>
           </svg>
-          <span class="xtools-entry-label">XTools</span>`;
+          `;
+        const label = search.querySelector('.search-input')?.cloneNode(false) ?? document.createElement('span');
+        label.classList.add('search-input');
+        label.textContent = 'XTools';
+        entry.append(label);
       }
       search.after(entry);
+      entryNode = entry;
+      entrySizing?.disconnect();
+      const resize = () => { entry.style.minBlockSize = window.getComputedStyle(search).blockSize; };
+      resize();
+      if (typeof window.ResizeObserver === 'function') {
+        entrySizing = new window.ResizeObserver(resize);
+        entrySizing.observe(search);
+      }
     }
+    if (!entryIcon && entryNode) entryIcon = nativeUi.replace(entryNode.querySelector('.xtools-entry-icon'), 'Icon',
+      (api) => icon(api, 'sliders', 'md', { class: 'xtools-entry-icon' }));
 
     workspacePage.render();
     const entry = app.querySelector('.xtools-entry');
@@ -392,29 +441,43 @@ export function createFeatureRuntime(window, app, boot, initial) {
   }
 
   function renderStandalone() {
+    clearStandaloneControls(true);
     const workspaces = store('kimi.workspaces');
     if (!workspaces) return;
     const standalone = findStandaloneWorkspace(workspaces, standaloneRoot(workspaces.fsHome));
     const groupName = text().standaloneGroup;
-    if (standalone && standalone.name !== groupName &&
-        (standalone.name === standalone.root.split(/[\\/]/).filter(Boolean).at(-1) ||
-          Object.values(copy).some((labels) => labels.standaloneGroup === standalone.name))) {
-      if (!originalNames.has(standalone.id)) originalNames.set(standalone.id, standalone.name);
-      workspaces.applyWorkspaceRename(standalone.id, groupName);
+    for (const workspace of workspaces.workspaces) {
+      if (workspace !== standalone && !isRemoteStandaloneWorkspace(workspace)) continue;
+      const { id, name } = workspace;
+      if (name === groupName || (!hasStandaloneDefaultName(workspace) &&
+          !Object.values(copy).some((labels) => labels.standaloneGroup === name))) continue;
+      const prior = originalNames.get(id);
+      originalNames.set(id, { name: prior && prior.applied === name ? prior.name : name, applied: groupName });
+      workspaces.applyWorkspaceRename(id, groupName);
     }
     const view = standalone && workspaces.workspacesView.find((entry) => entry.id === standalone.id);
     const selected = standalone !== undefined && standalone.id === workspaces.activeWorkspaceId;
     for (const row of app.querySelectorAll(projectRow)) syncProjectPicker(row, standalone, view, selected);
   }
 
+  function clearStandaloneControls(detachedOnly = false) {
+    for (const [menu, control] of standaloneControls) {
+      if (detachedOnly && app.contains(menu)) continue;
+      control.view?.dispose();
+      control.slot.remove();
+      standaloneControls.delete(menu);
+    }
+  }
+
   function renderRemoteGroups() {
     const hosts = store('kimi.hosts');
     const workspaces = store('kimi.workspaces');
     const t = app.__vue_app__?.config?.globalProperties?.$t;
+    clearProjectGroups(app, (id) => Boolean(hosts?.blocked?.(id)), true);
     if (hosts && workspaces) {
       for (const menu of app.querySelectorAll(projectMenu)) {
         groupRemoteProjects(menu, workspaces.workspacesView, hosts.hosts, (id) => hosts.blocked(id),
-          t && typeof hosts.workspacePathLabel === 'function' ? (entry) => hosts.workspacePathLabel(entry, t) : undefined);
+          t && typeof hosts.workspacePathLabel === 'function' ? (entry) => hosts.workspacePathLabel(entry, t) : undefined, nativeUi);
       }
     }
     app.classList.toggle('xtools-rc-active', Boolean(remoteIdOrigin(activeSession())));
@@ -438,31 +501,33 @@ export function createFeatureRuntime(window, app, boot, initial) {
   function nativeRemoteFeed(scope) {
     let signature;
     let ready = new Set();
-    let pending = false;
     return scope.guard(async () => {
       const hostStore = store('kimi.hosts');
       const workspaces = store('kimi.workspaces');
       const sessions = store('kimi.sessionList');
-      if (pending || typeof hostStore?.load !== 'function' || typeof workspaces?.loadWorkspaces !== 'function') return;
+      if (nativeFeedPending || typeof hostStore?.load !== 'function' || typeof workspaces?.loadWorkspaces !== 'function') return;
       const { hosts, snapshots } = remote.describe();
       const next = JSON.stringify(hosts.map((host) => [host.id, host.status, snapshots.has(host.id)]));
       if (next === signature || (signature === undefined && hosts.length === 0)) return;
       signature = next;
-      pending = true;
+      nativeFeedPending = true;
       try {
         const current = new Set(hosts.filter((host) => host.status === 'ready' && snapshots.has(host.id)).map((host) => host.id));
         const additions = [...current].filter((host) => !ready.has(host));
         ready = current;
         await hostStore.load();
-        if (scope.signal.aborted) return clearNativeRemoteState();
+        if (scope.signal.aborted) return;
         await workspaces.loadWorkspaces();
-        if (scope.signal.aborted) return clearNativeRemoteState();
+        if (scope.signal.aborted) return;
         for (const workspace of workspaces.workspaces.filter((item) => additions.includes(item.hostId))) {
           if (scope.signal.aborted) break;
           await sessions?.loadFirstWorkspacePage?.(workspace.id);
         }
-        if (scope.signal.aborted) clearNativeRemoteState();
-      } finally { pending = false; schedule(); }
+      } finally {
+        nativeFeedPending = false;
+        if (scope.signal.aborted && !manager.active('remote.sessions')) clearNativeRemoteState();
+        schedule();
+      }
     });
   }
 
@@ -516,6 +581,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
         scope.own(() => {
           standaloneScope = undefined;
           lastError = false;
+          clearStandaloneControls();
           for (const node of app.querySelectorAll('.xtools-no-project, .xtools-empty-project-picker, .xtools-standalone-label, .xtools-standalone-opening')) node.remove();
           for (const node of app.querySelectorAll('.xtools-standalone-selected')) node.classList.remove('xtools-standalone-selected');
           for (const row of app.querySelectorAll('.xtools-hidden-standalone-row')) {
@@ -523,8 +589,8 @@ export function createFeatureRuntime(window, app, boot, initial) {
             row.disabled = false;
           }
           const workspaces = store('kimi.workspaces');
-          for (const [id, name] of originalNames) {
-            if (workspaces?.workspaces.some((entry) => entry.id === id && entry.name === text().standaloneGroup)) {
+          for (const [id, { name, applied }] of originalNames) {
+            if (workspaces?.workspaces.some((entry) => entry.id === id && entry.name === applied)) {
               workspaces.applyWorkspaceRename(id, name);
             }
           }
@@ -568,7 +634,6 @@ export function createFeatureRuntime(window, app, boot, initial) {
           { state: 'degraded', reason: 'native-controls-unavailable' };
       },
       start({ scope }) {
-        void nativeUi.load().then(() => { if (!scope.signal.aborted) { schedule(); void manager.inspect(); } });
         draw(scope, 'remote-sidebar', () => remoteSidebar.render(app), ['kimi.sessions', 'kimi.workspaces']);
         scope.own(() => { remoteSidebar.dispose(app); remoteManager.dispose(); });
       },
@@ -621,7 +686,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
       const value = await control.settings();
       if (value.safe) { await close(); return; }
       const candidate = normalizeFeatures(value.settings);
-      if (candidate && candidate.updatedAt > settings.updatedAt) {
+      if (!savingPreferences && candidate && candidate.updatedAt > settings.updatedAt) {
         settings = candidate;
         await manager.update(settings);
       }
@@ -638,21 +703,30 @@ export function createFeatureRuntime(window, app, boot, initial) {
   function save(next) {
     settings = { ...next, updatedAt: Date.now() };
     try { window.localStorage.setItem(featureKey, JSON.stringify(settings)); } catch {}
-    const changed = manager.update(settings);
     const snapshot = settings;
+    savingPreferences = snapshot;
+    const current = manager.describe();
+    // Apply shutdowns immediately. A new remote scope waits until the helper accepts its settings.
+    const enabling = bridgeFeatures.filter((id) => current[id].mode === 'off' && snapshot.features[id] !== 'off');
+    const effective = { ...snapshot, features: { ...snapshot.features } };
+    for (const id of enabling) effective.features[id] = 'off';
+    const changed = manager.update(effective);
     sync = sync.then(async () => {
       try {
         const response = await control.save(snapshot);
+        if (response.safe) { await close(); return; }
         if (settings === snapshot) {
           settings = response.settings ?? snapshot;
-          window.localStorage.setItem(featureKey, JSON.stringify(settings));
+          try { window.localStorage.setItem(featureKey, JSON.stringify(settings)); } catch {}
           stored = true;
+          if (enabling.length) await manager.update(settings);
         }
       } catch { if (settings === snapshot) stored = false; }
+      finally { if (savingPreferences === snapshot) savingPreferences = undefined; }
       schedule();
       void syncSettings();
     });
-    return changed;
+    return enabling.length ? sync : changed;
   }
 
   async function close() {
@@ -674,11 +748,12 @@ export function createFeatureRuntime(window, app, boot, initial) {
         void manager.inspect();
       }
       if (records.some((record) => {
-        if (record.type === 'attributes') return true;
         const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
         if (target?.closest(`${localeText}, .ws-list`)) return true;
+        const sidebarChange = record.type === 'childList' && target?.closest('.session-list-panel');
         return [...record.addedNodes, ...record.removedNodes].some((node) =>
-          node.nodeType === Node.ELEMENT_NODE && (node.matches(hostElements) || node.querySelector(hostElements)));
+          node.nodeType === Node.ELEMENT_NODE && (node.matches(hostElements) || node.querySelector(hostElements) ||
+            (sidebarChange && (node.matches(sidebarContent) || node.querySelector(sidebarContent)))));
       })) schedule();
     });
     lifecycle.observe(window.MutationObserver, document.documentElement, { attributes: true, attributeFilter: ['lang'] }, schedule);
@@ -706,9 +781,12 @@ export function createFeatureRuntime(window, app, boot, initial) {
     lifecycle.own(watchReleaseReload(window, control.releaseStatus));
     lifecycle.own(() => {
       window.cancelAnimationFrame(frame);
+      entryIcon?.dispose();
+      entrySizing?.disconnect();
       workspacePage.dispose();
       for (const node of app.querySelectorAll('.xtools-entry')) node.remove();
     });
+    void nativeUi.load().then(() => { if (!lifecycle.signal.aborted) { schedule(); void manager.inspect(); } });
     void manager.reconcile().then(syncSettings);
     schedule();
   }

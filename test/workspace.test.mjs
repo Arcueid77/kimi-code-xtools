@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findStandaloneWorkspace, openStandaloneSession, standaloneRoot } from '../src/workspace.mjs';
+import { remoteHost, remoteId } from '../src/remote-identity.mjs';
+import { findStandaloneWorkspace, hasStandaloneDefaultName, isRemoteStandaloneWorkspace, openStandaloneSession, standaloneRoot } from '../src/workspace.mjs';
 
 const home = 'C:\\Users\\Example';
 const root = standaloneRoot(home);
+
+test('recognizes a remote implicit standalone group and preserves custom names', () => {
+  const hostId = remoteHost('account', 'device');
+  const workspace = { id: remoteId(hostId, 'workspace'), hostId, kind: 'implicit', root, additionalDirs: [] };
+  assert.ok(isRemoteStandaloneWorkspace(workspace));
+  assert.ok(isRemoteStandaloneWorkspace({ ...workspace, root: '/home/example/.kimi-code-xtools-standalone/' }));
+  assert.ok(hasStandaloneDefaultName({ ...workspace, name: '.kimi-code-xtools-standalone' }));
+  assert.ok(hasStandaloneDefaultName({ ...workspace, name: root.replaceAll('\\', '/') }));
+  assert.equal(hasStandaloneDefaultName({ ...workspace, name: 'My notes' }), false);
+  assert.equal(isRemoteStandaloneWorkspace({ ...workspace, kind: 'managed' }), false);
+  assert.equal(isRemoteStandaloneWorkspace({ ...workspace, hostId: remoteHost('account', 'other') }), false);
+  assert.equal(isRemoteStandaloneWorkspace({ ...workspace, additionalDirs: ['D:/project'] }), false);
+  assert.equal(isRemoteStandaloneWorkspace({ ...workspace, root: `${root}-backup` }), false);
+});
 
 function fixture({ origin = 'http://127.0.0.1:9999', sessionRoot = root } = {}) {
   const calls = [];

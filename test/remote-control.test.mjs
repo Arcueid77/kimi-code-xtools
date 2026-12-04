@@ -109,6 +109,8 @@ function fixtureWindow() {
   const calls = [];
   const storage = new Map();
   let officeOnline = true;
+  let bridgeOnline = true;
+  let officeProjectsAvailable = true;
   class UploadFixture {
     constructor() { this.headers = {}; this.rawStatus = 200; this.readyState = 4; }
     open(method, url) { this.method = method; this.url = url.toString(); }
@@ -127,11 +129,13 @@ function fixtureWindow() {
       calls.push([method, url.pathname, url.search]);
       if (url.pathname.endsWith('/fs:home')) return Response.json({ data: { home: 'C:/Example' } });
       if (url.pathname.endsWith('/fs:content')) return Response.json({ version: 1, port: 4001, secret: 'x'.repeat(43) });
+      if (url.pathname === '/state' && !bridgeOnline) return Response.json({ error: 'bridge-unavailable' }, { status: 503 });
       if (url.pathname === '/state') return Response.json({ account:'account', devices:[
         { id:'office', name:'Office', online:officeOnline }, { id:'studio', name:'Studio', online:true },
         { id:'closed', name:'Offline desk', online:false },
       ] });
       if (url.pathname.endsWith('/workspaces')) {
+        if (url.pathname.includes('/office/') && !officeProjectsAvailable) return Response.json({ code: 50001 }, { status: 503 });
         return Response.json({ code:0, data:{ items:[{ id:'proj', root:'C:/Fixture', kind:'managed' }] } });
       }
       if (url.pathname.endsWith('/search')) {
@@ -152,7 +156,11 @@ function fixtureWindow() {
       return Response.json({ code:0, data:{ items:[], hosts:[] } });
     },
   };
-  return { window, calls, disconnectOffice() { officeOnline = false; } };
+  return {
+    window, calls, disconnectOffice() { officeOnline = false; },
+    setBridge(online) { bridgeOnline = online; },
+    setOfficeProjects(available) { officeProjectsAvailable = available; },
+  };
 }
 
 test('native HTTP paging sees distinct local and remote copies, and uncertain sends are not repeated', async () => {
@@ -199,6 +207,36 @@ test('native workspace aggregation retains the selected offline device cache', a
 
   adapter.select('office', false);
   assert.deepEqual(await ids(), ['proj']);
+});
+
+test('backend outages keep previous device status separate from current connectivity', async () => {
+  const { window, setBridge, setOfficeProjects, disconnectOffice } = fixtureWindow();
+  const adapter = installRemoteAdapter(window);
+  const device = () => adapter.describe().devices.find(({ id }) => id === 'office');
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  setOfficeProjects(false);
+  const loading = adapter.load(remoteA);
+  assert.equal(device().load, 'loading');
+  await assert.rejects(loading, /remote-list-unavailable/);
+  assert.equal(device().load, 'failed');
+  assert.equal(device().status, 'online');
+  setOfficeProjects(true);
+  await adapter.load(remoteA);
+  assert.equal(device().load, 'loaded');
+
+  setBridge(false);
+  await adapter.refresh(true);
+  assert.equal(device().status, 'disconnected');
+  assert.equal(device().lastStatus, 'online');
+  assert.equal(adapter.describe().hosts[0].status, 'disconnected');
+  assert.ok(adapter.describe().snapshots.has(remoteA));
+
+  disconnectOffice();
+  setBridge(true);
+  await adapter.refresh(true);
+  assert.equal(device().status, 'offline');
+  assert.equal(device().lastStatus, undefined);
 });
 
 test('native remote workspace paging preserves the owning device and its before_id cursor', async () => {

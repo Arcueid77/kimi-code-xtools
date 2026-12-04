@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export function updateDirectory(stateDir) {
   return join(stateDir, 'updates');
@@ -19,7 +20,16 @@ export async function writeAtomic(path, value) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, value, { flag: 'wx', mode: 0o600 });
-    await rename(temporary, path);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(temporary, path);
+        return;
+      } catch (error) {
+        // Windows can temporarily deny replacing an open destination.
+        if (process.platform !== 'win32' || attempt >= 3 || !['EACCES', 'EBUSY', 'EPERM'].includes(error.code)) throw error;
+        await delay(50 * (attempt + 1));
+      }
+    }
   } finally {
     await unlink(temporary).catch(() => {});
   }

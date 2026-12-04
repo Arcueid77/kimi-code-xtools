@@ -1,3 +1,5 @@
+import { remoteIdOrigin } from './remote-identity.mjs';
+
 const directoryName = '.kimi-code-xtools-standalone';
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const preparedRoots = new WeakMap();
@@ -18,6 +20,16 @@ export function findStandaloneWorkspace(workspaces, root) {
   if (!root) return undefined;
   return workspaces.workspaces.find((entry) =>
     entry.kind === 'implicit' && entry.hostId == null && pathKey(entry.root) === pathKey(root));
+}
+
+export function isRemoteStandaloneWorkspace(workspace) {
+  const owner = remoteIdOrigin(workspace.id);
+  return Boolean(owner && owner.host === workspace.hostId && workspace.kind === 'implicit' &&
+    !workspace.additionalDirs?.length && standaloneRoot(workspace.root) && pathKey(workspace.root).split('/').at(-1) === directoryName);
+}
+
+export function hasStandaloneDefaultName({ name, root }) {
+  return !name || name === root.split(/[\\/]/).filter(Boolean).at(-1) || pathKey(name) === pathKey(root);
 }
 
 function sessionEndpoint(window) {

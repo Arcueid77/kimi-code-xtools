@@ -77,7 +77,12 @@ export async function startControlHost({
         try {
           const settings = await saveFeatures(stateDir, JSON.parse((await bodyOf(req, 8192)).toString()));
           preferences = { settings, origin: 'saved' };
-        } catch { return json(res, 400, { error: 'invalid-feature-settings' }); }
+        } catch (error) {
+          if (error instanceof SyntaxError || error.message === 'invalid-feature-settings') {
+            return json(res, 400, { error: 'invalid-feature-settings' });
+          }
+          throw error;
+        }
         await syncRemote();
         return json(res, 200, preferencesPayload());
       }

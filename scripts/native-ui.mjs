@@ -1,5 +1,7 @@
+import { nativeComponents, nativeVisuals } from '../src/native-ui.mjs';
+
 const identifier = /^[\w$]+$/;
-const componentNames = ['Checkbox', 'Button', 'Input', 'Menu'];
+const componentNames = [...nativeComponents, ...nativeVisuals];
 
 function imports(source) {
   return [...source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/([\w.-]+\.js)["']/g)]
@@ -10,7 +12,7 @@ function imports(source) {
 }
 
 function component(source, name) {
-  const raw = new RegExp(`([\\w$]+)=[\\w$]+\\(\\{__name:"${name}",props:`).exec(source)?.[1];
+  const raw = new RegExp(`([\\w$]+)=[\\w$]+\\(\\{__name:"${name}",`).exec(source)?.[1];
   if (!raw) return undefined;
   const scoped = new RegExp(`([\\w$]+)=[\\w$]+\\(${raw.replaceAll('$', '\\$')},\\[\\["__scopeId"`).exec(source)?.[1];
   const symbols = [...source.matchAll(/\bexport\s*\{([^}]+)\}/g)].flatMap((match) => match[1].split(','));
@@ -44,6 +46,6 @@ export function nativeControls(main, load) {
       }
     }
   }
-  if (componentNames.some((name) => !controls[name]) || !controls.vnode) return null;
+  if (nativeComponents.some((name) => !controls[name]) || !controls.vnode) return null;
   return Object.fromEntries(Object.entries({ ...controls, createApp }).map(([name, { file, symbol }]) => [name, { file, symbol }]));
 }

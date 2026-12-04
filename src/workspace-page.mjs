@@ -2,6 +2,7 @@ const viewKey = 'kimi-code-xtools.workspace-view';
 import { createFeaturePage } from './feature-page.mjs';
 
 const views = ['overview', 'remote', 'features', 'diagnostics', 'settings'];
+const viewIcons = { overview: 'list', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
 const build = new URL(import.meta.url).pathname.match(/\/kimi-code-xtools\/([a-f0-9]{16})\//)?.[1]?.slice(0, 8);
 const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
 
@@ -44,7 +45,7 @@ const phases = {
   installed: 'installed', available: 'available', failed: 'failed', 'config-changed': 'configChanged',
 };
 
-export function createWorkspacePage({ app, language, remote, manager, overview, openStandalone, toggleTps, onChange, features }) {
+export function createWorkspacePage({ app, language, nativeUi, remote, manager, overview, openStandalone, toggleTps, onChange, features }) {
   let current;
   try {
     const saved = window.sessionStorage.getItem(viewKey);
@@ -62,6 +63,7 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
   let previousLanguage;
   let renderedView;
   let featurePage;
+  const controls = [];
 
   function storeView() {
     try {
@@ -103,15 +105,15 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
       <div class="xtools-workspace-inner">
         <header class="xtools-workspace-header">
           <h1 id="xtools-workspace-title">XTools</h1>
-          <button type="button" class="xtools-workspace-back"><span aria-hidden="true">←</span><span data-copy="back"></span></button>
+          <button type="button" class="xtools-workspace-back"></button>
         </header>
         <div class="xtools-workspace-layout">
           <nav class="xtools-workspace-nav" aria-label="XTools">
-            <button type="button" data-xtools-view="overview" data-copy="overview"></button>
-            <button type="button" data-xtools-view="remote" data-copy="remote"></button>
-            <button type="button" data-xtools-view="features" data-copy="features"></button>
-            <button type="button" data-xtools-view="diagnostics" data-copy="diagnostics"></button>
-            <button type="button" data-xtools-view="settings" data-copy="settings"></button>
+            <button type="button" data-xtools-view="overview"></button>
+            <button type="button" data-xtools-view="remote"></button>
+            <button type="button" data-xtools-view="features"></button>
+            <button type="button" data-xtools-view="diagnostics"></button>
+            <button type="button" data-xtools-view="settings"></button>
           </nav>
           <div class="xtools-workspace-content">
             <section data-xtools-section="overview" aria-labelledby="xtools-overview-title">
@@ -154,7 +156,7 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
               <div class="xtools-workspace-group">
                 <div class="xtools-workspace-row">
                   <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
-                  <button type="button" class="xtools-workspace-button" data-action="check" data-copy="check"></button>
+                  <button type="button" class="xtools-workspace-button" data-action="check"></button>
                 </div>
                 <div class="xtools-workspace-row">
                   <div><span id="xtools-automatic-setting" data-copy="automatic"></span><p data-copy="automaticDescription"></p></div>
@@ -177,19 +179,36 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
         </div>
       </div>`;
     if (features) {
-      featurePage = createFeaturePage(document, features, language);
+      featurePage = createFeaturePage(document, features, language, nativeUi);
       main.querySelector('[data-xtools-section="features"]').append(featurePage.root);
       main.querySelector('[data-xtools-section="diagnostics"]').append(featurePage.diagnostics);
     }
-    main.querySelector('.xtools-workspace-back').addEventListener('click', () => close(true));
-    main.querySelectorAll('[data-xtools-view]').forEach((control) => control.addEventListener('click', () => select(control.dataset.xtoolsView)));
-    main.querySelector('[data-action="standalone"]').addEventListener('click', openStandalone);
-    main.querySelector('[data-action="tps"]').addEventListener('click', () => {
-      toggleTps(!overview().tpsVisible);
+    function register(fallback, activate, details) {
+      fallback.addEventListener('click', activate);
+      const attributes = Object.fromEntries([...fallback.attributes].filter(({ name }) =>
+        name === 'class' || name.startsWith('data-') || name === 'aria-labelledby').map(({ name, value }) => [name, value]));
+      controls.push({ fallback, activate, details, attributes });
+    }
+    register(main.querySelector('.xtools-workspace-back'), () => close(true), (copy) => ({ label: copy.back, icon: 'chevron-left' }));
+    for (const item of main.querySelectorAll('[data-xtools-view]')) {
+      const key = item.dataset.xtoolsView;
+      register(item, () => select(key), (copy) => ({ label: copy[key], icon: viewIcons[key], selected: key === current,
+        hidden: key === 'remote' && features && !features.active('remote.sidebar') }));
+    }
+    register(main.querySelector('[data-action="standalone"]'), openStandalone, (copy) => ({
+      label: overview().opening ? copy.opening : copy.standalone, disabled: overview().opening, variant: 'primary',
+    }));
+    register(main.querySelector('[data-action="tps"]'), (value) => {
+      toggleTps(typeof value === 'boolean' ? value : !overview().tpsVisible);
       render();
-    });
-    main.querySelector('[data-action="check"]').addEventListener('click', () => void runUpdateAction('check'));
-    main.querySelector('[data-action="automatic"]').addEventListener('click', () => void runUpdateAction('automatic'));
+    }, (copy) => ({ label: copy.tps, modelValue: overview().tpsVisible }));
+    register(main.querySelector('[data-action="check"]'), () => void runUpdateAction('check'), (copy) => ({
+      label: copy.check, disabled: updateUnavailable() || updatePending() || ['checking', 'installing'].includes(status?.phase),
+      variant: 'secondary',
+    }));
+    register(main.querySelector('[data-action="automatic"]'), () => void runUpdateAction('automatic'), (copy) => ({
+      label: copy.automatic, modelValue: Boolean(status?.enabled), disabled: updateUnavailable(),
+    }));
     main.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || event.isComposing) return;
       event.preventDefault();
@@ -199,17 +218,38 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
     return main;
   }
 
+  function paintControls(copy) {
+    for (const control of controls) {
+      const { attributes, details, fallback, activate } = control;
+      const data = details(copy);
+      const toggle = typeof data.modelValue === 'boolean';
+      control.data = data;
+      if (!control.view) control.view = nativeUi.replace(fallback, toggle ? 'Switch' : 'Button', (api) => {
+        const { label, hidden, disabled, modelValue, variant = 'ghost', selected, icon } = control.data;
+        const props = { ...attributes, hidden, disabled };
+        return toggle ? api.vnode(api.Switch, { ...props, label, modelValue, 'onUpdate:modelValue': activate }) :
+          api.vnode(api.Button, { ...props, size: 'sm', variant, icon, 'aria-current': selected ? 'page' : undefined,
+            onClick: activate }, { default: () => label });
+      });
+      if (control.view) control.view.update();
+      else {
+        fallback.hidden = data.hidden;
+        fallback.disabled = data.disabled;
+        if (toggle) fallback.setAttribute('aria-checked', String(data.modelValue));
+        else setText(fallback, data.label);
+        if (data.selected) fallback.setAttribute('aria-current', 'page');
+        else fallback.removeAttribute('aria-current');
+      }
+    }
+  }
+
+  function updateUnavailable() { return !status?.configured || statusUnavailable || requesting; }
+  function updatePending() { return Boolean(requestedAt && Date.now() - requestedAt < 15_000); }
+
   function paintSettings(copy) {
-    node('[data-action="tps"]').setAttribute('aria-checked', String(overview().tpsVisible));
-    const pending = Boolean(requestedAt && Date.now() - requestedAt < 15_000);
-    const updating = ['checking', 'installing'].includes(status?.phase);
     const releaseText = statusUnavailable ? copy.unavailable : !status ? copy.loading : !status.configured ? copy.sourceMissing
-      : pending ? copy.checking : [copy[phases[status.phase]] ?? copy.ready, status.tag, status.reason].filter(Boolean).join(' · ');
+      : updatePending() ? copy.checking : [copy[phases[status.phase]] ?? copy.ready, status.tag, status.reason].filter(Boolean).join(' · ');
     setText(node('[data-value="release"]'), releaseText);
-    const automatic = node('[data-action="automatic"]');
-    automatic.setAttribute('aria-checked', String(Boolean(status?.enabled)));
-    automatic.disabled = !status?.configured || statusUnavailable || requesting;
-    node('[data-action="check"]').disabled = automatic.disabled || pending || updating;
     const repair = status?.repair;
     const repairText = repair?.phase === 'pending-refresh' ? `${copy.pendingReload} · ${copy.pendingHint}`
       : repair?.phase === 'refreshed' ? copy.repaired
@@ -274,9 +314,7 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
       const locale = language();
       const copy = labels[locale] ?? labels.en;
       const remoteVisible = !features || features.active('remote.sidebar');
-      if (!remoteVisible && current === 'remote') select('overview');
-      const remoteButton = node('[data-xtools-view="remote"]');
-      remoteButton.hidden = !remoteVisible;
+      if (!remoteVisible && current === 'remote') { current = 'overview'; storeView(); }
       for (const element of page.querySelectorAll('[data-requires]')) {
         element.hidden = Boolean(features && !features.active(element.dataset.requires));
       }
@@ -284,19 +322,14 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
         previousLanguage = locale;
         for (const element of page.querySelectorAll('[data-copy]')) setText(element, copy[element.dataset.copy]);
       }
-      for (const control of page.querySelectorAll('[data-xtools-view]')) {
-        control.setAttribute('aria-pressed', String(control.dataset.xtoolsView === current));
-      }
+      paintControls(copy);
       for (const section of page.querySelectorAll('[data-xtools-section]')) section.hidden = section.dataset.xtoolsSection !== current;
       if (current === 'overview') {
-        const { number, detail, firstToken, cacheHit, opening, failed } = overview();
+        const { number, detail, firstToken, cacheHit, failed } = overview();
         setText(node('[data-value="speed"]'), `${number} TPS`);
         setText(node('[data-value="firstToken"]'), firstToken);
         setText(node('[data-value="cacheHit"]'), cacheHit);
         setText(node('[data-value="detail"]'), detail);
-        const start = node('[data-action="standalone"]');
-        start.disabled = opening;
-        setText(start, opening ? copy.opening : copy.standalone);
         const notice = node('[data-value="standaloneError"]');
         notice.hidden = !failed;
         setText(notice, failed ? copy.standaloneError : '');
@@ -330,6 +363,8 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
     dispose() {
       window.clearInterval(refreshTimer);
       refreshTimer = undefined;
+      for (const { view } of controls) view?.dispose();
+      featurePage?.dispose();
       host?.classList.remove('xtools-workspace-active');
       page?.remove();
     },
