@@ -1,0 +1,15 @@
+{
+  "name": "kimi-code-xtools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "desktop:install": "node scripts/desktop.mjs install",
+    "desktop:status": "node scripts/desktop.mjs status",
+    "desktop:uninstall": "node scripts/desktop.mjs uninstall"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
