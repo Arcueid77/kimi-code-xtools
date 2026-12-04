@@ -11,6 +11,7 @@ export const bridgeVersion = 1;
 const rendererOrigin = 'app://renderer';
 const authProtocol = 'xtools.bearer.';
 const requestLimit = 24 * 1024 * 1024;
+const uploadLimit = 104 * 1024 * 1024;
 const harmlessReads = new Set(['/meta', '/healthz', '/auth', '/models', '/providers', '/oauth/region',
   '/oauth/usage', '/config', '/workspaces', '/sessions', '/fs:home', '/fs:browse', '/fs:list', '/fs:stat',
   '/fs:search', '/fs:suggest', '/fs:git_status', '/fs:pull_request', '/fs:diff']);
@@ -23,6 +24,8 @@ function isAllowed(pathname, verb) {
   if (pathname === '/ws') return verb === 'UPGRADE';
   if (/^\/sessions(?:[/:]|$)/.test(pathname)) return ['GET', 'POST', 'DELETE', 'PATCH'].includes(verb);
   if (verb === 'GET' && (harmlessReads.has(pathname) || /^\/workspaces\/[^/]+\/(?:git-branches|trust|skills)$/.test(pathname))) return true;
+  if (verb === 'GET' && /^\/files\/[^/]+$/.test(pathname)) return true;
+  if (verb === 'POST' && (pathname === '/files' || pathname === '/search')) return true;
   if (verb === 'POST' && /^\/workspaces\/[^/]+\/trust$/.test(pathname)) return true;
   return verb === 'POST' && /^\/fs(?::|%3A)(?:list|stat|search|grep|git_status|pull_request|diff)(?:[:%]|$)/.test(pathname);
 }
@@ -38,12 +41,12 @@ function json(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-async function bodyOf(req) {
+async function bodyOf(req, limit = requestLimit) {
   let length = 0;
   const chunks = [];
   for await (const data of req) {
     length += data.length;
-    if (length > requestLimit) throw new RemoteError('payload-too-large', 413);
+    if (length > limit) throw new RemoteError('payload-too-large', 413);
     chunks.push(data);
   }
   return chunks.length ? Buffer.concat(chunks) : undefined;
@@ -146,12 +149,14 @@ export async function startRemoteBridge({
     res.setHeader('access-control-allow-origin', rendererOrigin);
     res.setHeader('vary', 'Origin');
     if (req.method === 'OPTIONS') {
-      res.setHeader('access-control-allow-headers', 'authorization,content-type,accept');
+      res.setHeader('access-control-allow-headers', 'authorization,content-type,accept,range');
       res.setHeader('access-control-allow-methods', 'GET,POST,DELETE,PATCH,OPTIONS');
       if (req.headers['access-control-request-private-network'] === 'true') res.setHeader('access-control-allow-private-network', 'true');
       return res.writeHead(204).end();
     }
     if (!same(req.headers.authorization, `Bearer ${secret}`)) return json(res, 401, { error: 'bridge-auth' });
+    const disconnect = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) disconnect.abort(); });
     try {
       if (req.url === '/health' && req.method === 'GET') return json(res, 200, { version: bridgeVersion, rendererAt });
       if (req.url === '/shutdown' && req.method === 'POST') {
@@ -167,19 +172,30 @@ export async function startRemoteBridge({
       }
       const target = parseRemote(req.url);
       if (!isAllowed(target.pathname, req.method)) throw new RemoteError('operation-unsupported', 405);
-      const account = await authorizedDevice(target, req.method !== 'GET');
+      const account = await authorizedDevice(target, req.method !== 'GET' && target.pathname !== '/search');
       const headers = {};
-      for (const key of ['content-type', 'accept']) if (req.headers[key]) headers[key] = req.headers[key];
-      const request = await bodyOf(req);
+      for (const key of ['content-type', 'accept', 'range']) if (req.headers[key]) headers[key] = req.headers[key];
+      const upload = target.pathname === '/files' && req.method === 'POST';
+      if (upload && !/^multipart\/form-data\s*;/i.test(headers['content-type'] ?? '')) throw new RemoteError('invalid-attachment', 415);
+      const size = upload ? req.headers['content-length'] : undefined;
+      if (Number(size) > uploadLimit) throw new RemoteError('payload-too-large', 413);
+      if (size !== undefined) headers['content-length'] = size;
+      const request = size !== undefined ? { body: req, duplex: 'half' } :
+        { body: await bodyOf(req, upload ? uploadLimit : requestLimit) };
       const upstream = await relay.request(account, relayPath(target.device, target.pathname + target.search), {
-        method: req.method, headers, body: request,
+        ...request, method: req.method, headers, signal: AbortSignal.any([disconnect.signal, AbortSignal.timeout(upload ? 30_000 : 25_000)]),
       });
-      const type = upstream.headers.get('content-type');
-      res.writeHead(upstream.status, { 'content-type': type ?? 'application/octet-stream', 'cache-control': 'no-store' });
+      const responseHeaders = { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
+        'cache-control': 'no-store', 'access-control-expose-headers': 'content-disposition,content-range,accept-ranges' };
+      for (const name of ['content-disposition', 'content-range', 'accept-ranges']) {
+        const value = upstream.headers.get(name);
+        if (value) responseHeaders[name] = value;
+      }
+      res.writeHead(upstream.status, responseHeaders);
       if (upstream.body) for await (const chunk of upstream.body) res.write(chunk);
       res.end();
     } catch (error) {
-      if (res.headersSent) return res.destroy();
+      if (res.headersSent || res.destroyed) return res.destroy();
       if (error.kind === 'login-required') cached = undefined;
       const status = error.status ?? 503;
       return json(res, status, { error: error.kind ?? 'connection-lost' });

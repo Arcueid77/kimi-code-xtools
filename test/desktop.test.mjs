@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -27,4 +27,35 @@ test('install twice and uninstall preserve the original renderer and adjacent ed
   writeFileSync(file, installed + addition);
   runDesktop('uninstall', renderer);
   assert.equal(readFileSync(file, 'utf8'), original + addition);
+});
+
+test('redirects native terminal initialization and restores the original module entry on uninstall', (context) => {
+  const parent = realpathSync(tmpdir());
+  const renderer = mkdtempSync(join(parent, 'xtools-terminal-test-'));
+  assert.equal(realpathSync(renderer), renderer);
+  context.after(() => rmSync(renderer, { recursive: true, force: true }));
+  const file = join(renderer, 'index.html');
+  const assets = join(renderer, 'assets');
+  const main = join(assets, 'main-example.js');
+  const source = [
+    'function target(){return state().visibleWorkspace?.hostId}',
+    'function terminal(){return store??=factory(typeof window>"u"?void 0:window.kimiDesktop,target)}',
+    'const toggles={__name:"ViewToggles"};',
+  ].join('');
+  mkdirSync(assets);
+  writeFileSync(file, original);
+  writeFileSync(main, source);
+
+  assert.equal(runDesktop('install', renderer).terminal, true);
+  assert.equal(runDesktop('status', renderer).terminal, true);
+  const installed = readFileSync(file, 'utf8');
+  const map = JSON.parse(installed.match(/<script type="importmap">(.*?)<\/script>/)[1]);
+  const injected = map.imports['/assets/main-example.js'];
+  assert.match(readFileSync(join(renderer, injected.slice(1)), 'utf8'), /kimi-code-xtools\.native-terminal/);
+  assert.ok(installed.includes(`src="${injected}"`));
+  assert.equal(readFileSync(main, 'utf8'), source);
+  runDesktop('install', renderer);
+  assert.equal(readFileSync(file, 'utf8'), installed);
+  runDesktop('uninstall', renderer);
+  assert.equal(readFileSync(file, 'utf8'), original);
 });

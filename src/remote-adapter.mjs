@@ -1,4 +1,5 @@
 import { originalBody, originalPath, remoteHost, remoteHostOrigin, remoteIdOrigin, tagRemote } from './remote-identity.mjs';
+import { searchAcrossDevices } from './cross-device-search.mjs';
 
 const protocol = 'xtools.bearer.';
 const api = '/api/v1';
@@ -25,6 +26,10 @@ function requestHint(path) {
   if (url.pathname === '/sessions') return url.searchParams.get('view') === 'by_workspace' ? '' : 'sessions';
   if (url.pathname === '/files' || url.pathname === '/uploads') return 'file';
   return '';
+}
+
+function fileContent(path, method) {
+  return method === 'GET' && /^\/(?:files\/[^/?]+|sessions\/[^/]+\/media\/[^/?]+)(?:\?|$)/.test(path);
 }
 
 function keyOf(query) {
@@ -101,7 +106,8 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
     const selected = selection().map((id) => inventory.devices.find((device) => device.id === id) ?? { id, name: id, online: false });
     return selected.map((device) => ({
       id: remoteHost(inventory.account, device.id), name: device.name, host: 'Remote Control', enabled: true,
-      status: device.online && status === 'ready' ? 'ready' : 'disconnected', remote_version: device.version,
+      status: device.online && status === 'ready' ? 'ready' : 'disconnected',
+      remote_version: device.version, remote_platform: device.platform,
     }));
   }
 
@@ -206,6 +212,8 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
       const method = request.method;
       const type = request.headers.get('content-type');
       const headers = type ? { 'content-type': type } : {};
+      const range = request.headers.get('range');
+      if (range && method === 'GET') headers.range = range;
       let body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
       if (body?.byteLength && type?.includes('application/json')) {
         body = JSON.stringify(originalBody(JSON.parse(new TextDecoder().decode(body)), host));
@@ -218,6 +226,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
       if (operation) operations.delete(operation.key);
       if (remoteHostOrigin(host)?.account !== inventory?.account) return failure('account-changed');
       if (operations.size > recordLimit) operations.delete(operations.keys().next().value);
+      if (response.ok && fileContent(path, method)) return response;
       const contentType = response.headers.get('content-type') ?? '';
       if (!contentType.includes('json')) return response.status === 401 ? failure('Remote Control sign-in expired.') : response;
       const envelope = await response.json();
@@ -261,6 +270,24 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
   }
 
   function eligible() { return remoteKinds().filter((host) => host.status === 'ready'); }
+
+  function search(query, signal) {
+    const origin = kapOrigin();
+    if (!origin) return Promise.resolve({ items: [], sources: [] });
+    function request(path, body, deadline, host) {
+      const headers = host ? {} : nativeHeaders();
+      if (body) headers['content-type'] = 'application/json';
+      const queryRequest = new Request(origin + api + path, {
+        method: body ? 'POST' : 'GET', headers, signal: deadline, body: body ? JSON.stringify(body) : undefined,
+      });
+      return host ? proxy(host, path, queryRequest) : nativeFetch(queryRequest);
+    }
+    return searchAcrossDevices(query, [
+      { name: null, online: true, request },
+      ...remoteKinds().map((host) => ({ name: host.name, online: host.status === 'ready',
+        request: (path, body, deadline) => request(path, body, deadline, host.id) })),
+    ], signal);
+  }
 
   async function mergeList(origin, url, request) {
     const workspaceKeys = url.searchParams.getAll('workspace_id');
@@ -378,7 +405,56 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
       }));
       return result({ ...envelope.data, items: [...envelope.data.items, ...remote.flat()] });
     }
+    if (method === 'POST' && /^\/sessions\/[^/]+\/(?:prompts|steer)$/.test(path)) {
+      const request = new Request(input, options);
+      const body = await request.clone().json().catch(() => null);
+      try { originalBody(body, undefined); } catch { return failure('cross-device-id', 400); }
+      return nativeFetch(request);
+    }
     return nativeFetch(input, options);
+  };
+
+  const NativeUpload = window.XMLHttpRequest;
+  if (NativeUpload) window.XMLHttpRequest = class extends NativeUpload {
+    #host;
+
+    open(method, input, ...args) {
+      this.#host = undefined;
+      const url = new URL(input, window.location.href);
+      if (method === 'POST' && url.origin === kapOrigin() && url.pathname.startsWith(`${api}/`)) {
+        const remote = remoteRoute(url.pathname.slice(api.length));
+        if (remote?.path === '/files') {
+          if (!connection) throw new Error('remote-bridge-unavailable');
+          const destination = connection.url + brokerPath(remote.host, '/files');
+          super.open(method, destination, ...args);
+          super.setRequestHeader('authorization', `Bearer ${connection.secret}`);
+          this.#host = remote.host;
+          return;
+        }
+      }
+      super.open(method, input, ...args);
+    }
+
+    setRequestHeader(name, value) {
+      if (!this.#host || ['accept', 'content-type'].includes(name.toLowerCase())) super.setRequestHeader(name, value);
+    }
+
+    get status() {
+      return this.#host && super.status === 401 ? 503 : super.status;
+    }
+
+    get responseText() {
+      const body = super.responseText;
+      if (!this.#host || this.readyState !== 4 || !body) return body;
+      try {
+        const envelope = JSON.parse(body);
+        if (envelope.error) return JSON.stringify({ code: 50301, msg: envelope.error, data: null });
+        if (remoteHostOrigin(this.#host)?.account !== inventory?.account) {
+          return JSON.stringify({ code: 50301, msg: 'account-changed', data: null });
+        }
+        return JSON.stringify({ ...envelope, data: tagRemote(envelope.data, this.#host, 'file') });
+      } catch { return body; }
+    }
   };
 
   function updateSnapshot(host, frame) {
@@ -504,6 +580,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
       report();
     },
     load,
+    search,
     openSession,
     async create(host, workspace) {
       const response = await proxy(host, '/sessions', new Request(`${kapOrigin()}${api}/sessions`, {

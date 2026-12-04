@@ -3,14 +3,16 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { bridgeReady, installBridge, isWindowsDesktop, uninstallBridge } from './desktop-bridge-install.mjs';
+import { patchTerminalEntry } from './terminal-entry.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const extension = 'kimi-code-xtools';
 const start = `<!-- ${extension}:start -->`;
 const end = `<!-- ${extension}:end -->`;
-const hostScript = /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*\/assets\/main-[^"']+\.js["'][^>]*>/i;
+const hostScript = /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'](\/assets\/main-[\w.-]+\.js)["'][^>]*>\s*<\/script>/i;
+const originalEntry = /<!-- kimi-code-xtools:entry ([A-Za-z0-9+/=]+) -->/;
 const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
-  'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs'];
+  'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs', 'cross-device-search.mjs', 'remote-terminal.mjs'];
 
 function hash(data) {
   return createHash('sha256').update(data).digest('hex');
@@ -25,9 +27,12 @@ function splitLoader(html) {
   }
   const from = html.indexOf(start);
   let to = html.indexOf(end) + end.length;
+  const saved = html.slice(from, to).match(originalEntry);
+  const entry = saved ? Buffer.from(saved[1], 'base64').toString('utf8') : '';
+  if (saved && entry.match(hostScript)?.[0] !== entry) throw new Error('无法还原 Kimi Code 原始启动入口。');
   const newline = html.slice(to).match(/^(?:\r\n|\n)/)?.[0];
   if (newline) to += newline.length;
-  return { html: html.slice(0, from) + html.slice(to), installed: true };
+  return { html: html.slice(0, from) + entry + html.slice(to), installed: true, terminal: Boolean(saved) };
 }
 
 function loadRenderer(input) {
@@ -92,6 +97,17 @@ function replaceIndex(renderer, html) {
   }
 }
 
+function terminalEntry(renderer, originalPath) {
+  const asset = join(renderer.dir, originalPath.slice(1));
+  if (!existsSync(asset)) return null;
+  verifyInside(renderer.dir, asset);
+  const patched = patchTerminalEntry(readFileSync(asset, 'utf8'));
+  if (!patched) return null;
+  const name = `kimi-code-xtools-terminal-${hash(patched).slice(0, 16)}.js`;
+  writeOnce(dirname(asset), name, patched);
+  return `/assets/${name}`;
+}
+
 function install(renderer) {
   const assets = files.map((name) => ({ name, contents: readFileSync(join(here, '..', 'src', name)) }));
   const revision = hash(Buffer.concat(assets.map((asset) => asset.contents))).slice(0, 16);
@@ -103,18 +119,26 @@ function install(renderer) {
 
   const newline = renderer.html.includes('\r\n') ? '\r\n' : '\n';
   const path = `/${extension}/${revision}`;
-  const block = [start, `<link rel="stylesheet" href="${path}/styles.css">`,
-    `<script type="module" src="${path}/xtools.mjs"></script>`, end, ''].join(newline);
-  const position = renderer.html.search(hostScript);
-  const html = renderer.html.slice(0, position) + block + renderer.html.slice(position);
+  const [entry, originalPath] = renderer.html.match(hostScript);
+  const position = renderer.html.indexOf(entry);
+  const target = terminalEntry(renderer, originalPath);
+  const block = [start];
+  if (target) {
+    block.push(`<!-- ${extension}:entry ${Buffer.from(entry).toString('base64')} -->`,
+      `<script type="importmap">${JSON.stringify({ imports: { [originalPath]: target } })}</script>`);
+  }
+  block.push(`<link rel="stylesheet" href="${path}/styles.css">`, `<script type="module" src="${path}/xtools.mjs"></script>`);
+  if (target) block.push(entry.replace(originalPath, target));
+  block.push(end, '');
+  const html = renderer.html.slice(0, position) + block.join(newline) + renderer.html.slice(position + (target ? entry.length : 0));
   replaceIndex(renderer, html);
-  return revision;
+  return { revision, terminal: Boolean(target) };
 }
 
 export function runDesktop(command, input) {
   const renderer = loadRenderer(input);
-  if (command === 'status') return { installed: renderer.installed, directory: renderer.dir };
-  if (command === 'install') return { installed: true, directory: renderer.dir, revision: install(renderer) };
+  if (command === 'status') return { installed: renderer.installed, directory: renderer.dir, terminal: Boolean(renderer.terminal) };
+  if (command === 'install') return { installed: true, directory: renderer.dir, ...install(renderer) };
   if (command === 'uninstall') {
     replaceIndex(renderer, renderer.html);
     return { installed: false, directory: renderer.dir };

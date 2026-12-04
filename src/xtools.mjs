@@ -2,6 +2,9 @@ import { createTpsMeter, observeKapSocket } from './tps.mjs';
 import { findStandaloneWorkspace, openStandaloneSession, standaloneRoot } from './workspace.mjs';
 import { installRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
+import { installCrossDeviceSearch } from './cross-device-search.mjs';
+import { remoteHostOrigin, remoteIdOrigin } from './remote-identity.mjs';
+import { createRemoteTerminal } from './remote-terminal.mjs';
 
 const app = document.querySelector('#app');
 const sidebarSearch = '.sidebar-actions > button.search';
@@ -17,6 +20,7 @@ const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker,
 const copy = {
   zh: {
     noProject: '不关联项目', newChat: '新建不关联项目的会话', chooseProject: '选择项目', close: '关闭',
+    standaloneGroup: '无项目会话',
     speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率', waiting: '当前会话还没有速度样本。',
     failure: '无法打开不关联项目的会话。请检查 Kimi 的本地服务和专用目录后重试。',
     opening: '正在打开…',
@@ -25,6 +29,7 @@ const copy = {
   },
   en: {
     noProject: 'No project', newChat: 'New chat without a project', chooseProject: 'Select project', close: 'Close',
+    standaloneGroup: 'No project',
     speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate', waiting: 'No speed sample for this chat yet.',
     failure: 'Could not open the standalone chat. Check the local Kimi service and the standalone directory, then try again.',
     opening: 'Opening…',
@@ -64,10 +69,44 @@ let tooltipId = 0;
 const meter = createTpsMeter(schedule);
 observeKapSocket(window, meter);
 const remote = installRemoteAdapter(window, { observeFrame: (data) => meter.observe(data), onChange: schedule });
-const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule });
+const terminal = createRemoteTerminal({
+  storage: window.localStorage,
+  getHost: (id) => remote.describe().hosts.find((host) => host.id === id),
+  getContext: terminalContext,
+  language,
+  onReady: schedule,
+});
+globalThis[Symbol.for('kimi-code-xtools.native-terminal')] = terminal.integrate;
+const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule, terminal });
 
 function activeSession() {
   return store('kimi.sessions')?.activeSessionId;
+}
+
+function terminalContext() {
+  const routeId = window.location.pathname.match(/^\/sessions\/([^/]+)$/)?.[1];
+  const route = remoteIdOrigin(routeId);
+  const active = remoteIdOrigin(activeSession());
+  const workspace = store('kimi.workspaces')?.visibleWorkspace?.hostId;
+  const host = route?.host ?? active?.host ?? (remoteHostOrigin(workspace) ? workspace : undefined);
+  return { host, switching: Boolean(route && routeId !== activeSession()) };
+}
+
+function cachedSearchMatches(query) {
+  const sessions = store('kimi.sessions')?.sessions ?? [];
+  const projects = new Map((store('kimi.workspaces')?.workspacesView ?? []).map((project) => [project.id, project]));
+  const hosts = store('kimi.hosts');
+  const needle = query.toLowerCase();
+  return sessions.flatMap((session) => {
+    const project = projects.get(session.workspaceId);
+    if (![session.title, session.lastPrompt, project?.name].some((value) => value?.toLowerCase().includes(needle))) return [];
+    const hostId = session.hostId ?? project?.hostId;
+    const host = hostId && hosts?.hostFor(hostId);
+    if (hostId && host?.status !== 'ready') return [];
+    return [{ id: session.id, title: session.title, snippet: session.lastPrompt,
+      timestamp: typeof session.updatedAt === 'number' ? session.updatedAt : Date.parse(session.updatedAt) || 0,
+      device: host?.name || host?.host || null }];
+  });
 }
 
 function readout() {
@@ -311,6 +350,12 @@ function refresh() {
 
   if (workspaces) {
     const standalone = findStandaloneWorkspace(workspaces, standaloneRoot(workspaces.fsHome));
+    const groupName = text().standaloneGroup;
+    if (standalone && standalone.name !== groupName &&
+        (standalone.name === standalone.root.split(/[\\/]/).filter(Boolean).at(-1) ||
+          Object.values(copy).some((labels) => labels.standaloneGroup === standalone.name))) {
+      workspaces.applyWorkspaceRename(standalone.id, groupName);
+    }
     const view = standalone && workspaces.workspacesView.find((entry) => entry.id === standalone.id);
     const selected = standalone !== undefined && standalone.id === workspaces.activeWorkspaceId;
     for (const row of app.querySelectorAll(projectRow)) {
@@ -345,5 +390,6 @@ if (app) {
   window.addEventListener('popstate', schedule);
   document.addEventListener('visibilitychange', schedule);
   remote.start();
+  installCrossDeviceSearch(document, { search: remote.search, openSession: remote.openSession, language, cachedMatches: cachedSearchMatches });
   schedule();
 }

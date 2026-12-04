@@ -22,6 +22,19 @@ test('scopes copies of the same workspace and session to distinct backends', () 
   assert.throws(() => originalBody({ session_id: b.items[0].id }, remoteA), /cross-device-id/);
 });
 
+test('remote prompt snapshots keep reusable attachment IDs and omit absolute file paths', () => {
+  const fileId = remoteId(remoteA, 'uploaded');
+  const attachment = { attId: 'item', fileId, path: 'C:/fixture/example.json', key: 'file://C:/fixture/example.json' };
+  const body = { metadata: { kimi_code_composer: { attachments: [attachment] } } };
+  assert.throws(() => originalBody(body, remoteB), /cross-device-id/);
+  const request = originalBody(body, remoteA);
+  assert.deepEqual(request.metadata.kimi_code_composer.attachments, [
+    { attId: 'item', fileId: 'uploaded', key: 'blob:item' },
+  ]);
+  const replay = tagRemote(request, remoteA);
+  assert.equal(replay.metadata.kimi_code_composer.attachments[0].fileId, fileId);
+});
+
 test('requires the local capability, proxies authorized device streams and closes them on account change', async (context) => {
   const base = await realpath(tmpdir());
   const stateDir = await mkdtemp(join(base, 'xtools-bridge-test-'));
@@ -45,7 +58,17 @@ test('requires the local capability, proxies authorized device streams and close
   const relay = {
     clear() {}, async headers() { return {}; },
     async devices() { return { devices: [{ id: 'office', online: true }, { id: 'studio', online: true }, { id: 'sleeping', online: false }] }; },
-    async request(_account, path) { requested.push(path); return Response.json({ code: 0, data: {} }); },
+    async request(_account, path, init) {
+      requested.push(path);
+      if (path.endsWith('/files') && init.method === 'POST') {
+        const form = await new Response(init.body, { headers: init.headers }).formData();
+        const file = form.get('file');
+        assert.equal(file.name, 'fixture.json');
+        assert.equal(await file.text(), '{"fixture":1}');
+        return Response.json({ code: 0, data: { id: 'uploaded' } });
+      }
+      return Response.json({ code: 0, data: {} });
+    },
   };
   const bridge = await startRemoteBridge({ stateDir, relay, Socket: RelaySocket,
     loadAccount: async () => ({ account, region: 'mainland-cn', origin: 'https://code-rc.kimi.com' }) });
@@ -60,6 +83,11 @@ test('requires the local capability, proxies authorized device streams and close
   const stop = await fetch(`${origin}/rc/account/studio/sessions/session:cancel`, { method: 'POST', headers });
   assert.equal(stop.status, 200);
   assert.deepEqual(requested, ['/devices/studio/api/v1/sessions/session:cancel']);
+  const attachment = new FormData();
+  attachment.append('file', new Blob(['{"fixture":1}'], { type: 'application/json' }), 'fixture.json');
+  const upload = await fetch(`${origin}/rc/account/office/files`, { method: 'POST', headers, body: attachment });
+  assert.equal((await upload.json()).data.id, 'uploaded');
+  assert.equal(requested.at(-1), '/devices/office/api/v1/files');
   const connect = (name) => new WebSocket(`${origin.replace('http:', 'ws:')}/rc/account/${name}/ws`,
     `xtools.bearer.${bridge.endpoint.secret}`, { origin: 'app://renderer' });
   const left = connect('office');
@@ -80,17 +108,33 @@ test('requires the local capability, proxies authorized device streams and close
 function fixtureWindow() {
   const calls = [];
   const storage = new Map();
+  class UploadFixture {
+    constructor() { this.headers = {}; this.rawStatus = 200; this.readyState = 4; }
+    open(method, url) { this.method = method; this.url = url.toString(); }
+    setRequestHeader(name, value) { this.headers[name.toLowerCase()] = value; }
+    get status() { return this.rawStatus; }
+    get responseText() { return '{"code":0,"data":{"id":"fixture-file"}}'; }
+  }
   const window = {
     location: { href: 'app://renderer/?kimi_origin=http://127.0.0.1:4000' },
     sessionStorage: { getItem: () => null },
     localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    XMLHttpRequest: UploadFixture,
     async fetch(input, init) {
       const url = new URL(input.url ?? input);
       const method = init?.method ?? input.method ?? 'GET';
       calls.push([method, url.pathname, url.search]);
       if (url.pathname.endsWith('/fs:home')) return Response.json({ data: { home: 'C:/Example' } });
       if (url.pathname.endsWith('/fs:content')) return Response.json({ version: 1, port: 4001, secret: 'x'.repeat(43) });
-      if (url.pathname === '/state') return Response.json({ account:'account', devices:[{ id:'office', online:true }, { id:'studio', online:true }] });
+      if (url.pathname === '/state') return Response.json({ account:'account', devices:[
+        { id:'office', name:'Office', online:true }, { id:'studio', name:'Studio', online:true },
+        { id:'closed', name:'Offline desk', online:false },
+      ] });
+      if (url.pathname.endsWith('/search')) {
+        if (url.pathname.includes('/studio/')) return Response.json({ code:50001, msg:'index disabled' });
+        return Response.json({ code:0, data:{ items:[{ session_id:'same', session_title:'Duplicate name', snippet:'Historical match', time:4 }] } });
+      }
+      if (url.pathname.endsWith('/files/fixture-file')) return Response.json({ sample: 'attachment content' });
       if (url.pathname.endsWith('/prompts') && method === 'POST') throw new Error('simulated link loss');
       const session = (id, stamp) => ({ id, workspace_id:'proj', title:'Duplicate name', updated_at:stamp });
       if (url.pathname.endsWith('/sessions')) {
@@ -128,4 +172,43 @@ test('native HTTP paging sees distinct local and remote copies, and uncertain se
   assert.equal(second.status,503);
   assert.equal(calls.filter(([verb, name]) => verb === 'POST' && name.endsWith('/prompts')).length, 1);
   assert.ok(calls.filter(([verb, name]) => verb === 'GET' && name.endsWith('/prompts')).length >= 1);
+});
+
+test('remote progress uploads scope the returned file and preview raw attachment content', async () => {
+  const { window, calls } = fixtureWindow();
+  const adapter = installRemoteAdapter(window);
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  adapter.select('studio', true);
+  const prefix = 'http://127.0.0.1:4000/api/v1';
+  const upload = new window.XMLHttpRequest();
+  upload.open('POST', prefix + '/hosts/' + remoteA + '/proxy/api/v1/files');
+  upload.setRequestHeader('Authorization', 'Bearer native-credential');
+  assert.equal(upload.url, 'http://127.0.0.1:4001/rc/account/office/files');
+  assert.equal(upload.headers.authorization, 'Bearer ' + 'x'.repeat(43));
+  const fileId = JSON.parse(upload.responseText).data.id;
+  assert.equal(fileId, remoteId(remoteA, 'fixture-file'));
+  const blobResponse = await window.fetch(prefix + '/files/' + fileId);
+  assert.deepEqual(await blobResponse.json(), { sample: 'attachment content' });
+  const send = await window.fetch(prefix + '/sessions/local-session/prompts', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: [{ type: 'file', file_id: fileId }] }),
+  });
+  assert.equal(send.status, 400);
+  assert.ok(!calls.some((entry) => entry[0] === 'POST' && entry[1] === '/api/v1/sessions/local-session/prompts'));
+});
+
+test('global search joins local history with selected device results and reports fallbacks', async () => {
+  const { window, calls } = fixtureWindow();
+  const adapter = installRemoteAdapter(window);
+  await adapter.refresh(true);
+  for (const id of ['office', 'studio', 'closed']) adapter.select(id, true);
+  const result = await adapter.search('needle', new AbortController().signal);
+  assert.deepEqual(result.sources, [
+    { device: null, status: 'indexed' }, { device: 'Office', status: 'indexed' },
+    { device: 'Studio', status: 'summary' }, { device: 'Offline desk', status: 'offline' },
+  ]);
+  assert.deepEqual(result.items.map(({ id, history }) => [id, history]), [
+    ['same', true], [remoteId(remoteA, 'same'), true], [remoteId(remoteB, 'same'), false],
+  ]);
+  assert.ok(!calls.some((entry) => entry[1].includes('/rc/account/closed/')));
 });

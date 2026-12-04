@@ -233,10 +233,23 @@
 }
 .xtools-rc-status { margin-inline-start: auto; white-space: nowrap; }
 .xtools-rc-manager { padding: 6px; }
+.xtools-rc-device, .xtools-rc-terminal-form { display: flex; align-items: center; gap: 4px; }
+.xtools-rc-device-choice { flex: 1; min-width: 0; }
+.xtools-rc-terminal-edit { flex: none; white-space: nowrap; }
+.xtools-rc-terminal-form { margin: 4px 0 6px 18px; }
+.xtools-rc-ssh-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--color-border, GrayText);
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
 .xtools-rc-help { margin: 4px 6px; }
 .xtools-rc-native-row { display: none !important; }
-.xtools-rc-active .chat-header button[aria-label="Terminal"],
-.xtools-rc-active .chat-header button[aria-label="终端"] { display: none; }
+.xtools-rc-active:not(.xtools-rc-terminal-ready) .chat-header .ch-terminal { display: none; }
 .xtools-rc-scope {
   min-width: 0;
   max-width: 46%;
@@ -247,3 +260,34 @@
   color: var(--color-text-muted, GrayText);
   font-size: var(--text-xs, 12px);
 }
+
+.xtools-search-active > .sd-row:not(.sd-row-ws),
+.xtools-search-active > .sd-section,
+.xtools-search-active > .sd-empty { display: none; }
+.xtools-search-active > .sd-row-ws.on:not(.xtools-search-selected) { background: transparent; }
+.xtools-search-results:empty { display: none; }
+.xtools-search-heading, .xtools-search-status {
+  padding: 6px var(--space-3, 10px);
+  color: var(--color-text-muted, GrayText);
+  font-size: var(--text-xs, 12px);
+}
+.xtools-search-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: var(--space-2, 7px) var(--space-3, 10px);
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--color-text, CanvasText);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.xtools-search-hit:hover { background: var(--color-hover); }
+.xtools-search-active .xtools-search-selected { background: var(--color-selected); }
+.xtools-search-line { display: flex; align-items: baseline; gap: var(--space-2, 7px); }
+.xtools-search-title, .xtools-search-snippet { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xtools-search-title { flex: 1; }
+.xtools-search-device, .xtools-search-snippet { font-size: var(--text-xs, 12px); color: var(--color-text-muted, GrayText); }

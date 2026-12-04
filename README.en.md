@@ -10,14 +10,19 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 | --- | --- |
 | XTools panel | Open **XTools** below **Search** in the sidebar to see generation speed or start a chat without a project. |
 | Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
+| Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
+| Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
+| Remote terminal | Bind an SSH address under **Remote hosts → Manage → Terminal**, then open the native terminal panel from a chat on that device. |
 | Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see time to first token and cache hit rate. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 
 TPS uses the output token count and streaming duration of the latest model request. The `≈` prefix indicates that the duration was estimated from session events. Chats without a sample show `— TPS`.
 
-Chats without a project share the `.kimi-code-xtools-standalone` folder in your user directory. Kimi Code Desktop implicitly registers this folder when it creates a chat and displays the group in the project list. The first chat may prompt you to trust the working directory.
+Chats without a project appear under **No project** in the sidebar. Kimi Code Desktop implicitly registers the shared `.kimi-code-xtools-standalone` folder in your user directory when it creates a chat. The first chat may prompt you to trust the working directory.
 
 Remote hosts use the account currently signed in. Kimi Code Desktop must remain running with Remote Control enabled on each host. Files and execution stay on the computer that owns the chat. [Remote Control maintenance notes](docs/remote-control.md)
+
+The terminal accepts an SSH alias, `user@host`, or `ssh://user@host:port`. Open it from the chat header or press Ctrl + backtick. Windows hosts open the default SSH shell, and other hosts start in the project directory when it is available. Clear the address and save to remove the binding.
 
 ## Installation
 

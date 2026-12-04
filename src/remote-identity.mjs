@@ -41,8 +41,17 @@ export function remoteIdOrigin(value) {
 }
 
 const idFields = new Set(['session_id', 'workspace_id', 'source_session_id', 'target_session_id',
-  'parent_session_id', 'root_session_id', 'file_id', 'before_id', 'after_id']);
+  'parent_session_id', 'root_session_id', 'file_id', 'before_id', 'after_id', 'sessionId', 'fileId']);
 const idLists = new Set(['ids', 'session_ids', 'workspace_ids', 'file_ids']);
+
+function portableComposerSnapshot(value) {
+  if (!Array.isArray(value?.attachments)) return value;
+  return { ...value, attachments: value.attachments.map((entry) => {
+    if (!entry?.fileId || (!entry.path && !String(entry.key).startsWith('file://'))) return entry;
+    const { path, ...attachment } = entry;
+    return { ...attachment, key: `blob:${entry.attId}` };
+  }) };
+}
 
 function isWorkspace(value) {
   return typeof value.root === 'string' && (value.kind === 'managed' || value.kind === 'implicit');
@@ -61,6 +70,7 @@ export function tagRemote(value, host, hint = '') {
   for (const [key, entry] of Object.entries(value)) {
     if (idFields.has(key)) tagged[key] = remoteId(host, entry);
     else if (idLists.has(key) && Array.isArray(entry)) tagged[key] = entry.map((id) => remoteId(host, id));
+    else if (key === 'kimi_code_composer') tagged[key] = tagRemote(portableComposerSnapshot(entry), host);
     else tagged[key] = tagRemote(entry, host, key === 'items' || key === 'data' ? hint : key);
   }
   if (isWorkspace(value) || isSession(value) ||
@@ -83,6 +93,7 @@ export function originalBody(value, host) {
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
     if (key === 'id' || idFields.has(key)) return [key, originalId(host, entry)];
     if (idLists.has(key) && Array.isArray(entry)) return [key, entry.map((id) => originalId(host, id))];
+    if (key === 'kimi_code_composer' && host) return [key, originalBody(portableComposerSnapshot(entry), host)];
     return [key, originalBody(entry, host)];
   }));
 }
