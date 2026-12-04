@@ -1,5 +1,6 @@
 const hostPrefix = 'xtools-rc-';
-const entityPrefix = 'xrc.';
+const entityPrefix = 'xrc_';
+const legacyPrefix = 'xrc.';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -34,7 +35,7 @@ export function remoteId(host, id) {
 }
 
 export function remoteIdOrigin(value) {
-  if (typeof value !== 'string' || !value.startsWith(entityPrefix)) return null;
+  if (typeof value !== 'string' || (!value.startsWith(entityPrefix) && !value.startsWith(legacyPrefix))) return null;
   const pair = decode(value.slice(entityPrefix.length));
   if (!Array.isArray(pair) || pair.length !== 2 || !remoteHostOrigin(pair[0]) || typeof pair[1] !== 'string' || !pair[1]) return null;
   return { host: pair[0], id: pair[1] };
@@ -43,6 +44,7 @@ export function remoteIdOrigin(value) {
 const idFields = new Set(['session_id', 'workspace_id', 'source_session_id', 'target_session_id',
   'parent_session_id', 'root_session_id', 'file_id', 'before_id', 'after_id', 'sessionId', 'fileId']);
 const idLists = new Set(['ids', 'session_ids', 'workspace_ids', 'file_ids']);
+const attachmentFields = new Set(['file_id', 'fileId', 'file_ids', 'before_id', 'after_id']);
 
 function portableComposerSnapshot(value) {
   if (!Array.isArray(value?.attachments)) return value;
@@ -62,19 +64,20 @@ function isSession(value) {
     ('activity' in value || 'cwd' in value || 'title' in value);
 }
 
-export function tagRemote(value, host, hint = '') {
+export function tagRemote(value, host, hint = '', files = true) {
   if (Array.isArray(value)) return value.map((entry) =>
-    tagRemote(entry, host, hint === 'sessions' ? 'session' : hint === 'workspaces' ? 'workspace' : ''));
+    tagRemote(entry, host, hint === 'sessions' ? 'session' : hint === 'workspaces' ? 'workspace' : '', files));
   if (!value || typeof value !== 'object') return value;
   const tagged = Object.create(null);
   for (const [key, entry] of Object.entries(value)) {
-    if (idFields.has(key)) tagged[key] = remoteId(host, entry);
+    if (!files && attachmentFields.has(key)) tagged[key] = entry;
+    else if (idFields.has(key)) tagged[key] = remoteId(host, entry);
     else if (idLists.has(key) && Array.isArray(entry)) tagged[key] = entry.map((id) => remoteId(host, id));
-    else if (key === 'kimi_code_composer') tagged[key] = tagRemote(portableComposerSnapshot(entry), host);
-    else tagged[key] = tagRemote(entry, host, key === 'items' || key === 'data' ? hint : key);
+    else if (key === 'kimi_code_composer' && files) tagged[key] = tagRemote(portableComposerSnapshot(entry), host);
+    else tagged[key] = tagRemote(entry, host, key === 'items' || key === 'data' ? hint : key, files);
   }
   if (isWorkspace(value) || isSession(value) ||
-      (typeof value.id === 'string' && ['session', 'workspace', 'file', 'files'].includes(hint))) {
+      (typeof value.id === 'string' && (['session', 'workspace'].includes(hint) || (files && ['file', 'files'].includes(hint))))) {
     tagged.id = remoteId(host, value.id);
     if (hint !== 'file' && hint !== 'files') tagged.host_id = host;
   }
@@ -87,14 +90,15 @@ export function originalId(host, value) {
   return key?.id ?? value;
 }
 
-export function originalBody(value, host) {
-  if (Array.isArray(value)) return value.map((entry) => originalBody(entry, host));
+export function originalBody(value, host, files = true) {
+  if (Array.isArray(value)) return value.map((entry) => originalBody(entry, host, files));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
+    if (!files && attachmentFields.has(key)) return [key, entry];
     if (key === 'id' || idFields.has(key)) return [key, originalId(host, entry)];
     if (idLists.has(key) && Array.isArray(entry)) return [key, entry.map((id) => originalId(host, id))];
-    if (key === 'kimi_code_composer' && host) return [key, originalBody(portableComposerSnapshot(entry), host)];
-    return [key, originalBody(entry, host)];
+    if (key === 'kimi_code_composer' && host && files) return [key, originalBody(portableComposerSnapshot(entry), host)];
+    return [key, originalBody(entry, host, files)];
   }));
 }
 

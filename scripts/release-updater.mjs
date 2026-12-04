@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { liveBridge, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
 import { cacheSource, offlineCachePath, probeRepair, readRepairStatus } from './repair-state.mjs';
+import { isSafeMode } from './feature-settings.mjs';
 
 const execute = promisify(execFile);
 export const checkInterval = 6 * 60 * 60_000;
@@ -139,6 +140,7 @@ export async function checkForRelease(stateDir, {
   const settings = join(root, 'config.json');
   const status = join(root, 'status.json');
   const result = await withProcessLock(join(root, 'check.pid'), async () => {
+    if (await isSafeMode(stateDir)) return { phase: 'disabled' };
     const config = await readJson(settings);
     if (!config) return { phase: 'unconfigured' };
     if (!config.enabled && !force) return { phase: 'disabled' };
@@ -170,7 +172,7 @@ export async function checkForRelease(stateDir, {
       if (!config.enabled) return await finish({ phase: 'available', tag: release.tag });
       const candidate = await checkout(join(root, 'releases'), config, release);
       const latestConfig = await readJson(settings);
-      if (JSON.stringify(latestConfig) !== JSON.stringify(config)) return await finish({ phase: 'config-changed' });
+      if (await isSafeMode(stateDir) || JSON.stringify(latestConfig) !== JSON.stringify(config)) return await finish({ phase: 'config-changed' });
       installing = { release, commit: candidate.commit, app: config.app, repository: config.repository };
       await finish({ phase: 'installing', tag: release.tag, pending: installing });
       const receipt = await install(stateDir, config, release, candidate);
@@ -212,6 +214,7 @@ export async function checkForRepair(stateDir, expectedStamp, { install = restor
   const root = updateDirectory(stateDir);
   const record = join(root, 'repair.json');
   const result = await withProcessLock(join(root, 'repair.pid'), async () => {
+    if (await isSafeMode(stateDir)) return { phase: 'disabled' };
     const probe = await probeRepair(stateDir);
     if (probe.phase !== 'needs-repair' || probe.stamp !== expectedStamp) return { phase: probe.phase };
     const { cache, stamp } = probe;
@@ -278,6 +281,7 @@ export function startReleaseMonitor(stateDir, worker = fileURLToPath(import.meta
     if (checking || child || closed) return;
     checking = true;
     try {
+      if (await isSafeMode(stateDir)) return;
       const repair = await probeRepair(stateDir);
       const suffix = [];
       if (repair.phase === 'needs-repair') {

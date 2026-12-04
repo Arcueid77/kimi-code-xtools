@@ -6,12 +6,13 @@ import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 import { sessionIdAtPath, writeSessionSegment } from '../src/remote-session-url.mjs';
 
 const session = remoteId(remoteHost('account', 'device'), 'session.fixture.one');
+const legacySession = session.replace('xrc_', 'xrc.');
 
 function windowFixture(loaded, supportedRoute = true) {
   const window = new EventTarget();
   const storage = new Map();
   const reloads = [];
-  let url = new URL(`app://renderer/sessions/${session}?kimi_origin=http%3A%2F%2F127.0.0.1%3A4000#state`);
+  let url = new URL(`app://renderer/sessions/${legacySession}?kimi_origin=http%3A%2F%2F127.0.0.1%3A4000#state`);
   window.location = { get href() { return url.href; }, reload: () => reloads.push(url.href) };
   window.history = { state: { keep: true }, replaceState: (state, _title, target) => {
     assert.deepEqual(state, { keep: true });
@@ -29,7 +30,7 @@ function windowFixture(loaded, supportedRoute = true) {
 }
 
 test('remote session addresses keep their identity and work with the decoded extension check', () => {
-  const legacy = '/sessions/' + session;
+  const legacy = '/sessions/' + legacySession;
   const safe = '/sessions/' + writeSessionSegment(session);
   assert.equal(sessionIdAtPath(legacy), session);
   assert.equal(sessionIdAtPath(legacy.replace('.', '%2E')), session);
@@ -38,7 +39,7 @@ test('remote session addresses keep their identity and work with the decoded ext
   assert.equal(sessionIdAtPath('/sessions/local-session'), 'local-session');
 });
 
-test('an offline repair reuses safe reload and never refreshes an unsupported dotted route', async () => {
+test('an offline repair rewrites legacy dotted routes before refreshing', async () => {
   const status = async () => ({ readyRepair: '4e9bb411-d0d3-4c11-9fc1-82dc741504bf' });
   const supported = windowFixture('42');
   const unsupported = windowFixture('42', false);
@@ -48,7 +49,8 @@ test('an offline repair reuses safe reload and never refreshes an unsupported do
   await supported.window.check();
   await unsupported.window.check();
   assert.equal(supported.reloads.length, 1);
-  assert.equal(unsupported.reloads.length, 0);
+  assert.equal(unsupported.reloads.length, 1);
+  assert.equal(extname(new URL(unsupported.reloads[0]).pathname), '');
   assert.equal(extname(new URL(supported.reloads[0]).pathname), '');
 });
 

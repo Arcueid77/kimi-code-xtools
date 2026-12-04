@@ -29,7 +29,7 @@ export function writeJson(path, value) {
   return writeAtomic(path, JSON.stringify(value, null, 2) + '\n');
 }
 
-export async function withProcessLock(path, work) {
+export async function acquireProcessLock(path) {
   await mkdir(dirname(path), { recursive: true });
   let handle;
   try {
@@ -51,14 +51,21 @@ export async function withProcessLock(path, work) {
     }
     if (await readFile(path, 'utf8').catch(() => null) !== observed) return undefined;
     await unlink(path);
-    return withProcessLock(path, work);
+    return acquireProcessLock(path);
   }
   try {
     try { await handle.writeFile(String(process.pid)); } finally { await handle.close(); }
-    return await work();
-  } finally {
+    return () => unlink(path).catch(() => {});
+  } catch (error) {
     await unlink(path).catch(() => {});
+    throw error;
   }
+}
+
+export async function withProcessLock(path, work) {
+  const release = await acquireProcessLock(path);
+  if (!release) return undefined;
+  try { return await work(); } finally { await release(); }
 }
 
 export function rendererBuild(html) {
@@ -70,12 +77,16 @@ export function rendererBuild(html) {
   return { revision: loaded?.[1], releaseId: release?.[1], repairId: repair?.[1], bridgeBuild: bridge?.[1] };
 }
 
-export async function readBridgeEndpoint(stateDir) {
+export async function readBridgeEndpoint(stateDir, file = 'endpoint.json') {
   try {
-    const info = await readJson(join(stateDir, 'endpoint.json'));
+    const info = await readJson(join(stateDir, file));
     return info?.version === 1 && Number.isInteger(info.port) && info.port >= 1 && info.port <= 65535 &&
       typeof info.secret === 'string' && /^[A-Za-z0-9_-]{43}$/.test(info.secret) ? info : null;
   } catch { return null; }
+}
+
+export async function readHelperEndpoint(stateDir) {
+  return await readBridgeEndpoint(stateDir, 'control.json') ?? await readBridgeEndpoint(stateDir);
 }
 
 export function bridgeRequest(endpoint, path, method = 'GET') {
@@ -86,7 +97,7 @@ export function bridgeRequest(endpoint, path, method = 'GET') {
 }
 
 export async function liveBridge(stateDir) {
-  const endpoint = await readBridgeEndpoint(stateDir);
+  const endpoint = await readHelperEndpoint(stateDir);
   if (!endpoint) return null;
   try {
     const result = await bridgeRequest(endpoint, '/health');

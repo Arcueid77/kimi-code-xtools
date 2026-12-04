@@ -8,6 +8,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { desktopAccount, desktopInstances, kimiDirectory, RelayConnection, relayPath, RemoteError } from './remote-auth.mjs';
 import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, startReleaseMonitor } from './release-updater.mjs';
 import { writeJson } from './update-state.mjs';
+import { isSafeMode } from './feature-settings.mjs';
 
 export const bridgeVersion = 1;
 const rendererOrigin = 'app://renderer';
@@ -38,12 +39,12 @@ function same(left, right) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function json(res, status, value) {
+export function json(res, status, value) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(JSON.stringify(value));
 }
 
-async function bodyOf(req, limit = requestLimit) {
+export async function bodyOf(req, limit = requestLimit) {
   let length = 0;
   const chunks = [];
   for await (const data of req) {
@@ -54,10 +55,52 @@ async function bodyOf(req, limit = requestLimit) {
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
 
+export function acceptRenderer(req, res, secret) {
+  if (req.headers.origin !== rendererOrigin) { json(res, 403, { error: 'invalid-origin' }); return false; }
+  res.setHeader('access-control-allow-origin', rendererOrigin);
+  res.setHeader('vary', 'Origin');
+  if (req.method === 'OPTIONS') {
+    res.setHeader('access-control-allow-headers', 'authorization,content-type,accept,range');
+    res.setHeader('access-control-allow-methods', 'GET,POST,DELETE,PATCH,OPTIONS');
+    if (req.headers['access-control-request-private-network'] === 'true') res.setHeader('access-control-allow-private-network', 'true');
+    res.writeHead(204).end();
+    return false;
+  }
+  if (!same(req.headers.authorization, `Bearer ${secret}`)) { json(res, 401, { error: 'bridge-auth' }); return false; }
+  return true;
+}
+
+export async function handleUpdateRequest(req, res, stateDir, build, updateWorker) {
+  if (req.method === 'GET' && (req.url === '/updates' || req.url.startsWith('/updates?'))) {
+    const loadedRepair = new URL(req.url, 'http://localhost').searchParams.get('repair');
+    json(res, 200, await releaseStatus(stateDir, build, loadedRepair));
+  } else if (req.method === 'POST' && req.url === '/updates/check') {
+    const current = await releaseStatus(stateDir, build);
+    if (!current.configured) json(res, 409, { error: 'update-unconfigured' });
+    else {
+      const worker = updateWorker(stateDir, ['check']);
+      await new Promise((resolve, reject) => {
+        worker.once('spawn', resolve);
+        worker.once('error', reject);
+      });
+      json(res, 202, { phase: 'requested' });
+    }
+  } else if (req.method === 'POST' && req.url === '/updates/automatic') {
+    let enabled;
+    try { enabled = JSON.parse((await bodyOf(req, 1024))?.toString() ?? '{}')?.enabled; } catch {}
+    if (typeof enabled !== 'boolean') json(res, 400, { error: 'invalid-setting' });
+    else if (!(await setAutomaticUpdates(stateDir, enabled))) json(res, 409, { error: 'update-unconfigured' });
+    else json(res, 200, await releaseStatus(stateDir, build));
+  } else return false;
+  return true;
+}
+
 export async function startRemoteBridge({
   directory = kimiDirectory(), stateDir = bridgeDirectory(), loadAccount = () => desktopAccount(directory),
   relay = new RelayConnection(directory), Socket = WebSocket, build, monitorUpdates = false, updateWorker = launchUpdateWorker,
+  allowed = () => true, updates = true,
 } = {}) {
+  if (await isSafeMode(stateDir)) return null;
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const lockFile = join(stateDir, 'bridge.pid');
   try {
@@ -77,7 +120,7 @@ export async function startRemoteBridge({
       if (!record || Date.now() - record.mtimeMs < 7_000) return null;
     }
     await unlink(lockFile).catch(() => {});
-    return startRemoteBridge({ directory, stateDir, loadAccount, relay, Socket });
+    return startRemoteBridge({ directory, stateDir, loadAccount, relay, Socket, build, monitorUpdates, updateWorker, allowed, updates });
   }
   const secret = randomBytes(32).toString('base64url');
   const endpointFile = join(stateDir, 'endpoint.json');
@@ -88,12 +131,14 @@ export async function startRemoteBridge({
   let lastAccount;
   let rendererAt;
   let closing = false;
+  const lifetime = new AbortController();
 
   function closeStreams() {
     for (const socket of browserSockets) socket.close(4001, 'Account or device changed');
   }
 
   async function state(fresh = false) {
+    if (closing || !allowed('remote.core')) throw new RemoteError('feature-disabled', 403);
     if (!fresh && cached && Date.now() - cached.at < 3_500) return cached;
     inflight ??= (async () => {
       let account;
@@ -112,6 +157,10 @@ export async function startRemoteBridge({
       }
       lastAccount = account.account;
       const inventory = await relay.devices(account);
+      if (closing || !allowed('remote.core')) {
+        relay.clear();
+        throw new RemoteError('feature-disabled', 403);
+      }
       for (const socket of browserSockets) {
         if (!inventory.devices.some((entry) => entry.id === socket.device && entry.online)) socket.close(4002, 'Device offline');
       }
@@ -141,43 +190,14 @@ export async function startRemoteBridge({
   }
 
   const server = createServer(async (req, res) => {
-    if (req.headers.origin !== rendererOrigin) return json(res, 403, { error: 'invalid-origin' });
-    res.setHeader('access-control-allow-origin', rendererOrigin);
-    res.setHeader('vary', 'Origin');
-    if (req.method === 'OPTIONS') {
-      res.setHeader('access-control-allow-headers', 'authorization,content-type,accept,range');
-      res.setHeader('access-control-allow-methods', 'GET,POST,DELETE,PATCH,OPTIONS');
-      if (req.headers['access-control-request-private-network'] === 'true') res.setHeader('access-control-allow-private-network', 'true');
-      return res.writeHead(204).end();
-    }
-    if (!same(req.headers.authorization, `Bearer ${secret}`)) return json(res, 401, { error: 'bridge-auth' });
+    if (!acceptRenderer(req, res, secret)) return;
     const disconnect = new AbortController();
     res.once('close', () => { if (!res.writableEnded) disconnect.abort(); });
     try {
       if (req.url === '/health' && req.method === 'GET') return json(res, 200, {
         version: bridgeVersion, build, rendererAt, releaseUpdates: monitorUpdates,
       });
-      if (req.method === 'GET' && (req.url === '/updates' || req.url.startsWith('/updates?'))) {
-        const loadedRepair = new URL(req.url, 'http://localhost').searchParams.get('repair');
-        return json(res, 200, await releaseStatus(stateDir, build, loadedRepair));
-      }
-      if (req.method === 'POST' && req.url === '/updates/check') {
-        const current = await releaseStatus(stateDir, build);
-        if (!current.configured) return json(res, 409, { error: 'update-unconfigured' });
-        const worker = updateWorker(stateDir, ['check']);
-        await new Promise((resolve, reject) => {
-          worker.once('spawn', resolve);
-          worker.once('error', reject);
-        });
-        return json(res, 202, { phase: 'requested' });
-      }
-      if (req.method === 'POST' && req.url === '/updates/automatic') {
-        let enabled;
-        try { enabled = JSON.parse((await bodyOf(req, 1024))?.toString() ?? '{}')?.enabled; } catch {}
-        if (typeof enabled !== 'boolean') return json(res, 400, { error: 'invalid-setting' });
-        if (!(await setAutomaticUpdates(stateDir, enabled))) return json(res, 409, { error: 'update-unconfigured' });
-        return json(res, 200, await releaseStatus(stateDir, build));
-      }
+      if (updates && await handleUpdateRequest(req, res, stateDir, build, updateWorker)) return;
       if (req.url === '/shutdown' && req.method === 'POST') {
         json(res, 200, { stopping: true });
         res.once('finish', () => { void close(); });
@@ -191,6 +211,11 @@ export async function startRemoteBridge({
       }
       const target = parseRemote(req.url);
       if (!isAllowed(target.pathname, req.method)) throw new RemoteError('operation-unsupported', 405);
+      if (!allowed('remote.sessions') ||
+          (/^\/files(?:\/|$)|\/media\//.test(target.pathname) && !allowed('remote.attachments')) ||
+          ((target.pathname === '/search' || new URLSearchParams(target.search).has('query')) && !allowed('remote.search'))) {
+        throw new RemoteError('feature-disabled', 403);
+      }
       const account = await authorizedDevice(target, req.method !== 'GET' && target.pathname !== '/search');
       const headers = {};
       for (const key of ['content-type', 'accept', 'range']) if (req.headers[key]) headers[key] = req.headers[key];
@@ -202,7 +227,8 @@ export async function startRemoteBridge({
       const request = size !== undefined ? { body: req, duplex: 'half' } :
         { body: await bodyOf(req, upload ? uploadLimit : requestLimit) };
       const upstream = await relay.request(account, relayPath(target.device, target.pathname + target.search), {
-        ...request, method: req.method, headers, signal: AbortSignal.any([disconnect.signal, AbortSignal.timeout(upload ? 30_000 : 25_000)]),
+        ...request, method: req.method, headers,
+        signal: AbortSignal.any([lifetime.signal, disconnect.signal, AbortSignal.timeout(upload ? 30_000 : 25_000)]),
       });
       const responseHeaders = { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
         'cache-control': 'no-store', 'access-control-expose-headers': 'content-disposition,content-range,accept-ranges' };
@@ -228,7 +254,7 @@ export async function startRemoteBridge({
     }
     void (async () => {
       const target = parseRemote(req.url);
-      if (!isAllowed(target.pathname, 'UPGRADE')) throw new RemoteError('invalid-route');
+      if (!allowed('remote.sessions') || !isAllowed(target.pathname, 'UPGRADE')) throw new RemoteError('invalid-route');
       const account = await authorizedDevice(target, true);
       const headers = await relay.headers(account);
       const url = new URL(relayPath(target.device, '/ws'), account.origin);
@@ -236,7 +262,7 @@ export async function startRemoteBridge({
       const upstream = new Socket(url, { headers, origin: account.origin, handshakeTimeout: 10_000, maxPayload: requestLimit });
       upstream.on('error', () => {});
       upstream.once('open', () => {
-        if (closing || socket.destroyed || lastAccount !== account.account) return upstream.close();
+        if (closing || !allowed('remote.sessions') || socket.destroyed || lastAccount !== account.account) return upstream.close();
         socketServer.handleUpgrade(req, socket, head, (client) => {
           client.device = target.device;
           browserSockets.add(client);
@@ -278,6 +304,7 @@ export async function startRemoteBridge({
   async function close() {
     if (closing) return;
     closing = true;
+    lifetime.abort();
     stopUpdates();
     clearInterval(monitor);
     for (const socket of browserSockets) socket.terminate();
@@ -287,7 +314,7 @@ export async function startRemoteBridge({
     relay.clear();
     await Promise.all([endpointFile, lockFile].map((path) => unlink(path).catch(() => {})));
   }
-  return { endpoint, close };
+  return { endpoint, close, closeStreams };
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

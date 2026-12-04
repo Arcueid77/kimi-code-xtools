@@ -8,7 +8,7 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 
 | Feature | How to use it |
 | --- | --- |
-| XTools workspace | Open **XTools** below **Search** to view conversation metrics, manage remote hosts, and adjust update settings. |
+| XTools workspace | Open **XTools** below **Search** to view metrics, manage individual features, and export diagnostics. |
 | Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
@@ -64,6 +64,25 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 | `npm run desktop:uninstall` | Restores the original startup entry. Restart the client after removal. |
 
 For a custom install directory, append `-- --app "installation path"` to the command.
+
+### Feature management and safe mode
+
+Open **XTools → Features** to choose **Auto**, **On**, or **Off** for each feature. Auto and On both run compatibility checks. The page shows effective state, dependencies, and any restart requirement.
+
+Use **Standard** for the recommended set, **Compatible** for local metrics and standalone chats, or **Full** for features that pass their probes. Device selections, SSH bindings, and existing terminal settings carry over.
+
+Re-run compatibility checks after a Desktop upgrade. Apply terminal changes with `npm run desktop:configure -- --terminal on` or `off`, then reopen Desktop.
+
+If Desktop cannot open, run the following commands from an external terminal. Windows requests administrator approval for protected installations.
+
+```powershell
+npm run desktop:safe -- on
+npm run desktop:safe -- status
+npm run desktop:safe -- off
+npm run desktop:doctor
+```
+
+Safe mode restores the official startup entry. Disabling it reapplies the saved settings. Export a redacted report from **Diagnostics** or run doctor from the terminal. [Feature maintenance](docs/feature-management.md)
 
 ### GitHub Release updates
 

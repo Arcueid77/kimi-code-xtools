@@ -2,308 +2,343 @@ import { remoteHost, remoteIdOrigin } from './remote-identity.mjs';
 
 const messages = {
   zh: {
-    title: '远程主机', manage: '管理', refresh: '刷新', connect: '选择要接入的远程主机', add: '新建会话',
-    offline: '离线', ready: '在线', loading: '正在加载…', waiting: '待确认', running: '运行中', more: '加载更多',
-    empty: '展开主机以加载项目与会话', noDevices: '暂无可接入的设备', untitled: '新会话', updated: '更新时间',
-    error: '远程操作失败。请刷新后检查会话状态。',
-    terminal: '终端', ssh: 'SSH 地址', save: '保存',
+    title: '远程主机', manage: '管理', refresh: '刷新', connect: '选择要接入的远程主机',
+    offline: '离线', ready: '在线', loading: '正在加载…', noDevices: '暂无可接入的设备',
+    failure: '无法连接远控后台', terminal: '终端', ssh: 'SSH 地址', save: '保存', cancel: '取消',
     invalidSsh: '请输入 SSH 别名、user@host 或 ssh://user@host:port。',
-    failures: {
-      idle: '打开管理以连接设备', 'bridge-unavailable': '远控后台未启动', 'desktop-unavailable': '桌面服务尚未连接',
-      'login-required': '请登录有效的 Kimi 账号', 'permission-denied': '当前账号没有远控权限',
-      'version-unsupported': '当前客户端的远控接口不兼容', 'relay-unavailable': '远控服务暂不可用',
-      'connection-lost': '远控连接已断开',
-    },
+    cached: (time) => `上次缓存 ${time}`,
+    nativeUnavailable: '当前客户端的管理控件不可用。',
+    login: '请登录有效的 Kimi 账号',
   },
   en: {
-    title: 'Remote hosts', manage: 'Manage', refresh: 'Refresh', connect: 'Select remote hosts to connect', add: 'New chat',
-    offline: 'Offline', ready: 'Online', loading: 'Loading…', waiting: 'Needs input', running: 'Running', more: 'Load more',
-    empty: 'Expand a host to load its projects and chats', noDevices: 'No devices to connect', untitled: 'New chat', updated: 'Updated',
-    error: 'The remote operation did not complete. Refresh and check the chat before trying again.',
-    terminal: 'Terminal', ssh: 'SSH address', save: 'Save',
+    title: 'Remote hosts', manage: 'Manage', refresh: 'Refresh', connect: 'Select remote hosts to connect',
+    offline: 'Offline', ready: 'Online', loading: 'Loading…', noDevices: 'No devices to connect',
+    failure: 'Remote Control is unavailable', terminal: 'Terminal', ssh: 'SSH address', save: 'Save', cancel: 'Cancel',
     invalidSsh: 'Enter an SSH alias, user@host, or ssh://user@host:port.',
-    failures: {
-      idle: 'Open Manage to connect devices', 'bridge-unavailable': 'Remote bridge is unavailable', 'desktop-unavailable': 'Desktop service is unavailable',
-      'login-required': 'Sign in to Kimi to connect devices', 'permission-denied': 'Remote Control access is unavailable for this account',
-      'version-unsupported': 'This Desktop version is incompatible', 'relay-unavailable': 'Remote Control service is unavailable',
-      'connection-lost': 'Remote connection lost',
-    },
+    cached: (time) => `Last cached at ${time}`,
+    nativeUnavailable: 'The native device controls are unavailable on this Desktop build.',
+    login: 'Sign in to Kimi to connect devices',
   },
 };
 
-export function createRemoteSidebar(adapter, { language, activeSession, schedule, terminal }) {
-  const expanded = new Set();
-  const projects = new Set();
-  const loading = new Set();
+export function createRemoteSidebar(adapter, { language, activeSession, schedule, terminal, nativeUi, store }) {
+  const collapsed = new Set();
+  const headings = new Map();
+  const decorated = new Map();
+  const keyboardRows = new Set();
+  let list;
+  let header;
+  let headerView;
   let managing = false;
-  let error;
-  let panel;
-  let previous;
   let account;
 
-  function element(tag, className, value) {
+  const labels = () => messages[language()] ?? messages.en;
+  function element(tag, className, text) {
     const node = document.createElement(tag);
     node.className = className;
-    if (value !== undefined) node.textContent = value;
+    if (text !== undefined) node.textContent = text;
     return node;
   }
-
-  function button(className, label, onClick) {
-    const node = element('button', className, label);
-    node.type = 'button';
-    node.addEventListener('click', onClick);
-    return node;
+  function text(node, value) { if (node.textContent !== value) node.textContent = value; }
+  function nativeButton(api, label, props) {
+    return api.vnode(api.Button, { variant: 'ghost', size: 'xs', ...props }, { default: () => label });
   }
 
-  function perform(work, host) {
-    if (loading.has(host)) return;
-    error = undefined;
-    loading.add(host);
-    schedule();
-    void work().catch(() => { error = host; }).finally(() => { loading.delete(host); schedule(); });
-  }
+  function createManager({ close } = {}) {
+    const root = element('div', 'xtools-rc-manager-mount');
+    let editing;
+    let draft = '';
+    let invalid = false;
+    let editorButton;
+    let mounted;
+    let previousAccount;
 
-  function remoteProject(label, host, project, sessions) {
-    const section = element('div', 'xtools-rc-project');
-    const shown = projects.has(project.id);
-    const head = element('div', 'xtools-rc-project-head');
-    const projectButton = button('xtools-rc-row xtools-rc-disclosure', project.name || project.root, () => {
-      if (projects.has(project.id)) projects.delete(project.id);
-      else projects.add(project.id);
-      schedule();
-    });
-    projectButton.setAttribute('aria-expanded', String(shown));
-    projectButton.title = project.root;
-    const add = button('xtools-rc-icon-action', '+', () => perform(() => adapter.create(host.id, project.id), host.id));
-    add.setAttribute('aria-label', label.add);
-    add.title = label.add;
-    add.disabled = host.status !== 'ready' || loading.has(host.id);
-    head.append(projectButton, add);
-    section.append(head);
-    if (shown) for (const chat of sessions) {
-      const row = button('xtools-rc-row xtools-rc-chat', '', () => adapter.openSession(chat.id));
-      row.dataset.xtoolsSession = chat.id;
-      row.setAttribute('aria-current', String(activeSession() === chat.id));
-      const activity = chat.pending_interaction && chat.pending_interaction !== 'none' ? label.waiting
-        : chat.activity === 'turn' ? label.running : '';
-      row.append(element('span', 'xtools-rc-chat-title', chat.title || label.untitled));
-      if (activity) row.append(element('span', 'xtools-rc-status', activity));
-      row.disabled = host.status !== 'ready';
-      section.append(row);
+    function closeEditor() {
+      editing = undefined;
+      mounted?.update();
+      editorButton?.focus();
+      editorButton = undefined;
     }
-    return section;
+
+    function renderView(api) {
+      const state = adapter.describe();
+      const label = labels();
+      const devices = state.inventory?.devices ?? [];
+      const h = api.vnode;
+      const rows = [h('p', { class: 'xtools-rc-help' }, label.connect)];
+      for (const device of devices) {
+        const host = remoteHost(state.inventory.account, device.id);
+        const selected = state.selection.includes(device.id);
+        const online = state.status === 'ready' && device.online;
+        const binding = terminal.targetFor(host);
+        rows.push(h('div', { class: 'xtools-rc-device', key: device.id }, [
+          h(api.Checkbox, {
+            modelValue: selected, label: device.name, title: device.name, class: 'xtools-rc-device-choice',
+            'onUpdate:modelValue': (value) => {
+              adapter.select(device.id, value);
+              if (value) {
+                collapsed.delete(host);
+                if (online) void adapter.load(host).catch(() => {});
+              } else if (editing === host) {
+                editing = undefined;
+                editorButton = undefined;
+              }
+              mounted?.update();
+              schedule();
+            },
+          }, { default: () => device.name }),
+          h('span', { class: 'xtools-rc-status' }, online ? label.ready : label.offline),
+          selected && terminal.available ? nativeButton(api, h('span', { class: 'xtools-rc-terminal-label' }, label.terminal), {
+            class: 'xtools-rc-terminal-edit', icon: 'terminal', title: binding ?? label.ssh,
+            'data-bound': binding ? '' : undefined, 'aria-expanded': editing === host,
+            'aria-label': binding ? `${label.terminal} ✓` : label.terminal,
+            onClick(event) {
+              if (editing === host) return closeEditor();
+              editing = host;
+              editorButton = event.currentTarget;
+              draft = binding ?? '';
+              invalid = false;
+              mounted?.update();
+            },
+          }) : null,
+        ]));
+        if (selected && terminal.available && editing === host) {
+          rows.push(h('form', {
+            key: host, class: 'xtools-rc-terminal-form', onSubmit(event) {
+              event.preventDefault();
+              invalid = !terminal.bind(host, draft);
+              if (!invalid) closeEditor();
+              else mounted?.update();
+              schedule();
+            },
+          }, [
+            h(api.Input, { class: 'xtools-rc-ssh-input', size: 'xs', modelValue: draft, placeholder: 'user@host',
+              'aria-label': label.ssh, 'aria-invalid': invalid, error: invalid, autocomplete: 'off', spellcheck: false,
+              onVnodeMounted: ({ el }) => el?.focus(),
+              'onUpdate:modelValue': (value) => { draft = value; invalid = false; mounted?.update(); } }),
+            nativeButton(api, label.save, { type: 'submit' }),
+            nativeButton(api, label.cancel, { onClick: closeEditor }),
+          ]));
+          if (invalid) rows.push(h('p', { class: 'xtools-rc-help', role: 'alert' }, label.invalidSsh));
+        }
+      }
+      if (state.status !== 'ready' || !devices.length) rows.push(h('p', { class: 'xtools-rc-help' },
+        state.status === 'ready' ? label.noDevices : state.status === 'idle' ? label.loading :
+          state.status === 'login-required' ? label.login : label.failure));
+      rows.push(nativeButton(api, label.refresh, { onClick: () => void adapter.refresh(true) }));
+      const controls = h('div', { class: 'xtools-rc-manager', role: 'group', 'aria-label': label.title }, rows);
+      return close ? h(api.Menu, {
+        id: 'xtools-rc-sidebar-manager', role: 'dialog', 'aria-label': label.title, class: 'xtools-rc-manager-menu',
+        onVnodeMounted: ({ el }) => el?.querySelector('.ui-check__input, .ui-button')?.focus(),
+        onKeydown(event) {
+          if (event.key !== 'Escape' || event.isComposing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        },
+      }, { default: () => controls }) : controls;
+    }
+
+    return { root, render() {
+      const current = adapter.describe().inventory?.account;
+      if (previousAccount !== current) {
+        previousAccount = current;
+        editing = undefined;
+        editorButton = undefined;
+      }
+      if (mounted) mounted.update();
+      else {
+        mounted = nativeUi.mount(root, renderView);
+        if (!mounted) text(root, labels().nativeUnavailable);
+      }
+    }, dispose() {
+      mounted?.dispose();
+      mounted = undefined;
+      editing = undefined;
+      editorButton = undefined;
+      root.replaceChildren();
+      root.remove();
+    } };
   }
+
+  const sidebarManager = createManager({ close() {
+    managing = false;
+    header?.querySelector('.xtools-rc-manage')?.focus();
+    schedule();
+  } });
 
   function renderScope(state, app) {
-    const owner = remoteIdOrigin(activeSession());
-    app.classList.toggle('xtools-rc-active', Boolean(owner));
-    app.classList.toggle('xtools-rc-terminal-ready', terminal.available);
-    const header = app.querySelector('.chat-header') ?? app.querySelector('.ws-pill-row');
-    for (const old of app.querySelectorAll('.xtools-rc-scope')) if (!owner || old.parentElement !== header) old.remove();
-    if (!owner || !header) return;
-    const host = state.hosts.find((entry) => entry.id === owner.host);
+    const id = activeSession();
+    const owner = remoteIdOrigin(id);
+    const target = app.querySelector('.chat-header') ?? app.querySelector('.ws-pill-row');
+    for (const old of app.querySelectorAll('.xtools-rc-scope')) if (!owner || old.parentElement !== target) old.remove();
+    if (!owner || !target) return;
     const snapshot = state.snapshots.get(owner.host);
-    const chat = snapshot?.chats.find((entry) => entry.id === activeSession());
-    const project = snapshot?.projects.find((entry) => entry.id === chat?.workspace_id);
-    const detail = [host?.name, project?.root ?? chat?.workspace_root].filter(Boolean).join(' · ');
+    const session = snapshot?.chats.find((chat) => chat.id === id);
+    const workspace = snapshot?.projects.find((project) => project.id === session?.workspace_id);
+    const detail = [state.hosts.find((host) => host.id === owner.host)?.name, workspace?.root ?? session?.workspace_root]
+      .filter(Boolean).join(' · ');
     if (!detail) return;
-    let scope = header.querySelector('.xtools-rc-scope');
-    if (!scope) {
-      scope = element('div', 'xtools-rc-scope');
-      header.append(scope);
-    }
-    if (scope.textContent !== detail) scope.textContent = detail;
+    let scope = target.querySelector('.xtools-rc-scope');
+    if (!scope) { scope = element('div', 'xtools-rc-scope'); target.append(scope); }
+    text(scope, detail);
     scope.title = detail;
   }
 
-  function createManager() {
-    const root = element('div', 'xtools-rc-manager');
-    let editingTerminal;
-    let sshDraft = '';
-    let previous;
-    let account;
-
-    function terminalEditor(label, host) {
-      const form = element('form', 'xtools-rc-terminal-form');
-      const field = element('input', 'xtools-rc-ssh-input');
-      field.type = 'text';
-      field.autocomplete = 'off';
-      field.spellcheck = false;
-      field.setAttribute('aria-label', label.ssh);
-      field.placeholder = 'user@host';
-      field.value = sshDraft;
-      field.addEventListener('input', () => {
-        sshDraft = field.value;
-        field.setCustomValidity('');
-      });
-      const save = element('button', 'xtools-rc-link', label.save);
-      save.type = 'submit';
-      form.addEventListener('submit', (event) => {
-        event.preventDefault();
-        if (!terminal.bind(host, field.value)) {
-          field.setCustomValidity(label.invalidSsh);
-          field.reportValidity();
-          return;
-        }
-        editingTerminal = undefined;
-        sshDraft = '';
-        render();
-        [...root.querySelectorAll('.xtools-rc-terminal-edit')].find((edit) => edit.dataset.xtoolsTerminal === host)?.focus();
-        schedule();
-      });
-      form.append(field, save);
-      return form;
-    }
-
-    function render(state = adapter.describe()) {
-      if (account !== state.inventory?.account) {
-        account = state.inventory?.account;
-        editingTerminal = undefined;
-      }
-      const lang = language();
-      const label = messages[lang] ?? messages.en;
-      const devices = state.inventory?.devices ?? [];
-      const bindings = devices.map((device) => terminal.targetFor(remoteHost(account, device.id)));
-      const fingerprint = JSON.stringify([lang, account, state.status, devices, state.selection, bindings, terminal.available, editingTerminal]);
-      if (previous === fingerprint) return;
-      previous = fingerprint;
-      const previousField = root.querySelector('.xtools-rc-ssh-input');
-      const restoreFocus = previousField && document.activeElement === previousField;
-      root.replaceChildren(element('p', 'xtools-rc-help', label.connect));
-      devices.forEach((device, index) => {
-        const host = remoteHost(account, device.id);
-        const deviceRow = element('div', 'xtools-rc-device');
-        const row = element('label', 'xtools-rc-device-choice');
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.checked = state.selection.includes(device.id);
-        input.addEventListener('change', () => {
-          adapter.select(device.id, input.checked);
-          if (input.checked) {
-            expanded.add(host);
-            if (device.online) perform(() => adapter.load(host), host);
-          } else if (editingTerminal === host) editingTerminal = undefined;
-          render();
-        });
-        row.append(input, element('span', 'xtools-rc-device-name', device.name),
-          element('span', 'xtools-rc-status', device.online ? label.ready : label.offline));
-        deviceRow.append(row);
-        if (input.checked && terminal.available) {
-          const bound = bindings[index];
-          const edit = button('xtools-rc-link xtools-rc-terminal-edit', bound ? `${label.terminal} ✓` : label.terminal, () => {
-            editingTerminal = editingTerminal === host ? undefined : host;
-            sshDraft = bound ?? '';
-            render();
-            const field = root.querySelector('.xtools-rc-ssh-input');
-            (field ?? [...root.querySelectorAll('.xtools-rc-terminal-edit')].find((control) => control.dataset.xtoolsTerminal === host))?.focus();
-          });
-          edit.dataset.xtoolsTerminal = host;
-          edit.setAttribute('aria-expanded', String(editingTerminal === host));
-          edit.title = bound ?? label.ssh;
-          deviceRow.append(edit);
-        }
-        root.append(deviceRow);
-        if (input.checked && editingTerminal === host) root.append(terminalEditor(label, host));
-      });
-      if (state.status !== 'ready' || !devices.length) root.append(element('p', 'xtools-rc-help',
-        state.status === 'ready' ? label.noDevices
-          : state.status === 'idle' ? label.loading : label.failures[state.status] ?? label.error));
-      root.append(button('xtools-rc-link', label.refresh, () => void adapter.refresh(true)));
-      if (restoreFocus) {
-        const field = root.querySelector('.xtools-rc-ssh-input');
-        field?.focus();
-        field?.setSelectionRange(previousField.selectionStart, previousField.selectionEnd);
-      }
-    }
-
-    return { root, render };
+  function restore(row, order) {
+    row.classList.remove('xtools-rc-native-grouped', 'xtools-rc-host-collapsed');
+    row.style.order = order;
   }
 
-  const sidebarManager = createManager();
+  function onRowKey(event) {
+    if (event.isComposing || event.repeat || !keyboardRows.has(event.target) || !['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+    event.target.click();
+  }
+
+  function updateRowFocus(rows) {
+    const focusable = new Set();
+    for (const row of rows) {
+      if (row.matches('[data-session-id]')) focusable.add(row);
+      for (const child of row.querySelectorAll('.gh, [data-session-id]')) focusable.add(child);
+    }
+    for (const row of keyboardRows) if (!focusable.has(row)) {
+      row.removeAttribute('tabindex');
+      row.classList.remove('xtools-rc-keyboard-row');
+      keyboardRows.delete(row);
+    }
+    for (const row of focusable) if (!row.hasAttribute('tabindex')) {
+      row.tabIndex = 0;
+      row.classList.add('xtools-rc-keyboard-row');
+      keyboardRows.add(row);
+    }
+  }
+
+  function clearList() {
+    sidebarManager.dispose();
+    headerView?.dispose();
+    headerView = undefined;
+    header?.remove();
+    header = undefined;
+    for (const { heading, note } of headings.values()) {
+      heading.remove();
+      note.remove();
+    }
+    headings.clear();
+    for (const [row, order] of decorated) restore(row, order);
+    decorated.clear();
+    updateRowFocus([]);
+    list?.removeEventListener('keydown', onRowKey);
+    list?.classList.remove('xtools-rc-grouped');
+  }
 
   function render(app) {
     const state = adapter.describe();
     renderScope(state, app);
-    for (const row of app.querySelectorAll('.session-list-panel [data-session-id]')) {
-      const remote = remoteIdOrigin(row.dataset.sessionId);
-      row.classList.toggle('xtools-rc-native-row', Boolean(remote));
+    const target = app.querySelector('.session-list-panel .sessions');
+    if (target !== list) {
+      clearList();
+      list = target;
+      list?.addEventListener('keydown', onRowKey);
     }
-    for (const group of app.querySelectorAll('.session-list-panel .group')) {
-      const rows = [...group.querySelectorAll('[data-session-id]')];
-      if (rows.length) group.classList.toggle('xtools-rc-native-row', rows.every((row) => remoteIdOrigin(row.dataset.sessionId)));
-    }
-    const list = app.querySelector('.session-list-panel .sessions');
     if (!list) return;
-    if (panel?.parentElement !== list) {
-      panel = element('section', 'xtools-rc-sidebar');
-      list.append(panel);
-      previous = undefined;
-    }
     if (account !== state.inventory?.account) {
       account = state.inventory?.account;
-      expanded.clear();
-      projects.clear();
+      collapsed.clear();
     }
-    const lang = language();
-    const label = messages[lang] ?? messages.en;
-    const current = JSON.stringify([lang, state.status, state.inventory, state.selection, [...state.snapshots],
-      [...expanded], [...projects], [...loading], error, managing, activeSession(), terminal.available]);
-    if (current === previous) {
-      if (managing) sidebarManager.render(state);
-      return;
-    }
-    previous = current;
-    panel.setAttribute('aria-label', label.title);
-    const head = element('div', 'xtools-rc-section-head');
-    head.append(element('span', 'xtools-rc-section-title', label.title), button('xtools-rc-link', label.manage, () => {
-      managing = !managing;
-      if (managing) void adapter.refresh(true);
+    list.classList.add('xtools-rc-grouped');
+    if (!header) {
+      header = element('section', 'xtools-rc-sidebar');
+      header.style.order = '10';
+      const top = element('div', 'xtools-rc-section-head');
+      header.append(top);
+      const renderHeader = (api) => api.vnode('div', { class: 'xtools-rc-device' }, [
+        api.vnode('span', { class: 'xtools-rc-section-title' }, labels().title),
+        nativeButton(api, labels().manage, {
+          class: 'xtools-rc-manage', 'aria-haspopup': 'dialog', 'aria-expanded': managing,
+          'aria-controls': managing ? 'xtools-rc-sidebar-manager' : undefined, onClick() {
+            managing = !managing;
+            if (managing) void adapter.refresh(true);
+            schedule();
+          },
+        }),
+      ]);
+      list.append(header);
+      headerView = nativeUi.mount(top, renderHeader);
+      if (!headerView) text(top, labels().title);
+    } else if (!headerView && nativeUi.available) {
+      header.remove();
+      header = undefined;
       schedule();
-    }));
-    const focused = sidebarManager.root.contains(document.activeElement) ? document.activeElement : null;
-    panel.replaceChildren(head);
-
+    }
+    headerView?.update();
     if (managing) {
-      panel.append(sidebarManager.root);
-      focused?.focus();
-      sidebarManager.render(state);
-    }
+      if (sidebarManager.root.parentElement !== header) header.append(sidebarManager.root);
+      sidebarManager.render();
+    } else if (sidebarManager.root.isConnected) sidebarManager.dispose();
 
-    if (!managing && state.status !== 'ready' && state.hosts.length) {
-      panel.append(element('p', 'xtools-rc-help', label.failures[state.status] ?? label.error));
+    const groups = new Map(state.hosts.map((host, index) => [host.id, { host, index, rows: [] }]));
+    const sessions = new Map((store('kimi.sessions')?.sessions ?? []).map((session) => [session.id, session]));
+    for (const row of list.querySelectorAll(':scope > :is([data-ws-id], [data-session-id], .done-group)')) {
+      const id = row.dataset.wsId ?? row.dataset.sessionId ?? row.querySelector('[data-session-id]')?.dataset.sessionId;
+      const host = remoteIdOrigin(id)?.host ?? remoteIdOrigin(sessions.get(id)?.workspaceId)?.host;
+      groups.get(host)?.rows.push(row);
     }
-    for (const host of state.hosts) {
-      const shown = expanded.has(host.id);
-      const group = element('div', 'xtools-rc-host');
-      const row = button('xtools-rc-row xtools-rc-disclosure', '', () => {
-        if (expanded.has(host.id)) expanded.delete(host.id);
-        else {
-          expanded.add(host.id);
-          if (host.status === 'ready') perform(() => adapter.load(host.id), host.id);
-        }
-        schedule();
-      });
-      row.dataset.xtoolsHost = host.id;
-      row.setAttribute('aria-expanded', String(shown));
-      row.append(element('span', 'xtools-rc-device-name', host.name),
-        element('span', 'xtools-rc-status', host.status === 'ready' ? label.ready : label.offline));
-      group.append(row);
-      if (shown) {
-        const cache = state.snapshots.get(host.id);
-        if (cache) {
-          for (const project of cache.projects) group.append(remoteProject(label, host, project,
-            cache.chats.filter((chat) => chat.workspace_id === project.id)));
-          if (host.status !== 'ready') group.append(element('p', 'xtools-rc-help',
-            `${label.updated} ${new Date(cache.updatedAt).toLocaleTimeString()}`));
-          if (cache.next && host.status === 'ready') group.append(button('xtools-rc-link', label.more,
-            () => perform(() => adapter.load(host.id, true), host.id)));
-        } else {
-          group.append(element('p', 'xtools-rc-help', loading.has(host.id) ? label.loading : label.empty));
-        }
-        if (error === host.id) group.append(element('p', 'xtools-rc-help', label.error));
+    const present = new Set([...groups.values()].flatMap(({ rows }) => rows));
+    updateRowFocus(present);
+    for (const [row, order] of decorated) if (!present.has(row)) {
+      restore(row, order);
+      decorated.delete(row);
+    }
+    for (const [id, { heading, note }] of headings) if (!groups.has(id)) {
+      heading.remove();
+      note.remove();
+      headings.delete(id);
+    }
+    for (const [id, { host, index, rows }] of groups) {
+      let { heading, note } = headings.get(id) ?? {};
+      if (!heading) {
+        heading = element('button', 'xtools-rc-host-heading');
+        heading.type = 'button';
+        heading.dataset.xtoolsHost = id;
+        heading.append(element('span', 'xtools-rc-device-name'), element('span', 'xtools-rc-status'));
+        heading.addEventListener('click', () => {
+          if (collapsed.has(id)) collapsed.delete(id);
+          else collapsed.add(id);
+          if (!collapsed.has(id) && adapter.describe().hosts.some((item) => item.id === id && item.status === 'ready')) {
+            void adapter.load(id).catch(() => {});
+          }
+          schedule();
+        });
+        note = element('p', 'xtools-rc-cache-note');
+        headings.set(id, { heading, note });
+        list.append(heading, note);
       }
-      panel.append(group);
+      const open = !collapsed.has(id);
+      const label = labels();
+      const cached = state.snapshots.get(id);
+      heading.style.order = String(20 + index * 2);
+      note.style.order = heading.style.order;
+      heading.setAttribute('aria-expanded', String(open));
+      text(heading.firstElementChild, host.name);
+      text(heading.lastElementChild, host.status === 'ready' ? label.ready : label.offline);
+      note.hidden = !open || !cached || host.status === 'ready';
+      const cachedText = note.hidden ? '' : label.cached(new Date(cached.updatedAt).toLocaleTimeString(language() === 'zh' ? 'zh-CN' : 'en'));
+      text(note, cachedText);
+      heading.title = cachedText || host.name;
+      for (const row of rows) {
+        if (!decorated.has(row)) decorated.set(row, row.style.order);
+        row.style.order = String(21 + index * 2);
+        row.classList.add('xtools-rc-native-grouped');
+        row.classList.toggle('xtools-rc-host-collapsed', !open);
+      }
     }
   }
-  return { render, createManager };
+
+  return { render, createManager, dispose(app) {
+    clearList();
+    list = undefined;
+    managing = false;
+    for (const node of app.querySelectorAll('.xtools-rc-scope')) node.remove();
+  } };
 }

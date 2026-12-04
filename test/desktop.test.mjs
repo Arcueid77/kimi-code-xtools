@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runDesktop } from '../scripts/desktop.mjs';
+import { featurePreset } from '../src/feature-config.mjs';
 
 const original = ['<!doctype html>', '<title>Kimi Code</title>',
   '<script src="/boot.js"></script>', '<script type="module" src="/assets/main-example.js"></script>'].join('\r\n');
@@ -46,7 +47,8 @@ test('redirects native terminal initialization and restores the original module 
   writeFileSync(file, original);
   writeFileSync(main, source);
 
-  assert.equal(runDesktop('install', renderer).terminal, true);
+  const configured = { settings: featurePreset('full') };
+  assert.equal(runDesktop('install', renderer, configured).terminal, true);
   assert.equal(runDesktop('status', renderer).terminal, true);
   const installed = readFileSync(file, 'utf8');
   const map = JSON.parse(installed.match(/<script type="importmap">(.*?)<\/script>/)[1]);
@@ -54,8 +56,12 @@ test('redirects native terminal initialization and restores the original module 
   assert.match(readFileSync(join(renderer, injected.slice(1)), 'utf8'), /kimi-code-xtools\.native-terminal/);
   assert.ok(installed.includes(`src="${injected}"`));
   assert.equal(readFileSync(main, 'utf8'), source);
-  runDesktop('install', renderer);
+  runDesktop('install', renderer, configured);
   assert.equal(readFileSync(file, 'utf8'), installed);
+  runDesktop('install', renderer, { settings: featurePreset('compatible') });
+  assert.equal(runDesktop('status', renderer).terminal, false);
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /type="importmap"/);
+  assert.ok(readFileSync(file, 'utf8').includes('/assets/main-example.js'));
   runDesktop('uninstall', renderer);
   assert.equal(readFileSync(file, 'utf8'), original);
 });

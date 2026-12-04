@@ -9,7 +9,10 @@
     "desktop:install": "node scripts/desktop.mjs install",
     "desktop:status": "node scripts/desktop.mjs status",
     "desktop:uninstall": "node scripts/desktop.mjs uninstall",
-    "desktop:update": "node scripts/desktop-update.mjs"
+    "desktop:update": "node scripts/desktop-update.mjs",
+    "desktop:safe": "node scripts/desktop.mjs safe",
+    "desktop:configure": "node scripts/desktop.mjs configure",
+    "desktop:doctor": "node scripts/desktop-doctor.mjs"
   },
   "engines": {
     "node": ">=22"

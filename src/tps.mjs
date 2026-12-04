@@ -1,3 +1,5 @@
+import { createPatchManager } from './patch-manager.mjs';
+
 const meterEvents = new Set(['turns', 'item.started', 'item.ended', 'turn.updated', 'turns.removed']);
 const typeHint = /"type"\s*:\s*"(?:turns|item\.(?:started|ended)|turn\.updated|turns\.removed)"/;
 const minStreamMs = 50;
@@ -134,18 +136,13 @@ export function createTpsMeter(onChange) {
   };
 }
 
-export function observeKapSocket(window, meter) {
-  const NativeWebSocket = window.WebSocket;
-  if (!NativeWebSocket) return;
-  window.WebSocket = new Proxy(NativeWebSocket, {
-    construct(target, args, newTarget) {
-      const socket = Reflect.construct(target, args, newTarget);
-      const url = new URL(socket.url);
-      const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-      if (local && url.pathname === '/api/v1/ws') {
-        socket.addEventListener('message', (event) => meter.observe(event.data));
-      }
-      return socket;
+export function observeKapSocket(window, meter, patches = createPatchManager(window)) {
+  return patches.registerSocket({
+    feature: 'metrics.generation', name: 'generation-events',
+    match(target) {
+      const url = new URL(target, window.location?.href);
+      return ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && url.pathname === '/api/v1/ws';
     },
+    observe(socket, { scope }) { scope.listen(socket, 'message', (event) => meter.observe(event.data)); },
   });
 }

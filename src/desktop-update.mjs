@@ -37,9 +37,12 @@ export function watchReleaseReload(window, checkStatus) {
   }
 
   const timer = window.setInterval(check, 10_000);
-  window.addEventListener('pagehide', () => {
+  const dispose = () => {
     closed = true;
     window.clearInterval(timer);
-  }, { once: true });
+    window.removeEventListener('pagehide', dispose);
+  };
+  window.addEventListener('pagehide', dispose, { once: true });
   void check();
+  return dispose;
 }

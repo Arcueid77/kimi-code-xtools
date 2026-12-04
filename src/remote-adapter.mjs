@@ -1,6 +1,9 @@
 import { originalBody, originalPath, remoteHost, remoteHostOrigin, remoteIdOrigin, tagRemote } from './remote-identity.mjs';
 import { searchAcrossDevices } from './cross-device-search.mjs';
-import { sessionIdAtPath, sessionPath } from './remote-session-url.mjs';
+import { installRemoteSessionUrls, sessionIdAtPath, sessionPath } from './remote-session-url.mjs';
+import { createScope } from './feature-manager.mjs';
+import { createPatchManager } from './patch-manager.mjs';
+import { createControlClient, createLocalClient, kapOrigin as getKapOrigin, nativeHeaders as getNativeHeaders } from './local-control.mjs';
 
 const protocol = 'xtools.bearer.';
 const api = '/api/v1';
@@ -33,6 +36,19 @@ function fileContent(path, method) {
   return method === 'GET' && /^\/(?:files\/[^/?]+|sessions\/[^/]+\/media\/[^/?]+)(?:\?|$)/.test(path);
 }
 
+function fileRequest(path) {
+  return /^\/(?:files(?:[/?]|$)|sessions\/[^/]+\/media\/)/.test(path);
+}
+
+export function nativeAccountDevices(data) {
+  const account = new Set(['account', 'account_device', 'kimi_account', 'remote_control', 'rc']);
+  if (data?.capabilities?.account_devices === true) return true;
+  return Array.isArray(data?.hosts) && data.hosts.some((host) => host && !remoteHostOrigin(host.id) &&
+    ([host.kind, host.source, host.transport, host.type, host.backend?.kind, host.backend?.type, host.connection?.type]
+      .some((value) => typeof value === 'string' && account.has(value.toLowerCase().replaceAll('-', '_'))) ||
+      (typeof host.account_device_id === 'string' && Boolean(host.account_device_id))));
+}
+
 function keyOf(query) {
   const copy = new URLSearchParams(query);
   copy.delete('page_token');
@@ -51,9 +67,13 @@ function combineRecords(oldItems, newItems, key = 'id') {
   return [...index.values()];
 }
 
-export function installRemoteAdapter(window, { observeFrame = () => {}, onChange = () => {} } = {}) {
-  const nativeFetch = window.fetch.bind(window);
-  const NativeSocket = window.WebSocket;
+export function createRemoteAdapter(window, {
+  patches = createPatchManager(window), observeFrame = () => {}, onChange = () => {},
+  onCapability = () => {}, onStatus = () => {}, onSessionsClosed = () => {}, legacy = false,
+} = {}) {
+  const nativeFetch = patches.fetch;
+  const transport = createLocalClient(window, nativeFetch, 'endpoint.json');
+  const control = createControlClient(window, nativeFetch, () => core && transport);
   const localSockets = new Set();
   const connections = new Set();
   const pages = new Map();
@@ -62,37 +82,19 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
   const operations = new Map();
   const synthetic = new WeakSet();
   let localHosts = [];
-  let connection;
+  let core;
+  let sessions;
+  let attachments;
+  let searchScope;
+  let activation;
   let inventory;
   let pending;
   let status = 'idle';
   let lastCheck = 0;
   let sequence = 0;
-  let manifestUntil = 0;
-  let timer;
-
-  function kapOrigin() {
-    try {
-      const page = new URL(window.location.href);
-      if (page.protocol !== 'app:' || page.hostname !== 'renderer') return null;
-      const raw = page.searchParams.get('kimi_origin') ?? window.sessionStorage.getItem('kimi-desktop-server-origin');
-      const url = raw && new URL(raw);
-      return url && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) &&
-        ['http:', 'https:'].includes(url.protocol) ? url.origin : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function nativeHeaders() {
-    try {
-      const entry = JSON.parse(window.localStorage.getItem('kimi-web.server-credential') ?? 'null');
-      if (entry?.version === 1 && entry.expiresAt > Date.now() && typeof entry.credential === 'string') {
-        return { authorization: `Bearer ${entry.credential}` };
-      }
-    } catch {}
-    return {};
-  }
+  let capability = 'unknown';
+  const kapOrigin = () => getKapOrigin(window);
+  const nativeHeaders = () => getNativeHeaders(window);
 
   function selection(account = inventory?.account) {
     if (!account) return [];
@@ -103,7 +105,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
   }
 
   function remoteKinds() {
-    if (!inventory) return [];
+    if (!inventory || capability === 'superseded') return [];
     const selected = selection().map((id) => inventory.devices.find((device) => device.id === id) ?? { id, name: id, online: false });
     return selected.map((device) => ({
       id: remoteHost(inventory.account, device.id), name: device.name, host: 'Remote Control', enabled: true,
@@ -119,7 +121,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
   }
 
   function report() {
-    const hosts = [...localHosts, ...remoteKinds()];
+    const hosts = sessions ? [...localHosts, ...remoteKinds()] : localHosts;
     for (const socket of localSockets) if (socket.readyState === 1) emit(socket, { type: 'event.host.changed', hosts });
     onChange();
   }
@@ -142,57 +144,66 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
     if (leave) closeRemoteView();
   }
 
-  async function manifest() {
-    if (connection && Date.now() < manifestUntil) return connection;
-    const origin = kapOrigin();
-    if (!origin) throw new Error('desktop-unavailable');
-    const params = { headers: nativeHeaders(), signal: AbortSignal.timeout(1_800) };
-    const home = (await (await nativeFetch(`${origin}${api}/fs:home`, params)).json()).data?.home;
-    if (typeof home !== 'string' || !home) throw new Error('desktop-unavailable');
-    const filename = `${home.replace(/[\\/]+$/, '')}/.kimi-code-xtools/remote/endpoint.json`;
-    const path = `${origin}${api}/fs:content?${new URLSearchParams({ path: filename })}`;
-    const response = await nativeFetch(path, { ...params, cache: 'no-store' });
-    if (!response.ok) throw new Error('bridge-unavailable');
-    const config = await response.json();
-    if (config.version !== 1 || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ||
-        typeof config.secret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.secret)) throw new Error('version-unsupported');
-    connection = { url: `http://127.0.0.1:${config.port}`, secret: config.secret };
-    manifestUntil = Date.now() + 30_000;
-    return connection;
+  function checkHosts(data) {
+    const next = nativeAccountDevices(data) ? 'superseded' : Array.isArray(data?.hosts) ? 'supported' : 'unsupported';
+    if (Array.isArray(data?.hosts)) localHosts = data.hosts;
+    if (capability !== next) {
+      capability = next;
+      onCapability(next);
+    }
+    return next === 'supported';
+  }
+
+  function setStatus(next) {
+    if (status === next) return;
+    status = next;
+    onStatus(next);
   }
 
   async function bridge(path, init = {}) {
-    const endpoint = await manifest();
-    try {
-      return await nativeFetch(endpoint.url + path, {
-        ...init, cache: 'no-store', signal: init.signal ?? AbortSignal.timeout(12_000),
-        headers: { ...init.headers, authorization: `Bearer ${endpoint.secret}` },
-      });
-    } catch (error) {
-      manifestUntil = 0;
-      throw error;
-    }
+    if (!core || capability === 'superseded') throw new Error('bridge-unavailable');
+    const signal = init.signal ? AbortSignal.any([core.signal, init.signal]) : core.signal;
+    return transport.request(path, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
   }
 
   async function refresh(force = false) {
+    const scope = core;
+    if (!scope || capability === 'superseded') return;
     if (!force && Date.now() - lastCheck < 8_000) return;
     pending ??= (async () => {
       lastCheck = Date.now();
       const priorOnline = new Set(eligible().map((host) => host.id));
       try {
+        if (!legacy && capability !== 'supported') {
+          const native = await nativeFetch(kapOrigin() + api + '/hosts', {
+            headers: nativeHeaders(), signal: AbortSignal.any([scope.signal, AbortSignal.timeout(1800)]),
+          });
+          if (native.status === 404 || native.status === 405) checkHosts(null);
+          if (!native.ok || !checkHosts((await native.json()).data)) return;
+        }
+        if (!legacy && !activation) {
+          activation = control.activate().catch(() => null);
+          await activation;
+          if (core !== scope || capability === 'superseded') return;
+        }
         const response = await bridge(force ? '/state?refresh=1' : '/state');
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error ?? 'connection-lost');
+        if (core !== scope || capability === 'superseded') return;
         if (!payload.account || !Array.isArray(payload.devices)) throw new Error('version-unsupported');
         if (inventory && payload.account !== inventory.account) clearRemote(true);
         inventory = payload;
         window.localStorage.setItem(`${selectionKey}.active-account`, payload.account);
-        status = 'ready';
-        for (const host of eligible()) if (!priorOnline.has(host.id)) void load(host.id).catch(() => {});
+        setStatus('ready');
+        if (sessions) {
+          for (const host of eligible()) if (!priorOnline.has(host.id)) void load(host.id).catch(() => {});
+        }
       } catch (error) {
-        status = ['bridge-unavailable', 'desktop-unavailable', 'login-required', 'permission-denied', 'version-unsupported',
-          'relay-unavailable'].includes(error.message) ? error.message : 'connection-lost';
+        if (core !== scope) return;
+        setStatus(['bridge-unavailable', 'desktop-unavailable', 'login-required', 'permission-denied', 'version-unsupported',
+          'relay-unavailable'].includes(error.message) ? error.message : 'connection-lost');
         if (status === 'login-required') { clearRemote(true); inventory = undefined; }
+        if (status === 'bridge-unavailable') activation = undefined;
       }
       report();
     })().finally(() => { pending = undefined; });
@@ -207,6 +218,10 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
 
   async function proxy(host, path, request) {
     let operation;
+    const scope = sessions;
+    if (!scope || capability === 'superseded' || (fileRequest(path) && !attachments)) return failure('feature-disabled', 403);
+    const signal = AbortSignal.any([request.signal, scope.signal,
+      ...(fileRequest(path) && attachments ? [attachments.signal] : [])]);
     try {
       if (!inventory) await refresh(true);
       const target = brokerPath(host, path);
@@ -217,12 +232,13 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
       if (range && method === 'GET') headers.range = range;
       let body = method === 'GET' || method === 'HEAD' ? undefined : await request.arrayBuffer();
       if (body?.byteLength && type?.includes('application/json')) {
-        body = JSON.stringify(originalBody(JSON.parse(new TextDecoder().decode(body)), host));
+        body = JSON.stringify(originalBody(JSON.parse(new TextDecoder().decode(body)), host, Boolean(attachments)));
       }
       operation = operationKey(host, path, method, body);
       if (operation && operations.has(operation.key)) return confirmPrompt(host, operation);
       if (operation) operations.set(operation.key, Date.now());
-      const response = await bridge(target, { method, headers, body, signal: request.signal });
+      const response = await bridge(target, { method, headers, body, signal });
+      if (scope !== sessions) return failure('feature-disabled', 403);
       if (operation && response.status >= 500) return confirmPrompt(host, operation);
       if (operation) operations.delete(operation.key);
       if (remoteHostOrigin(host)?.account !== inventory?.account) return failure('account-changed');
@@ -235,11 +251,11 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
         if (response.status === 401) void refresh(true);
         return failure(envelope.error, response.status === 403 ? 403 : 503);
       }
-      const data = tagRemote(envelope.data, host, requestHint(path));
+      const data = tagRemote(envelope.data, host, requestHint(path), Boolean(attachments));
       return result(data, response.status === 401 ? 503 : response.status, envelope.code, envelope.msg);
     } catch (error) {
       if (request.signal.aborted) throw error;
-      if (operation) return confirmPrompt(host, operation);
+      if (operation && !signal.aborted) return confirmPrompt(host, operation);
       return failure(error.message === 'cross-device-id' ? 'cross-device-id' : 'remote-connection-lost');
     }
   }
@@ -274,7 +290,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
 
   function search(query, signal) {
     const origin = kapOrigin();
-    if (!origin) return Promise.resolve({ items: [], sources: [] });
+    if (!origin || !searchScope) return Promise.resolve({ items: [], sources: [] });
     function request(path, body, deadline, host) {
       const headers = host ? {} : nativeHeaders();
       if (body) headers['content-type'] = 'application/json';
@@ -287,16 +303,22 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
       { name: null, online: true, request },
       ...remoteKinds().map((host) => ({ name: host.name, online: host.status === 'ready',
         request: (path, body, deadline) => request(path, body, deadline, host.id) })),
-    ], signal);
+    ], signal ? AbortSignal.any([signal, searchScope.signal]) : searchScope.signal);
   }
 
   async function mergeList(origin, url, request) {
+    const owner = sessions;
+    if (!owner) return nativeFetch(request);
     const workspaceKeys = url.searchParams.getAll('workspace_id');
     const includesHosts = url.searchParams.get('hosts') === 'include';
     const remoteKeys = workspaceKeys.map(remoteIdOrigin).filter(Boolean);
     if (!includesHosts && !remoteKeys.length) return nativeFetch(request);
     const hosts = eligible().filter((host) => !workspaceKeys.length || remoteKeys.some((key) => key.host === host.id));
     if (!hosts.length && !remoteKeys.length) return nativeFetch(request);
+    // A native workspace page can use before_id without a merged page token.
+    if (workspaceKeys.length === 1 && remoteKeys.length === 1 && hosts.length === 1) {
+      return proxy(hosts[0].id, `/sessions${url.search}`, request);
+    }
     const grouped = url.searchParams.get('view') === 'by_workspace';
     const array = grouped ? 'groups' : 'items';
     const limit = Math.max(1, Math.min(10000, Number(url.searchParams.get('page_size')) || 20));
@@ -346,6 +368,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
     };
     try {
       await Promise.all(sources.map(fill));
+      if (owner !== sessions || owner.signal.aborted) return nativeFetch(request);
       const items = [];
       while (items.length < limit) {
         sources.sort((left, right) => dateOf(right.buffer[0] ?? {}) - dateOf(left.buffer[0] ?? {}));
@@ -354,6 +377,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
         items.push(source.buffer.shift());
         if (items.length < limit) await fill(source);
       }
+      if (owner !== sessions || owner.signal.aborted) return nativeFetch(request);
       const more = sources.some((source) => !source.done || source.buffer.length);
       const next = more ? `xtools-page-${++sequence}` : null;
       if (next) pages.set(next, { signature, sources });
@@ -371,91 +395,99 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
     return key ? { host: key.host, path } : null;
   }
 
-  window.fetch = async (input, options) => {
+  function httpTarget(input, options) {
     const target = typeof input === 'string' || input instanceof URL ? input : input.url;
     let url;
-    try { url = new URL(target, window.location.href); } catch { return nativeFetch(input, options); }
-    if (url.origin !== kapOrigin() || !url.pathname.startsWith(`${api}/`)) return nativeFetch(input, options);
+    try { url = new URL(target, window.location.href); } catch { return null; }
+    if (url.origin !== kapOrigin() || !url.pathname.startsWith(`${api}/`)) return null;
     const path = url.pathname.slice(api.length);
-    const remote = remoteRoute(path);
-    if (remote) return proxy(remote.host, remote.path + url.search, new Request(input, options));
-    const method = options?.method ?? input?.method ?? 'GET';
-    if (method === 'GET' && path === '/sessions' && inventory) return mergeList(url.origin, url, new Request(input, options));
-    if (method === 'GET' && path === '/hosts') {
-      const response = await nativeFetch(input, options);
+    return { url, path, remote: remoteRoute(path), method: options?.method ?? input?.method ?? 'GET' };
+  }
+
+  const sessionHttp = {
+    feature: 'remote.sessions', name: 'remote-session-http',
+    match(input, options) {
+      const target = httpTarget(input, options);
+      if (!sessions || sessions.signal.aborted || !target || capability === 'superseded') return false;
+      const { path, remote, method } = target;
+      return remote ? !fileRequest(remote.path) : method === 'GET' && (
+        path === '/hosts' || (path === '/sessions' && inventory) || (path === '/workspaces' && remoteKinds().length)
+      );
+    },
+    async handle(next, input, options) {
+      const { url, path, remote } = httpTarget(input, options);
+      const scope = sessions;
+      if (remote) return proxy(remote.host, remote.path + url.search, new Request(input, options));
+      if (path === '/sessions') return mergeList(url.origin, url, new Request(input, options));
+      const response = await next();
+      if (scope !== sessions) return response;
       const envelope = await response.clone().json().catch(() => null);
-      if (!response.ok || !Array.isArray(envelope?.data?.hosts)) return response;
-      const previousAccount = window.localStorage.getItem(`${selectionKey}.active-account`);
-      if (!inventory && selection(previousAccount).length) {
-        await Promise.race([refresh(), new Promise((resolve) => setTimeout(resolve, 1_600))]);
+      if (!response.ok) return response;
+      if (path === '/hosts') {
+        if (!checkHosts(envelope?.data)) return response;
+        const previousAccount = window.localStorage.getItem(`${selectionKey}.active-account`);
+        if (!inventory && selection(previousAccount).length) {
+          await Promise.race([refresh(true), new Promise((resolve) => setTimeout(resolve, 1_600))]);
+        }
+        if (scope !== sessions || capability !== 'supported') return response;
+        return result({ ...envelope.data, hosts: [...localHosts, ...remoteKinds()] });
       }
-      localHosts = envelope.data.hosts;
-      return result({ ...envelope.data, hosts: [...localHosts, ...remoteKinds()] });
-    }
-    if (method === 'GET' && path === '/workspaces' && eligible().length) {
-      const response = await nativeFetch(input, options);
-      const envelope = await response.clone().json().catch(() => null);
-      if (!response.ok || !Array.isArray(envelope?.data?.items)) return response;
-      const remote = await Promise.all(eligible().map(async (host) => {
+      if (!Array.isArray(envelope?.data?.items)) return response;
+      const extra = await Promise.all(remoteKinds().map(async (host) => {
+        if (host.status !== 'ready') return [host.id, snapshots.get(host.id)?.projects ?? []];
         try {
           const request = new Request(remoteRequest('/workspaces'), { signal: AbortSignal.timeout(1_700) });
           const payload = await (await proxy(host.id, '/workspaces', request)).json();
-          if (Array.isArray(payload.data?.items)) return payload.data.items;
+          if (Array.isArray(payload.data?.items)) return [host.id, payload.data.items];
         } catch {}
-        return snapshots.get(host.id)?.projects ?? [];
+        return [host.id, snapshots.get(host.id)?.projects ?? []];
       }));
-      return result({ ...envelope.data, items: [...envelope.data.items, ...remote.flat()] });
-    }
-    if (method === 'POST' && /^\/sessions\/[^/]+\/(?:prompts|steer)$/.test(path)) {
-      const request = new Request(input, options);
-      const body = await request.clone().json().catch(() => null);
-      try { originalBody(body, undefined); } catch { return failure('cross-device-id', 400); }
-      return nativeFetch(request);
-    }
-    return nativeFetch(input, options);
+      const selected = new Set(remoteKinds().map((host) => host.id));
+      const remoteProjects = extra.flatMap(([host, projects]) => selected.has(host) ? projects : []);
+      return scope === sessions ? result({ ...envelope.data, items: [...envelope.data.items, ...remoteProjects] }) : response;
+    },
   };
 
-  const NativeUpload = window.XMLHttpRequest;
-  if (NativeUpload) window.XMLHttpRequest = class extends NativeUpload {
-    #host;
+  const attachmentHttp = {
+    feature: 'remote.attachments', name: 'remote-file-http', priority: 20,
+    match(input, options) {
+      const target = httpTarget(input, options);
+      return attachments && !attachments.signal.aborted && target && (target.remote ? fileRequest(target.remote.path) :
+        target.method === 'POST' && /^\/sessions\/[^/]+\/(?:prompts|steer)$/.test(target.path));
+    },
+    async handle(next, input, options) {
+      const { url, remote } = httpTarget(input, options);
+      const request = new Request(input, options);
+      if (remote) return proxy(remote.host, remote.path + url.search, request);
+      const body = await request.clone().json().catch(() => null);
+      try { originalBody(body, undefined); } catch { return failure('cross-device-id', 400); }
+      return next(request);
+    },
+  };
 
-    open(method, input, ...args) {
-      this.#host = undefined;
-      const url = new URL(input, window.location.href);
-      if (method === 'POST' && url.origin === kapOrigin() && url.pathname.startsWith(`${api}/`)) {
-        const remote = remoteRoute(url.pathname.slice(api.length));
-        if (remote?.path === '/files') {
-          if (!connection) throw new Error('remote-bridge-unavailable');
-          const destination = connection.url + brokerPath(remote.host, '/files');
-          super.open(method, destination, ...args);
-          super.setRequestHeader('authorization', `Bearer ${connection.secret}`);
-          this.#host = remote.host;
-          return;
-        }
-      }
-      super.open(method, input, ...args);
-    }
-
-    setRequestHeader(name, value) {
-      if (!this.#host || ['accept', 'content-type'].includes(name.toLowerCase())) super.setRequestHeader(name, value);
-    }
-
-    get status() {
-      return this.#host && super.status === 401 ? 503 : super.status;
-    }
-
-    get responseText() {
-      const body = super.responseText;
-      if (!this.#host || this.readyState !== 4 || !body) return body;
-      try {
-        const envelope = JSON.parse(body);
-        if (envelope.error) return JSON.stringify({ code: 50301, msg: envelope.error, data: null });
-        if (remoteHostOrigin(this.#host)?.account !== inventory?.account) {
-          return JSON.stringify({ code: 50301, msg: 'account-changed', data: null });
-        }
-        return JSON.stringify({ ...envelope, data: tagRemote(envelope.data, this.#host, 'file') });
-      } catch { return body; }
-    }
+  const attachmentXhr = {
+    feature: 'remote.attachments', name: 'remote-file-xhr',
+    match(method, input) { return attachments && !attachments.signal.aborted && method === 'POST' && httpTarget(input)?.remote?.path === '/files'; },
+    route(_method, input) {
+      const connection = transport.current();
+      if (!connection) return null;
+      const { host } = httpTarget(input).remote;
+      return {
+        url: connection.url + brokerPath(host, '/files'),
+        headers: { authorization: `Bearer ${connection.secret}` },
+        header: (name) => ['accept', 'content-type'].includes(name.toLowerCase()),
+        status: (status) => status === 401 ? 503 : status,
+        response(body) {
+          if (!body) return body;
+          const envelope = JSON.parse(body);
+          if (envelope.error) return JSON.stringify({ code: 50301, msg: envelope.error, data: null });
+          if (remoteHostOrigin(host)?.account !== inventory?.account) {
+            return JSON.stringify({ code: 50301, msg: 'account-changed', data: null });
+          }
+          return JSON.stringify({ ...envelope, data: tagRemote(envelope.data, host, 'file') });
+        },
+      };
+    },
   };
 
   function updateSnapshot(host, frame) {
@@ -470,64 +502,60 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
     }
   }
 
-  if (NativeSocket) window.WebSocket = new Proxy(NativeSocket, {
-    construct(target, args, type) {
-      const url = new URL(args[0], window.location.href);
-      if (socketOrigin(url) !== kapOrigin() || !url.pathname.startsWith(`${api}/`)) return Reflect.construct(target, args, type);
-      const path = url.pathname.slice(api.length);
-      const remote = remoteRoute(path);
-      if (remote && connection) {
-        const destination = new URL(brokerPath(remote.host, remote.path + url.search), connection.url);
-        destination.protocol = 'ws:';
-        const socket = Reflect.construct(target, [destination.href, protocol + connection.secret], type);
-        const send = socket.send.bind(socket);
-        socket.send = (data) => send(typeof data === 'string' ? JSON.stringify(originalBody(JSON.parse(data), remote.host)) : data);
-        connections.add(socket);
-        socket.addEventListener('close', () => connections.delete(socket), { once: true });
-        socket.addEventListener('message', (event) => {
-          if (synthetic.has(event) || typeof event.data !== 'string') return;
-          try {
-            const data = tagRemote(JSON.parse(event.data), remote.host);
-            if (data.type === 'event.host.changed') { event.stopImmediatePropagation(); return; }
-            event.stopImmediatePropagation();
-            updateSnapshot(remote.host, data);
-            observeFrame(JSON.stringify(data));
-            emit(socket, data);
-          } catch {}
-        });
-        return socket;
-      }
-      if (remote) throw new Error('remote-bridge-unavailable');
-      const socket = Reflect.construct(target, args, type);
-      if (path !== '/ws') return socket;
-      const send = socket.send.bind(socket);
-      socket.send = (message) => {
-        if (typeof message === 'string' && message.includes('xrc.')) {
-          try {
-            const frame = JSON.parse(message);
-            if (remoteIdOrigin(frame.session_id ?? frame.payload?.session_id)) return;
-          } catch {}
-        }
-        send(message);
-      };
-      localSockets.add(socket);
-      socket.addEventListener('close', () => localSockets.delete(socket), { once: true });
-      socket.addEventListener('message', (event) => {
-        if (synthetic.has(event) || typeof event.data !== 'string' || !event.data.includes('event.host.changed')) return;
-        try {
-          const data = JSON.parse(event.data);
-          if (data.type !== 'event.host.changed' || !Array.isArray(data.hosts)) return;
-          localHosts = data.hosts;
-          if (!inventory) return;
-          event.stopImmediatePropagation();
-          emit(socket, { ...data, hosts: [...localHosts, ...remoteKinds()] });
-        } catch {}
-      });
-      return socket;
+  const sessionSockets = {
+    feature: 'remote.sessions', name: 'remote-session-ws',
+    match(target) {
+      const url = new URL(target, window.location.href);
+      return sessions && !sessions.signal.aborted && capability !== 'superseded' && socketOrigin(url) === kapOrigin() && url.pathname.startsWith(`${api}/`);
     },
-  });
+    route(target) {
+      const url = new URL(target, window.location.href);
+      const remote = remoteRoute(url.pathname.slice(api.length));
+      const connection = transport.current();
+      if (!remote || !connection) return null;
+      const destination = new URL(brokerPath(remote.host, remote.path + url.search), connection.url);
+      destination.protocol = 'ws:';
+      return { args: [destination.href, protocol + connection.secret], context: remote };
+    },
+    observe(socket, { scope, sent, owned, route }) {
+      if (owned) {
+        sent((data) => typeof data === 'string' ? JSON.stringify(originalBody(JSON.parse(data), route.host, Boolean(attachments))) : data);
+        connections.add(socket);
+        scope.own(() => connections.delete(socket));
+        scope.listen(socket, 'message', (event) => {
+          if (synthetic.has(event) || typeof event.data !== 'string') return;
+          const data = tagRemote(JSON.parse(event.data), route.host, '', Boolean(attachments));
+          event.stopImmediatePropagation();
+          if (data.type === 'event.host.changed') return;
+          updateSnapshot(route.host, data);
+          observeFrame(JSON.stringify(data));
+          emit(socket, data);
+        });
+        return;
+      }
+      if (new URL(socket.url, window.location.href).pathname !== api + '/ws') return;
+      sent((message) => {
+        if (typeof message === 'string' && /xrc[._]/.test(message)) {
+          const frame = JSON.parse(message);
+          if (remoteIdOrigin(frame.session_id ?? frame.payload?.session_id)) return undefined;
+        }
+        return message;
+      });
+      localSockets.add(socket);
+      scope.own(() => localSockets.delete(socket));
+      scope.listen(socket, 'message', (event) => {
+        if (synthetic.has(event) || typeof event.data !== 'string' || !event.data.includes('event.host.changed')) return;
+        const data = JSON.parse(event.data);
+        if (data.type !== 'event.host.changed' || !checkHosts({ hosts: data.hosts }) || !inventory) return;
+        event.stopImmediatePropagation();
+        emit(socket, { ...data, hosts: [...localHosts, ...remoteKinds()] });
+      });
+    },
+  };
 
   async function load(host, more = false) {
+    const scope = sessions;
+    if (!scope || capability === 'superseded') return;
     if (refreshed.has(host)) return refreshed.get(host);
     const pending = (async () => {
       const prior = snapshots.get(host);
@@ -540,7 +568,7 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
           if (!response.ok) throw new Error('remote-connection-lost');
           return (await response.json()).data;
         }));
-        if (remoteHostOrigin(host)?.account !== inventory?.account) return;
+        if (sessions !== scope || !remoteKinds().some((item) => item.id === host)) return;
         snapshots.set(host, { projects: projects.items ?? [], chats: more ? combineRecords(prior?.chats ?? [], chats.items) : chats.items,
           updatedAt: Date.now(), next: chats.next_page_token });
       } finally { onChange(); }
@@ -550,38 +578,75 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
   }
 
   function openSession(id) {
+    if (remoteIdOrigin(id) && !sessions) return;
     const location = new URL(window.location.href);
-    location.pathname = sessionPath(window, id);
+    location.pathname = sessionPath(id);
     location.hash = '';
     window.history.pushState(null, '', location);
     window.dispatchEvent(new window.PopStateEvent('popstate'));
   }
 
-  async function updates(path, init) {
-    const response = await bridge(path, { signal: AbortSignal.timeout(3_000), ...init });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error ?? 'update-unavailable');
-    return payload;
-  }
-
   return {
-    describe: () => ({ status, inventory, selection: selection(), hosts: remoteKinds(), snapshots }),
+    control,
+    describe: () => ({ status, inventory, selection: selection(), hosts: remoteKinds(), snapshots, capability }),
     refresh,
-    releaseStatus: (loadedRepair) => updates(
-      loadedRepair ? `/updates?${new URLSearchParams({ repair: loadedRepair })}` : '/updates',
-    ),
-    checkForUpdate: () => updates('/updates/check', { method: 'POST' }),
-    setAutomaticUpdates: (enabled) => updates('/updates/automatic', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }),
-    }),
-    start() {
-      if (timer) return;
-      void refresh();
-      timer = window.setInterval(() => { if (selection().length || status === 'ready') void refresh(); }, 12_000);
-      window.addEventListener('pagehide', () => { window.clearInterval(timer); clearRemote(); }, { once: true });
+    releaseStatus: control.releaseStatus,
+    checkForUpdate: control.checkForUpdate,
+    setAutomaticUpdates: control.setAutomaticUpdates,
+    startCore(scope, poll = true) {
+      core = scope;
+      lastCheck = 0;
+      if (poll) {
+        void refresh();
+        scope.interval(window, () => refresh(), 12_000);
+      }
+      scope.own(() => {
+        if (core !== scope) return;
+        core = undefined;
+        activation = undefined;
+        pending = undefined;
+        inventory = undefined;
+        setStatus('idle');
+        transport.clear();
+        clearRemote();
+        onChange();
+      });
+    },
+    startSessions(scope) {
+      sessions = scope;
+      scope.own(installRemoteSessionUrls(window));
+      scope.own(patches.registerFetch(sessionHttp));
+      scope.own(patches.registerSocket(sessionSockets));
+      scope.own(() => {
+        if (sessions !== scope) return;
+        sessions = undefined;
+        closeRemoteView();
+        report();
+        snapshots.clear();
+        pages.clear();
+        operations.clear();
+        refreshed.clear();
+        onSessionsClosed();
+      });
+      for (const host of eligible()) void load(host.id).catch(() => {});
+    },
+    startAttachments(scope) {
+      attachments = scope;
+      scope.own(patches.registerFetch(attachmentHttp));
+      scope.own(patches.registerXhr(attachmentXhr));
+      scope.own(() => { if (attachments === scope) attachments = undefined; });
+    },
+    startSearch(scope) {
+      searchScope = scope;
+      scope.own(() => { if (searchScope === scope) searchScope = undefined; });
+    },
+    resetCapability() {
+      capability = 'unknown';
+      activation = undefined;
+      if (core) void refresh(true);
     },
     select(device, enabled) {
-      if (!inventory?.devices.some((entry) => entry.id === device)) return;
+      if (!sessions || !inventory?.devices.some((entry) => entry.id === device)) return;
       const selected = new Set(selection());
       if (enabled) selected.add(device);
       else {
@@ -606,4 +671,16 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
       openSession(envelope.data.id);
     },
   };
+}
+
+// The standalone adapter entry remains useful for isolated KAP transport fixtures.
+export function installRemoteAdapter(window, options = {}) {
+  const adapter = createRemoteAdapter(window, { ...options, legacy: true });
+  const scopes = Array.from({ length: 4 }, () => createScope());
+  adapter.startCore(scopes[0], false);
+  adapter.startSessions(scopes[1]);
+  adapter.startAttachments(scopes[2]);
+  adapter.startSearch(scopes[3]);
+  const dispose = async () => { for (const scope of [...scopes].reverse()) await scope.dispose(); };
+  return { ...adapter, start: adapter.refresh, dispose };
 }

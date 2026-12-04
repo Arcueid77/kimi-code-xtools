@@ -7,12 +7,14 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { bridgeRequest, liveBridge, readBridgeEndpoint, writeAtomic } from './update-state.mjs';
+import { bridgeRequest, liveBridge, readHelperEndpoint, writeAtomic } from './update-state.mjs';
+import { isSafeMode } from './feature-settings.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const name = 'KimiCodeXToolsRemote';
-const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs'];
+const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
+  'feature-settings.mjs', 'control-host.mjs'];
 
 export function isWindowsDesktop(renderer) {
   return process.platform === 'win32' && existsSync(join(dirname(dirname(renderer)), 'Kimi Code.exe'));
@@ -72,7 +74,7 @@ const windowsStartup = {
 async function stopBridge(base, endpoint) {
   await bridgeRequest(endpoint, '/shutdown', 'POST').catch(() => {});
   for (let tries = 0; tries < 35; tries += 1) {
-    if ((await readBridgeEndpoint(base))?.secret !== endpoint.secret) return;
+    if ((await readHelperEndpoint(base))?.secret !== endpoint.secret) return;
     await delay(100);
   }
   throw new Error('现有 XTools 后台未能退出。');
@@ -88,16 +90,27 @@ async function waitForBridge(base, matches = () => true) {
 }
 
 export async function installBridge({ base = profileDirectory(), startup = windowsStartup } = {}) {
+  if (await isSafeMode(base)) throw new Error('XTools 安全模式已开启。');
   mkdirSync(base, { recursive: true, mode: 0o700 });
   if (realpathSync(base) !== base) throw new Error('XTools 后台目录指向其他位置。');
   const ws = getWs();
   const modules = helperFiles.map((file) => readFileSync(join(project, 'scripts', file)));
-  const revision = createHash('sha256').update(Buffer.concat([...modules, readFileSync(join(ws, 'package.json'))])).digest('hex').slice(0, 16);
+  const featureConfig = readFileSync(join(project, 'src', 'feature-config.mjs'));
+  const revision = createHash('sha256').update(Buffer.concat([...modules, featureConfig, readFileSync(join(ws, 'package.json'))])).digest('hex').slice(0, 16);
   const deployment = join(base, 'versions', revision);
   mkdirSync(deployment, { recursive: true, mode: 0o700 });
   if (realpathSync(deployment) !== deployment) throw new Error('XTools 后台版本路径无效。');
+  const helpers = join(deployment, 'scripts');
+  const config = join(deployment, 'src');
+  for (const directory of [helpers, config]) {
+    mkdirSync(directory, { recursive: true });
+    if (realpathSync(directory) !== directory) throw new Error('XTools 后台版本路径无效。');
+  }
+  const configFile = join(config, 'feature-config.mjs');
+  if (!existsSync(configFile)) writeFileSync(configFile, featureConfig, { flag: 'wx', mode: 0o600 });
+  else if (!readFileSync(configFile).equals(featureConfig)) throw new Error('XTools 设置模块内容不匹配。');
   for (const [index, file] of helperFiles.entries()) {
-    const target = join(deployment, file);
+    const target = join(helpers, file);
     if (!existsSync(target)) writeFileSync(target, modules[index], { flag: 'wx', mode: 0o600 });
     else if (!readFileSync(target).equals(modules[index])) throw new Error(`XTools 后台文件内容不匹配：${file}`);
   }
@@ -106,7 +119,7 @@ export async function installBridge({ base = profileDirectory(), startup = windo
   if (realpathSync(dependency) !== dependency) throw new Error('XTools 后台依赖目录指向其他位置。');
   cpSync(ws, dependency, { recursive: true, force: false });
 
-  const entry = join(deployment, 'remote-bridge.mjs');
+  const entry = join(helpers, 'control-host.mjs');
   const loader = join(base, 'run-remote.vbs');
   const oldLoader = await readFile(loader).catch((error) => {
     if (error.code === 'ENOENT') return null;
@@ -127,7 +140,7 @@ export async function installBridge({ base = profileDirectory(), startup = windo
     }
     if (registered && !oldLoader) startup.unregister();
     if (child) {
-      const current = await readBridgeEndpoint(base);
+      const current = await readHelperEndpoint(base);
       if (current?.pid === child.pid) await stopBridge(base, current);
       else if (child.exitCode === null) child.kill();
     }
@@ -159,9 +172,8 @@ export async function installBridge({ base = profileDirectory(), startup = windo
   }
 }
 
-export async function uninstallBridge() {
-  windowsStartup.unregister();
-  const base = profileDirectory();
+export async function uninstallBridge({ base = profileDirectory(), startup = windowsStartup } = {}) {
+  startup.unregister();
   const current = await liveBridge(base);
   if (current) await stopBridge(base, current.endpoint);
 }

@@ -1,5 +1,7 @@
 const directoryName = '.kimi-code-xtools-standalone';
 const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const preparedRoots = new WeakMap();
+const pathNotFound = 40409;
 
 function pathKey(path) {
   const normalized = path.replaceAll('\\', '/').replace(/\/+$/, '');
@@ -38,7 +40,7 @@ function sessionHeaders(window) {
   return headers;
 }
 
-export async function openStandaloneSession(window, workspaces) {
+export async function openStandaloneSession(window, workspaces, { signal, nativeFetch = window.fetch.bind(window) } = {}) {
   const endpoint = sessionEndpoint(window);
   const headers = sessionHeaders(window);
   const home = workspaces.fsHome || (await workspaces.getFsHome())?.home;
@@ -52,26 +54,46 @@ export async function openStandaloneSession(window, workspaces) {
     throw new Error('standalone directory is already in use by a project');
   }
 
-  try {
-    await workspaces.mkdirFs(root);
-  } catch (error) {
-    const existing = await workspaces.browseFs(root);
-    if (!existing.path || pathKey(existing.path) !== pathKey(root)) throw error;
+  let prepared = preparedRoots.get(window);
+  if (!prepared) preparedRoots.set(window, prepared = new Set());
+  const key = pathKey(root);
+  async function prepareDirectory() {
+    signal?.throwIfAborted();
+    try {
+      await workspaces.mkdirFs(root);
+    } catch (error) {
+      signal?.throwIfAborted();
+      const existing = await workspaces.browseFs(root);
+      if (!existing.path || pathKey(existing.path) !== key) throw error;
+    }
+    prepared.add(key);
   }
 
   // A root-only create lets Kimi register its own implicit workspace.
-  const response = await window.fetch(endpoint, {
-    method: 'POST',
-    headers,
-    redirect: 'error',
-    body: JSON.stringify({ workspace_root: root, environment_id: 'local' }),
-  });
-  const result = await response.json();
+  async function create() {
+    signal?.throwIfAborted();
+    const response = await nativeFetch(endpoint, {
+      method: 'POST', headers, signal, redirect: 'error',
+      body: JSON.stringify({ workspace_root: root, environment_id: 'local' }),
+    });
+    return { response, result: await response.json() };
+  }
+  const known = Boolean(workspace || prepared.has(key));
+  if (!known) await prepareDirectory();
+  let { response, result } = await create();
+  if (known && result.code === pathNotFound) {
+    prepared.delete(key);
+    // KAP reports a missing work directory before it creates a session.
+    await prepareDirectory();
+    ({ response, result } = await create());
+  }
   if (!response.ok || result.code !== 0 || typeof result.data?.id !== 'string' || !result.data.id ||
-      typeof result.data.workspace_root !== 'string' || pathKey(result.data.workspace_root) !== pathKey(root)) {
+      typeof result.data.workspace_root !== 'string' || pathKey(result.data.workspace_root) !== key) {
     throw new Error('standalone session unavailable');
   }
   const page = new URL(window.location.href);
+  signal?.throwIfAborted();
+  prepared.add(key);
   page.pathname = `/sessions/${encodeURIComponent(result.data.id)}`;
   page.hash = '';
   window.history.pushState(null, '', page);

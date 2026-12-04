@@ -49,7 +49,7 @@ const strings = {
     limited: 'Titles and recent prompts only', partial: 'Message results may be incomplete', skipped: 'Unavailable' },
 };
 
-export function installCrossDeviceSearch(document, { search, openSession, language, cachedMatches }) {
+export function installCrossDeviceSearch(document, { search, openSession, language, cachedMatches, onError = () => {} }) {
   const window = document.defaultView;
   let detach;
   let mounted;
@@ -65,6 +65,7 @@ export function installCrossDeviceSearch(document, { search, openSession, langua
     let timer;
     let lastQuery = '';
     let selected;
+    let selectedAria;
 
     function options() {
       return [...list.querySelectorAll('.sd-row-ws, .xtools-search-hit')];
@@ -74,10 +75,12 @@ export function installCrossDeviceSearch(document, { search, openSession, langua
       if (selected === row) return;
       if (selected) {
         selected.classList.remove('xtools-search-selected');
-        selected.setAttribute('aria-selected', 'false');
+        if (selectedAria === null) selected.removeAttribute('aria-selected');
+        else selected.setAttribute('aria-selected', selectedAria);
       }
       selected = row;
       if (selected) {
+        selectedAria = selected.getAttribute('aria-selected');
         selected.classList.add('xtools-search-selected');
         selected.setAttribute('aria-selected', 'true');
       }
@@ -167,7 +170,7 @@ export function installCrossDeviceSearch(document, { search, openSession, langua
         void search(query, signal).then((result) => {
           if (!signal.aborted && dialog.isConnected) paint(result, query);
         }).catch(() => {
-          if (!signal.aborted) reset();
+          if (!signal.aborted) { reset(); onError(); }
         });
       }, 220);
     }
@@ -225,5 +228,13 @@ export function installCrossDeviceSearch(document, { search, openSession, langua
   });
   observer.observe(document.body, { childList: true, subtree: true });
   scan();
-  window.addEventListener('pagehide', () => { observer.disconnect(); detach?.(); }, { once: true });
+  const dispose = () => {
+    window.removeEventListener('pagehide', dispose);
+    observer.disconnect();
+    detach?.();
+    detach = undefined;
+    mounted = undefined;
+  };
+  window.addEventListener('pagehide', dispose, { once: true });
+  return dispose;
 }

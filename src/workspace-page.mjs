@@ -1,11 +1,13 @@
 const viewKey = 'kimi-code-xtools.workspace-view';
-const views = ['overview', 'remote', 'settings'];
+import { createFeaturePage } from './feature-page.mjs';
+
+const views = ['overview', 'remote', 'features', 'diagnostics', 'settings'];
 const build = new URL(import.meta.url).pathname.match(/\/kimi-code-xtools\/([a-f0-9]{16})\//)?.[1]?.slice(0, 8);
 const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
 
 const labels = {
   zh: {
-    overview: '概览', remote: '远程主机', settings: '设置', back: '返回对话',
+    overview: '概览', remote: '远程主机', features: '功能', diagnostics: '诊断', settings: '设置', back: '返回对话',
     metrics: '当前会话', speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率',
     chat: '会话', standalone: '新建无项目会话', opening: '正在打开…',
     standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
@@ -20,7 +22,7 @@ const labels = {
     repaired: '窗口已加载', pendingHint: '如果窗口没有自动重载，请先进入新建会话，再按 Ctrl+R。',
   },
   en: {
-    overview: 'Overview', remote: 'Remote hosts', settings: 'Settings', back: 'Back to chat',
+    overview: 'Overview', remote: 'Remote hosts', features: 'Features', diagnostics: 'Diagnostics', settings: 'Settings', back: 'Back to chat',
     metrics: 'Current conversation', speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate',
     chat: 'Conversation', standalone: 'New chat without a project', opening: 'Opening…',
     standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
@@ -42,7 +44,7 @@ const phases = {
   installed: 'installed', available: 'available', failed: 'failed', 'config-changed': 'configChanged',
 };
 
-export function createWorkspacePage({ app, language, remote, manager, overview, openStandalone, toggleTps, onChange }) {
+export function createWorkspacePage({ app, language, remote, manager, overview, openStandalone, toggleTps, onChange, features }) {
   let current;
   try {
     const saved = window.sessionStorage.getItem(viewKey);
@@ -59,6 +61,7 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
   let loadingStatus = false;
   let previousLanguage;
   let renderedView;
+  let featurePage;
 
   function storeView() {
     try {
@@ -106,20 +109,22 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
           <nav class="xtools-workspace-nav" aria-label="XTools">
             <button type="button" data-xtools-view="overview" data-copy="overview"></button>
             <button type="button" data-xtools-view="remote" data-copy="remote"></button>
+            <button type="button" data-xtools-view="features" data-copy="features"></button>
+            <button type="button" data-xtools-view="diagnostics" data-copy="diagnostics"></button>
             <button type="button" data-xtools-view="settings" data-copy="settings"></button>
           </nav>
           <div class="xtools-workspace-content">
             <section data-xtools-section="overview" aria-labelledby="xtools-overview-title">
               <h2 id="xtools-overview-title" data-copy="overview"></h2>
-              <h3 data-copy="metrics"></h3>
-              <dl class="xtools-workspace-metrics">
+              <h3 data-copy="metrics" data-requires="metrics.generation"></h3>
+              <dl class="xtools-workspace-metrics" data-requires="metrics.generation">
                 <div><dt data-copy="speed"></dt><dd data-value="speed"></dd></div>
                 <div><dt data-copy="firstToken"></dt><dd data-value="firstToken"></dd></div>
                 <div><dt data-copy="cacheHit"></dt><dd data-value="cacheHit"></dd></div>
               </dl>
-              <p class="xtools-workspace-note" data-value="detail"></p>
-              <h3 data-copy="chat"></h3>
-              <div class="xtools-workspace-group">
+              <p class="xtools-workspace-note" data-value="detail" data-requires="metrics.generation"></p>
+              <h3 data-copy="chat" data-requires="chat.standalone"></h3>
+              <div class="xtools-workspace-group" data-requires="chat.standalone">
                 <div class="xtools-workspace-row">
                   <button type="button" class="xtools-workspace-button xtools-workspace-primary" data-action="standalone"></button>
                 </div>
@@ -129,6 +134,12 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
             <section data-xtools-section="remote" aria-labelledby="xtools-remote-title" hidden>
               <h2 id="xtools-remote-title" data-copy="remote"></h2>
               <div class="xtools-workspace-group xtools-workspace-hosts"></div>
+            </section>
+            <section data-xtools-section="features" aria-labelledby="xtools-features-title" hidden>
+              <h2 id="xtools-features-title" data-copy="features"></h2>
+            </section>
+            <section data-xtools-section="diagnostics" aria-labelledby="xtools-diagnostics-title" hidden>
+              <h2 id="xtools-diagnostics-title" data-copy="diagnostics"></h2>
             </section>
             <section data-xtools-section="settings" aria-labelledby="xtools-settings-title" hidden>
               <h2 id="xtools-settings-title" data-copy="settings"></h2>
@@ -165,7 +176,11 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
           </div>
         </div>
       </div>`;
-    main.querySelector('.xtools-workspace-hosts').append(manager.root);
+    if (features) {
+      featurePage = createFeaturePage(document, features, language);
+      main.querySelector('[data-xtools-section="features"]').append(featurePage.root);
+      main.querySelector('[data-xtools-section="diagnostics"]').append(featurePage.diagnostics);
+    }
     main.querySelector('.xtools-workspace-back').addEventListener('click', () => close(true));
     main.querySelectorAll('[data-xtools-view]').forEach((control) => control.addEventListener('click', () => select(control.dataset.xtoolsView)));
     main.querySelector('[data-action="standalone"]').addEventListener('click', openStandalone);
@@ -258,6 +273,13 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
       page.hidden = false;
       const locale = language();
       const copy = labels[locale] ?? labels.en;
+      const remoteVisible = !features || features.active('remote.sidebar');
+      if (!remoteVisible && current === 'remote') select('overview');
+      const remoteButton = node('[data-xtools-view="remote"]');
+      remoteButton.hidden = !remoteVisible;
+      for (const element of page.querySelectorAll('[data-requires]')) {
+        element.hidden = Boolean(features && !features.active(element.dataset.requires));
+      }
       if (locale !== previousLanguage) {
         previousLanguage = locale;
         for (const element of page.querySelectorAll('[data-copy]')) setText(element, copy[element.dataset.copy]);
@@ -279,8 +301,12 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
         notice.hidden = !failed;
         setText(notice, failed ? copy.standaloneError : '');
       } else if (current === 'remote') {
+        const hostList = node('.xtools-workspace-hosts');
+        if (manager.root.parentElement !== hostList) hostList.append(manager.root);
         if (renderedView !== 'remote') void remote.refresh(true);
         manager.render();
+      } else if (current === 'features' || current === 'diagnostics') {
+        featurePage?.render();
       } else {
         paintSettings(copy);
       }
@@ -297,11 +323,16 @@ export function createWorkspacePage({ app, language, remote, manager, overview, 
     }
   }
 
-  window.addEventListener('pagehide', () => window.clearInterval(refreshTimer), { once: true });
   return {
     render,
     close,
     show: select,
+    dispose() {
+      window.clearInterval(refreshTimer);
+      refreshTimer = undefined;
+      host?.classList.remove('xtools-workspace-active');
+      page?.remove();
+    },
     get isOpen() { return Boolean(current); },
     toggle() {
       if (current) close();

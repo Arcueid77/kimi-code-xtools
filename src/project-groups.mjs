@@ -1,15 +1,25 @@
 const lists = new WeakMap();
 const sourceClass = 'xtools-rc-project-source';
 
-export function groupRemoteProjects(menu, workspaces, hosts, blocked) {
+export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel) {
   const list = menu.querySelector('.ws-list');
   if (!list) return;
   const query = menu.querySelector('.ws-search input')?.value.trim() ?? '';
   const byId = new Map(hosts.map((host) => [host.id, host]));
   const owners = new Map(workspaces.map((workspace) => [workspace.id, workspace.hostId]));
-  const projects = [...list.querySelectorAll(':scope > .ws-row[data-xtools-workspace]')].flatMap((row) => {
-    const host = byId.get(owners.get(row.dataset.xtoolsWorkspace));
-    return host ? [{ host, row, disabled: blocked(host.id) }] : [];
+  const definitions = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
+  const visible = new Map();
+  for (const workspace of workspaces) {
+    const key = JSON.stringify([workspace.name, pathLabel?.(workspace) ?? workspace.shortPath]);
+    // Ambiguous native rows keep their original actions and placement.
+    visible.set(key, visible.has(key) ? undefined : workspace.id);
+  }
+  const projects = [...list.querySelectorAll(':scope > .ws-row')].flatMap((row) => {
+    const key = JSON.stringify([row.querySelector('.ws-name')?.textContent,
+      row.querySelector('.ui-menu-item__description')?.textContent ?? '']);
+    const id = row.dataset.xtoolsWorkspace ?? visible.get(key);
+    const host = byId.get(owners.get(id));
+    return host ? [{ host, row, path: definitions.get(id)?.root, disabled: blocked(host.id) }] : [];
   });
   let state = lists.get(list);
   if (!state && !projects.length) return;
@@ -59,9 +69,11 @@ export function groupRemoteProjects(menu, workspaces, hosts, blocked) {
     body.className = 'xtools-rc-project-group-items';
     body.setAttribute('role', 'group');
     body.setAttribute('aria-label', host.name || host.host);
-    const copies = items.map(({ row, disabled }) => {
+    const copies = items.map(({ row, path, disabled }) => {
       const copy = row.cloneNode(true);
       copy.classList.remove(sourceClass);
+      const description = copy.querySelector('.ui-menu-item__description');
+      if (description && path) description.textContent = path;
       copy.addEventListener('click', (event) => {
         event.stopPropagation();
         if (!disabled && row.isConnected) row.dispatchEvent(new document.defaultView.MouseEvent('click', { bubbles: true }));
@@ -84,5 +96,18 @@ export function groupRemoteProjects(menu, workspaces, hosts, blocked) {
     show(Boolean(query) || state.expanded.has(host.id));
     group.append(button, body);
     state.container.append(group);
+  }
+}
+
+export function clearProjectGroups(root, blocked) {
+  for (const list of root.querySelectorAll('.ws-list')) {
+    const state = lists.get(list);
+    if (!state) continue;
+    for (const [row, host] of state.sources) {
+      row.classList.remove(sourceClass);
+      row.disabled = blocked(host);
+    }
+    state.container.remove();
+    lists.delete(list);
   }
 }

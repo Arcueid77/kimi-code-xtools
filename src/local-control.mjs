@@ -1,0 +1,118 @@
+export function kapOrigin(window) {
+  try {
+    const page = new URL(window.location.href);
+    if (page.protocol !== 'app:' || page.hostname !== 'renderer') return null;
+    const raw = page.searchParams.get('kimi_origin') ?? window.sessionStorage.getItem('kimi-desktop-server-origin');
+    const url = raw && new URL(raw);
+    return url && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) &&
+      ['http:', 'https:'].includes(url.protocol) ? url.origin : null;
+  } catch { return null; }
+}
+
+export function nativeHeaders(window) {
+  try {
+    const entry = JSON.parse(window.localStorage.getItem('kimi-web.server-credential') ?? 'null');
+    if (entry?.version === 1 && entry.expiresAt > Date.now() && typeof entry.credential === 'string') {
+      return { authorization: `Bearer ${entry.credential}` };
+    }
+  } catch {}
+  return {};
+}
+
+export async function readSafetyMarker(window, fetch) {
+  const origin = kapOrigin(window);
+  if (!origin) return false;
+  const params = { headers: nativeHeaders(window), signal: AbortSignal.timeout(1200), cache: 'no-store' };
+  try {
+    const home = (await (await fetch(origin + '/api/v1/fs:home', params)).json()).data?.home;
+    if (typeof home !== 'string') return false;
+    const path = `${home.replace(/[\\/]+$/, '')}/.kimi-code-xtools/disabled`;
+    return (await fetch(`${origin}/api/v1/fs:content?${new URLSearchParams({ path })}`, params)).ok;
+  } catch { return false; }
+}
+
+export function createLocalClient(window, fetch, filename) {
+  let endpoint;
+  let expires = 0;
+  let request;
+  let generation = 0;
+
+  async function discover() {
+    const origin = kapOrigin(window);
+    if (!origin) throw new Error('desktop-unavailable');
+    const params = { headers: nativeHeaders(window), signal: AbortSignal.timeout(1800), cache: 'no-store' };
+    const home = (await (await fetch(origin + '/api/v1/fs:home', params)).json()).data?.home;
+    if (typeof home !== 'string' || !home) throw new Error('desktop-unavailable');
+    const file = `${home.replace(/[\\/]+$/, '')}/.kimi-code-xtools/remote/${filename}`;
+    const response = await fetch(`${origin}/api/v1/fs:content?${new URLSearchParams({ path: file })}`, params);
+    if (!response.ok) throw new Error('bridge-unavailable');
+    const config = await response.json();
+    if (config.version !== 1 || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ||
+        typeof config.secret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.secret)) throw new Error('version-unsupported');
+    return { url: `http://127.0.0.1:${config.port}`, secret: config.secret };
+  }
+
+  async function manifest() {
+    if (endpoint && Date.now() < expires) return endpoint;
+    if (request) return request;
+    const epoch = generation;
+    request = discover().then((value) => {
+      if (generation !== epoch) throw new Error('bridge-unavailable');
+      endpoint = value;
+      expires = Date.now() + 30_000;
+      return value;
+    }).finally(() => { if (epoch === generation) request = undefined; });
+    return request;
+  }
+
+  return {
+    manifest,
+    current: () => endpoint,
+    clear() {
+      generation += 1;
+      endpoint = undefined;
+      expires = 0;
+      request = undefined;
+    },
+    async request(path, init = {}) {
+      const value = await manifest();
+      try {
+        return await fetch(value.url + path, {
+          ...init, cache: 'no-store', signal: init.signal ?? AbortSignal.timeout(12_000),
+          headers: { ...init.headers, authorization: `Bearer ${value.secret}` },
+        });
+      } catch (error) {
+        if (endpoint === value) expires = 0;
+        throw error;
+      }
+    },
+  };
+}
+
+export function createControlClient(window, fetch, legacy) {
+  const client = createLocalClient(window, fetch, 'control.json');
+  async function query(path, body, fallback = false) {
+    const init = body === undefined ? {} : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    };
+    let response;
+    try { response = await client.request(path, init); }
+    catch (error) {
+      if (!fallback || !legacy?.()) throw error;
+      response = await legacy().request(path, init);
+    }
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error ?? 'control-unavailable');
+    return value;
+  }
+  return {
+    settings: () => query('/features'),
+    save: (settings) => query('/features', settings),
+    activate: () => query('/features/remote', {}),
+    report: (diagnostics) => query('/features/diagnostics', diagnostics),
+    safe: () => query('/features/safe', {}),
+    releaseStatus: (repair) => query(repair ? `/updates?${new URLSearchParams({ repair })}` : '/updates', undefined, true),
+    checkForUpdate: () => query('/updates/check', {}, true),
+    setAutomaticUpdates: (enabled) => query('/updates/automatic', { enabled }, true),
+  };
+}

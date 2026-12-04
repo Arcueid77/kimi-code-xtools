@@ -1,16 +1,12 @@
 import { remoteIdOrigin } from './remote-identity.mjs';
 
 const pathPrefix = '/sessions/';
-const safePrefix = 'xrc_';
-
 export function readSessionSegment(value) {
-  if (typeof value !== 'string' || !value.startsWith(safePrefix)) return value;
-  const legacy = 'xrc.' + value.slice(safePrefix.length);
-  return remoteIdOrigin(legacy) ? legacy : value;
+  return writeSessionSegment(value);
 }
 
 export function writeSessionSegment(value) {
-  return remoteIdOrigin(value) ? safePrefix + value.slice(4) : value;
+  return remoteIdOrigin(value) ? 'xrc_' + value.slice(4) : value;
 }
 
 export function sessionIdAtPath(path) {
@@ -20,27 +16,35 @@ export function sessionIdAtPath(path) {
   try { return readSessionSegment(decodeURIComponent(segment)); } catch { return undefined; }
 }
 
-function supportsSafeRoutes(window) {
-  return Boolean(window.document?.querySelector('meta[name="kimi-code-xtools-session-route"]'));
-}
-
-export function sessionPath(window, id) {
-  return pathPrefix + encodeURIComponent(supportsSafeRoutes(window) ? writeSessionSegment(id) : id);
+export function sessionPath(id) {
+  return pathPrefix + encodeURIComponent(writeSessionSegment(id));
 }
 
 export function normalizeRemoteSessionUrl(window) {
   const url = new URL(window.location.href);
   const id = sessionIdAtPath(url.pathname);
   if (!remoteIdOrigin(id)) return;
-  const path = sessionPath(window, id);
+  const path = sessionPath(id);
   if (url.pathname === path) return;
   url.pathname = path;
   window.history.replaceState(window.history.state, '', url);
 }
 
 export function installRemoteSessionUrls(window) {
-  window[Symbol.for('kimi-code-xtools.read-session-id')] = readSessionSegment;
-  window[Symbol.for('kimi-code-xtools.write-session-id')] = writeSessionSegment;
+  const migrate = new Set(['kimi-active-workspace', 'kimi-web.pinned-sessions', 'kimi-web.pinned-workspaces', 'kimi-web.workspace-order',
+    'kimi-web.pinned-order', 'kimi-web.collapsed-workspaces', 'kimi-web.hidden-workspace-ids', 'kimi-web.permission-by-session',
+    'kimi-web.workspace-name-overrides-by-id', 'kimi-web.unread', 'kimi-web.manual-unread']);
+  // Settings are retained under the new path-safe scope without touching chat text or credentials.
+  try {
+    for (const key of migrate) {
+      const original = window.localStorage.getItem(key);
+      if (!original?.includes('xrc.')) continue;
+      const value = original.replace(/xrc\.[A-Za-z0-9_-]+/g, writeSessionSegment);
+      if (value !== original) window.localStorage.setItem(key, value);
+    }
+  } catch {}
   normalizeRemoteSessionUrl(window);
-  window.addEventListener('popstate', () => normalizeRemoteSessionUrl(window), true);
+  const normalize = () => normalizeRemoteSessionUrl(window);
+  window.addEventListener?.('popstate', normalize, true);
+  return () => window.removeEventListener?.('popstate', normalize, true);
 }

@@ -10,12 +10,14 @@ const copy = {
     offline: '远程主机已断开，无法打开终端。',
     unbound: '请在「远程主机 → 管理 → 终端」里绑定这台设备的 SSH 地址。',
     rebound: '这台设备的 SSH 地址已更改。请关闭此标签页并新建终端。',
+    disabled: '远端原生终端已关闭。',
   },
   en: {
     switching: 'Wait for the chat to finish switching before opening the terminal.',
     offline: 'The remote host is unavailable.',
     unbound: 'Bind this device to an SSH address under Remote hosts → Manage → Terminal.',
     rebound: 'The SSH address changed. Close this tab and open a new terminal.',
+    disabled: 'The remote native terminal is disabled.',
   },
 };
 
@@ -33,8 +35,9 @@ function projectDirectory(path, platform) {
   return undefined;
 }
 
-export function createRemoteTerminal({ storage, getHost, getContext, language, onReady }) {
+export function createRemoteTerminal({ storage, getHost, getContext, language, onReady, enabled = () => true }) {
   let available = false;
+  const owned = new Map();
 
   function targetFor(host) {
     try { return sshDestination(storage.getItem(storagePrefix + host) ?? ''); } catch { return null; }
@@ -42,7 +45,7 @@ export function createRemoteTerminal({ storage, getHost, getContext, language, o
 
   function bind(host, target) {
     const value = target.trim();
-    if (!getHost(host) || (value && !sshDestination(value))) return false;
+    if (!enabled() || !getHost(host) || (value && !sshDestination(value))) return false;
     if (value) storage.setItem(storagePrefix + host, value);
     else storage.removeItem(storagePrefix + host);
     return true;
@@ -69,6 +72,7 @@ export function createRemoteTerminal({ storage, getHost, getContext, language, o
       async createNativeTerminal(options) {
         const owner = options?.ssh?.xtoolsHost;
         if (!owner) return bridge.createNativeTerminal(options);
+        if (!enabled()) fail('disabled');
         const { host, target } = requireTarget(owner);
         if (target !== options.ssh.host) fail('rebound');
         const info = await bridge.createNativeTerminal({
@@ -77,9 +81,19 @@ export function createRemoteTerminal({ storage, getHost, getContext, language, o
           rows: options.rows,
           ssh: { host: target },
         });
+        if (info.id != null && typeof bridge.closeNativeTerminal === 'function') {
+          const close = () => bridge.closeNativeTerminal(info.id);
+          if (enabled()) owned.set(info.id, close);
+          else close();
+        }
         return { ...info, shell: `${info.shell} · ${host.name}` };
       },
+      closeNativeTerminal(...args) {
+        owned.delete(args[0]);
+        return bridge.closeNativeTerminal?.(...args);
+      },
     }, () => {
+      if (!enabled()) return resolveNativeSsh();
       const context = getContext();
       if (!context?.host) return resolveNativeSsh();
       if (context.switching) fail('switching');
@@ -88,5 +102,15 @@ export function createRemoteTerminal({ storage, getHost, getContext, language, o
     }];
   }
 
-  return { integrate, targetFor, bind, get available() { return available; } };
+  return {
+    integrate, targetFor, bind,
+    get available() { return available && enabled(); },
+    get detected() { return available; },
+    dispose() {
+      for (const close of owned.values()) {
+        try { close(); } catch {}
+      }
+      owned.clear();
+    },
+  };
 }

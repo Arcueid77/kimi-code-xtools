@@ -108,6 +108,7 @@ test('requires the local capability, proxies authorized device streams and close
 function fixtureWindow() {
   const calls = [];
   const storage = new Map();
+  let officeOnline = true;
   class UploadFixture {
     constructor() { this.headers = {}; this.rawStatus = 200; this.readyState = 4; }
     open(method, url) { this.method = method; this.url = url.toString(); }
@@ -127,9 +128,12 @@ function fixtureWindow() {
       if (url.pathname.endsWith('/fs:home')) return Response.json({ data: { home: 'C:/Example' } });
       if (url.pathname.endsWith('/fs:content')) return Response.json({ version: 1, port: 4001, secret: 'x'.repeat(43) });
       if (url.pathname === '/state') return Response.json({ account:'account', devices:[
-        { id:'office', name:'Office', online:true }, { id:'studio', name:'Studio', online:true },
+        { id:'office', name:'Office', online:officeOnline }, { id:'studio', name:'Studio', online:true },
         { id:'closed', name:'Offline desk', online:false },
       ] });
+      if (url.pathname.endsWith('/workspaces')) {
+        return Response.json({ code:0, data:{ items:[{ id:'proj', root:'C:/Fixture', kind:'managed' }] } });
+      }
       if (url.pathname.endsWith('/search')) {
         if (url.pathname.includes('/studio/')) return Response.json({ code:50001, msg:'index disabled' });
         return Response.json({ code:0, data:{ items:[{ session_id:'same', session_title:'Duplicate name', snippet:'Historical match', time:4 }] } });
@@ -138,13 +142,17 @@ function fixtureWindow() {
       if (url.pathname.endsWith('/prompts') && method === 'POST') throw new Error('simulated link loss');
       const session = (id, stamp) => ({ id, workspace_id:'proj', title:'Duplicate name', updated_at:stamp });
       if (url.pathname.endsWith('/sessions')) {
+        if (url.pathname.includes('/office/') && url.searchParams.get('workspace_id') === 'proj') {
+          const older = url.searchParams.get('before_id') === 'same';
+          return Response.json({ code:0, data:{ items:[session(older ? 'older' : 'same',3)], has_more:!older } });
+        }
         const response = url.pathname.includes('/rc/') ? [session('same',3)] : [session('same',2)];
         return Response.json({ code:0, data:{ items:response, has_more:false } });
       }
       return Response.json({ code:0, data:{ items:[], hosts:[] } });
     },
   };
-  return { window, calls };
+  return { window, calls, disconnectOffice() { officeOnline = false; } };
 }
 
 test('native HTTP paging sees distinct local and remote copies, and uncertain sends are not repeated', async () => {
@@ -172,6 +180,44 @@ test('native HTTP paging sees distinct local and remote copies, and uncertain se
   assert.equal(second.status,503);
   assert.equal(calls.filter(([verb, name]) => verb === 'POST' && name.endsWith('/prompts')).length, 1);
   assert.ok(calls.filter(([verb, name]) => verb === 'GET' && name.endsWith('/prompts')).length >= 1);
+});
+
+test('native workspace aggregation retains the selected offline device cache', async () => {
+  const { window, calls, disconnectOffice } = fixtureWindow();
+  const adapter = installRemoteAdapter(window);
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  await adapter.load(remoteA);
+
+  disconnectOffice();
+  await adapter.refresh(true);
+  calls.length = 0;
+  const workspaces = 'http://127.0.0.1:4000/api/v1/workspaces';
+  const ids = async () => (await (await window.fetch(workspaces)).json()).data.items.map((item) => item.id);
+  assert.deepEqual(await ids(), ['proj', remoteId(remoteA, 'proj')]);
+  assert.deepEqual(calls, [['GET', '/api/v1/workspaces', '']]);
+
+  adapter.select('office', false);
+  assert.deepEqual(await ids(), ['proj']);
+});
+
+test('native remote workspace paging preserves the owning device and its before_id cursor', async () => {
+  const { window, calls } = fixtureWindow();
+  const adapter = installRemoteAdapter(window);
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  const query = new URL('http://127.0.0.1:4000/api/v1/sessions?page_size=1');
+  query.searchParams.set('workspace_id', remoteId(remoteA, 'proj'));
+  const page = await (await window.fetch(query)).json();
+  assert.equal(page.data.has_more, true);
+  assert.equal(page.data.items[0].id, remoteId(remoteA, 'same'));
+
+  query.searchParams.set('before_id', page.data.items[0].id);
+  const older = await (await window.fetch(query)).json();
+  assert.equal(older.data.has_more, false);
+  assert.equal(older.data.items[0].id, remoteId(remoteA, 'older'));
+  const request = calls.find(([, path, query]) => path.includes('/rc/account/office/sessions') && query.includes('before_id=same'));
+  assert.ok(request);
 });
 
 test('remote progress uploads scope the returned file and preview raw attachment content', async () => {

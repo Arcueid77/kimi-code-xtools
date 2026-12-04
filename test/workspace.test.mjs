@@ -42,11 +42,27 @@ test('reuses the existing implicit directory and accepts either Windows separato
   const normalized = root.replaceAll('\\', '/');
   const { calls, window, workspaces } = fixture({ sessionRoot: normalized });
   workspaces.workspaces.push({ id: 'implicit-id', root: normalized, kind: 'implicit', additionalDirs: [] });
-  workspaces.mkdirFs = async () => { throw new Error('folder already exists'); };
-  workspaces.browseFs = async () => ({ path: normalized });
+  workspaces.mkdirFs = async () => assert.fail('an existing implicit workspace does not need mkdir');
+  workspaces.browseFs = async () => assert.fail('an existing implicit workspace does not need browse');
   assert.equal(findStandaloneWorkspace(workspaces, root).id, 'implicit-id');
   assert.equal(await openStandaloneSession(window, workspaces), 'standalone-id');
   assert.equal(calls[0][0], 'POST');
+});
+
+test('only a verified missing directory can retry the known-root session creation', async () => {
+  const { calls, window, workspaces } = fixture();
+  workspaces.workspaces.push({ id: 'implicit-id', root, kind: 'implicit', additionalDirs: [] });
+  const create = window.fetch;
+  let first = true;
+  window.fetch = async (url, request) => {
+    if (!first) return create(url, request);
+    first = false;
+    calls.push(['path-not-found']);
+    return { ok: false, json: async () => ({ code: 40409 }) };
+  };
+  await openStandaloneSession(window, workspaces);
+  assert.deepEqual(calls.slice(0, -1).map(([action]) => action), ['path-not-found', 'mkdir', 'POST', 'navigation']);
+  assert.deepEqual(calls.at(-1), ['event', 'popstate']);
 });
 
 test('leaves existing managed projects and remote backends out of the standalone flow', async () => {

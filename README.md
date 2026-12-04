@@ -8,7 +8,7 @@
 
 | 功能 | 使用方式 |
 | --- | --- |
-| XTools 工作区 | 点击左侧 **Search** 下方的 **XTools**，查看会话指标、管理远程主机和调整更新设置。 |
+| XTools 工作区 | 点击左侧 **Search** 下方的 **XTools**，查看会话指标、管理功能和导出诊断。 |
 | 远程会话 | 在左侧项目列表下方打开 **远程主机 → 管理**，选中已开启远控的设备。展开主机与项目后，在主对话区继续原会话。 |
 | 远程附件 | 在远端会话的输入框添加文件。文件上传到会话所属主机，输入框会显示上传进度。 |
 | 跨设备搜索 | 从左侧 **Search** 搜索本机和已接入设备的会话。结果显示设备名，并可直接打开原会话。 |
@@ -49,7 +49,7 @@ TPS 按最近一次模型请求的输出 Token 数和流式生成耗时计算。
 npm run desktop:install
 ```
 
-安装会备份原始渲染入口并启动远控后台。重启 Kimi Code Desktop 后，侧栏会出现 **XTools** 和 **远程主机**。
+安装会备份原始渲染入口并启动 XTools 维护后台。重开 Kimi Code Desktop 后，可从侧栏进入 **XTools**。
 
 客户端装在自定义目录时，用 `--app` 指定路径。
 
@@ -66,6 +66,30 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 | `npm run desktop:uninstall` | 恢复原始启动入口。卸载后重启客户端。 |
 
 自定义安装目录也可用于检查与卸载。在命令末尾追加 `-- --app "安装目录"`。
+
+### 功能管理与安全模式
+
+在 **XTools → 功能** 可以逐项选择 **自动、开启或关闭**。自动和开启都会执行兼容探测。关闭会清理该功能的界面和运行资源。界面会显示受影响的依赖、降级原因及重启要求。
+
+**标准**优先使用可用能力，**兼容**保留本地指标与无项目会话，**完整**启用通过探测的功能。设备选择、SSH 绑定和旧版的终端设置随安装迁移。
+
+客户端升级后，可以在功能页重新探测。终端使用单独的安装补丁，修改终端设置后应用入口并重开客户端。
+
+```powershell
+npm run desktop:configure -- --terminal on
+npm run desktop:configure -- --terminal off
+```
+
+客户端无法进入界面时，在外部终端开启硬安全模式，然后正常重开 Kimi Code Desktop。受保护的安装目录需要 Windows 管理员授权。
+
+```powershell
+npm run desktop:safe -- on
+npm run desktop:safe -- status
+npm run desktop:safe -- off
+npm run desktop:doctor
+```
+
+安全模式会恢复官方启动入口。关闭安全模式会重新应用已保存的设置。诊断页和 doctor 都提供脱敏信息。[功能管理维护说明](docs/feature-management.md)
 
 ### GitHub Release 自动更新
 

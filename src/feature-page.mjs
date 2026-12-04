@@ -1,0 +1,161 @@
+import { featureDefinitions, modes, profiles } from './feature-config.mjs';
+
+const words = {
+  zh: {
+    profile: '预设', standard: '标准', compatible: '兼容', full: '完整', custom: '自定义',
+    auto: '自动', on: '开启', off: '关闭', recommended: '恢复推荐设置', probe: '重新探测',
+    disable: '全部关闭', explainRestart: '更改启动期功能后请重开客户端。', dependencies: '依赖',
+    safe: '进入硬安全模式', export: '导出诊断', failedSafe: '请在客户端外运行 npm run desktop:safe -- on。',
+    localOnly: '已保存在客户端。维护后台恢复后可重新保存。',
+    running: '运行中', disabled: '已关闭', unsupported: '不兼容', degraded: '降级运行',
+    'dependency-disabled': '依赖已停用', superseded: '已有官方功能', failed: '启动失败', 'restart-required': '需要重启',
+    'native-account-devices': '当前 Desktop 已提供账号设备。',
+    'native-hosts-incompatible': '返回的主机能力与远端适配不匹配。',
+    'missing-native-store': '缺少所需的官方 Store 或操作。',
+    'missing-network-api': '缺少所需的网络接口。',
+    'waiting-for-sidebar': '等待侧栏挂载。',
+    'waiting-for-bridge': '等待远控后台。',
+    'native-controls-unavailable': '当前客户端的设备管理控件未通过探测。',
+    'native-initializing': '等待官方界面初始化。',
+    'login-required': '请登录 Kimi 账号。',
+    'terminal-apply': '请运行 npm run desktop:configure -- --terminal on，再重开客户端。',
+    'terminal-remove': '请运行 npm run desktop:configure -- --terminal off，再重开客户端。',
+    'terminal-hook-missing': '未找到当前客户端的终端初始化结构。',
+    'missing-native-terminal': '当前客户端未提供原生终端。',
+    'session-circuit-open': '连续异常后已停用，可重新探测。',
+    'hook-conflict': '网络接口已被其他工具替换。',
+  },
+  en: {
+    profile: 'Preset', standard: 'Standard', compatible: 'Compatible', full: 'Full', custom: 'Custom',
+    auto: 'Auto', on: 'On', off: 'Off', recommended: 'Restore recommended', probe: 'Run compatibility checks',
+    disable: 'Turn all off', explainRestart: 'Reopen Desktop after changing startup features.', dependencies: 'Requires',
+    safe: 'Enter hard safe mode', export: 'Export diagnostics', failedSafe: 'Run npm run desktop:safe -- on outside Desktop.',
+    localOnly: 'Saved in this client. Save again when the helper reconnects.',
+    running: 'Running', disabled: 'Disabled', unsupported: 'Unsupported', degraded: 'Degraded',
+    'dependency-disabled': 'Dependency disabled', superseded: 'Superseded', failed: 'Failed', 'restart-required': 'Restart required',
+    'native-account-devices': 'This Desktop has native account devices.',
+    'native-hosts-incompatible': 'The native hosts response is incompatible.',
+    'missing-native-store': 'A required native store or operation is missing.',
+    'missing-network-api': 'A required network interface is missing.',
+    'waiting-for-sidebar': 'Waiting for the sidebar to mount.',
+    'waiting-for-bridge': 'Waiting for the Remote Control bridge.',
+    'native-controls-unavailable': 'Native device controls could not be detected.',
+    'native-initializing': 'Waiting for the native interface.',
+    'login-required': 'Sign in to your Kimi account.',
+    'terminal-apply': 'Run npm run desktop:configure -- --terminal on, then reopen Desktop.',
+    'terminal-remove': 'Run npm run desktop:configure -- --terminal off, then reopen Desktop.',
+    'terminal-hook-missing': 'This Desktop terminal initialization was not recognized.',
+    'missing-native-terminal': 'Native terminal support is unavailable.',
+    'session-circuit-open': 'Disabled after consecutive errors. Run compatibility checks to retry.',
+    'hook-conflict': 'Another tool has replaced the network interface.',
+  },
+};
+
+export function createFeaturePage(document, api, language) {
+  const definitions = new Map(featureDefinitions.map((feature) => [feature.id, feature]));
+  const root = document.createElement('div');
+  const summary = document.createElement('div');
+  const info = document.createElement('p');
+  info.className = 'xtools-workspace-note';
+  info.setAttribute('role', 'status');
+  const table = document.createElement('div');
+  table.className = 'xtools-workspace-group';
+  const diagnostics = document.createElement('div');
+  const output = document.createElement('pre');
+  output.className = 'xtools-feature-diagnostics';
+  const rows = new Map();
+  let updated = '';
+  let note = '';
+
+  function button(action) {
+    const node = document.createElement('button');
+    node.type = 'button';
+    node.className = 'xtools-workspace-button';
+    node.addEventListener('click', action);
+    return node;
+  }
+
+  function select(options, action) {
+    const control = document.createElement('select');
+    control.className = 'xtools-feature-select';
+    for (const value of options) {
+      const option = document.createElement('option');
+      option.value = value;
+      control.append(option);
+    }
+    control.addEventListener('change', () => { note = ''; action(control.value); });
+    return control;
+  }
+
+  const preset = select(profiles, (value) => { if (value !== 'custom') void api.preset(value); });
+  const profile = document.createElement('label');
+  const profileLabel = document.createElement('span');
+  profile.append(profileLabel, preset);
+  const recommended = button(() => { note = ''; void api.preset('standard'); });
+  const probe = button(() => { note = ''; void api.probe(); });
+  const disable = button(() => { note = 'explainRestart'; void api.disableAll(); });
+  const safe = button(async () => { if (!(await api.safe())) { note = 'failedSafe'; render(); } });
+  summary.className = 'xtools-feature-actions';
+  summary.append(profile, recommended, probe, disable);
+  root.append(summary, table, info);
+  const download = button(() => {
+    const url = URL.createObjectURL(new Blob([output.textContent], { type: 'application/json' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'xtools-diagnostics.json';
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  const actions = document.createElement('div');
+  actions.className = 'xtools-feature-actions';
+  actions.append(download, safe);
+  diagnostics.append(actions, output);
+
+  for (const { id } of featureDefinitions) {
+    const row = document.createElement('div');
+    row.className = 'xtools-workspace-row';
+    const caption = document.createElement('div');
+    const title = document.createElement('span');
+    const detail = document.createElement('p');
+    caption.append(title, detail);
+    const mode = select(modes, (value) => void api.mode(id, value));
+    row.append(caption, mode);
+    table.append(row);
+    rows.set(id, { title, detail, mode });
+  }
+
+  function render() {
+    const value = api.snapshot();
+    const zh = language() === 'zh';
+    const copy = words[zh ? 'zh' : 'en'];
+    const key = JSON.stringify([value, zh, note]);
+    if (updated === key) return;
+    updated = key;
+    profileLabel.textContent = copy.profile;
+    preset.value = value.settings.profile;
+    for (const option of preset.options) option.textContent = copy[option.value];
+    recommended.textContent = copy.recommended;
+    probe.textContent = copy.probe;
+    disable.textContent = copy.disable;
+    safe.textContent = copy.safe;
+    download.textContent = copy.export;
+    info.textContent = copy[note] ?? (!value.stored ? copy.localOnly : '');
+    for (const [id, { title, detail, mode }] of rows) {
+      const meta = definitions.get(id);
+      const status = value.states[id];
+      title.textContent = meta.title[zh ? 0 : 1];
+      mode.setAttribute('aria-label', title.textContent);
+      for (const option of mode.options) option.textContent = copy[option.value];
+      mode.value = value.settings.features[id];
+      const remove = id === 'remote.terminal' && value.boot.terminal && mode.value === 'off';
+      const deps = meta.dependencies.map((dependency) => definitions.get(dependency).title[zh ? 0 : 1]).join(', ');
+      detail.textContent = [copy[status.state], copy[remove ? 'terminal-remove' : status.reason] ??
+        (status.state === 'restart-required' ? copy.explainRestart : ''),
+      deps ? `${copy.dependencies} ${deps}` : ''].filter(Boolean).join(' · ');
+    }
+    const { desktopVersion, bundle, bundleHash, revision, terminal } = value.boot;
+    output.textContent = JSON.stringify({ desktopVersion, bundle, bundleHash, revision, terminal,
+      profile: value.settings.profile, features: value.states, hookConflicts: value.hookConflicts }, null, 2);
+  }
+  return { root, diagnostics, render };
+}
