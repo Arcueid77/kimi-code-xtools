@@ -2,13 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bridgeReady, installBridge, isWindowsDesktop, uninstallBridge } from './desktop-bridge-install.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const extension = 'kimi-code-xtools';
 const start = `<!-- ${extension}:start -->`;
 const end = `<!-- ${extension}:end -->`;
 const hostScript = /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'][^"']*\/assets\/main-[^"']+\.js["'][^>]*>/i;
-const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css'];
+const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
+  'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs'];
 
 function hash(data) {
   return createHash('sha256').update(data).digest('hex');
@@ -125,6 +127,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     if (extra || (flag && (flag !== '--app' || !input))) throw new Error('指定安装目录时请使用 --app "安装目录"。');
     const result = runDesktop(command, input);
+    if (isWindowsDesktop(result.directory)) {
+      if (command === 'install') await installBridge();
+      if (command === 'uninstall') await uninstallBridge();
+      if (command === 'status' && result.installed) {
+        console.log(await bridgeReady() ? '远控后台已就绪。' : '远控后台未连接。');
+      }
+    }
     console.log(`XTools ${result.installed ? '已加载到启动入口' : '启动入口未加载'}。\n${result.directory}`);
   } catch (error) {
     console.error(error.message);

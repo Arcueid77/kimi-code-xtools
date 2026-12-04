@@ -1,5 +1,7 @@
 import { createTpsMeter, observeKapSocket } from './tps.mjs';
-import { findStandaloneWorkspace, openStandaloneDraft, standaloneRoot } from './workspace.mjs';
+import { findStandaloneWorkspace, openStandaloneSession, standaloneRoot } from './workspace.mjs';
+import { installRemoteAdapter } from './remote-adapter.mjs';
+import { createRemoteSidebar } from './remote-sidebar.mjs';
 
 const app = document.querySelector('#app');
 const sidebarSearch = '.sidebar-actions > button.search';
@@ -7,28 +9,37 @@ const composerToolbar = '.toolbar-right';
 const contextUsage = '.ctx-group';
 const modelPicker = 'button.model-pill[aria-haspopup="menu"]';
 const projectRow = '.ws-pill-row';
-const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker, projectRow].join(', ');
+const projectMenu = '.ws-panel';
+const nativeAddProject = ':scope > .ui-menu-item[role="button"]:not(.xtools-no-project)';
+const localeText = '.sidebar-actions .search-input, .ws-ghost, .ws-panel > .ui-menu-item[role="button"]:not(.xtools-no-project)';
+const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker, projectRow, projectMenu, '.ws-ghost',
+  '.session-list-panel', '.chat-header'].join(', ');
 const copy = {
   zh: {
-    noProject: '无项目', newChat: '无项目新会话', close: '关闭',
+    noProject: '不关联项目', newChat: '新建不关联项目的会话', chooseProject: '选择项目', close: '关闭',
     speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率', waiting: '当前会话还没有速度样本。',
-    failure: '无法打开无项目会话。请确认 Kimi 的本地服务已连接后重试。',
+    failure: '无法打开不关联项目的会话。请检查 Kimi 的本地服务和专用目录后重试。',
     opening: '正在打开…',
     measurement: (tokens, ms) => `最近一次模型请求输出 ${tokens} Token，流式生成 ${(ms / 1_000).toFixed(2)} 秒。`,
     estimated: '耗时由会话事件时间估算。',
   },
   en: {
-    noProject: 'No project', newChat: 'New chat without a project', close: 'Close',
+    noProject: 'No project', newChat: 'New chat without a project', chooseProject: 'Select project', close: 'Close',
     speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate', waiting: 'No speed sample for this chat yet.',
-    failure: 'Could not open the standalone chat. Check that the local Kimi service is connected and try again.',
+    failure: 'Could not open the standalone chat. Check the local Kimi service and the standalone directory, then try again.',
     opening: 'Opening…',
     measurement: (tokens, ms) => `The last model request generated ${tokens} tokens in ${(ms / 1_000).toFixed(2)} seconds.`,
     estimated: 'Duration estimated from conversation events.',
   },
 };
 
+function language() {
+  const locale = app?.__vue_app__?.config?.globalProperties?.$i18n?.locale ?? document.documentElement.lang;
+  return /^zh\b/i.test(locale) ? 'zh' : 'en';
+}
+
 function text() {
-  return /^zh\b/i.test(document.documentElement.lang) ? copy.zh : copy.en;
+  return copy[language()];
 }
 
 function store(id) {
@@ -52,6 +63,8 @@ let followingNativeState = false;
 let tooltipId = 0;
 const meter = createTpsMeter(schedule);
 observeKapSocket(window, meter);
+const remote = installRemoteAdapter(window, { observeFrame: (data) => meter.observe(data), onChange: schedule });
+const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule });
 
 function activeSession() {
   return store('kimi.sessions')?.activeSessionId;
@@ -162,7 +175,7 @@ async function openNewChat() {
   try {
     const workspaces = store('kimi.workspaces');
     if (!workspaces) throw new Error('native workspace store unavailable');
-    await openStandaloneDraft(workspaces, text().noProject);
+    await openStandaloneSession(window, workspaces);
     if (panel?.open) panel.close();
     requestAnimationFrame(() => {
       app.querySelector('.empty-composer .ProseMirror[contenteditable="true"]')?.focus();
@@ -173,6 +186,98 @@ async function openNewChat() {
   } finally {
     opening = false;
     refresh();
+  }
+}
+
+function emptyProjectMenu(row, nativeAdd) {
+  let picker = row.querySelector('.xtools-empty-project-picker');
+  if (!picker) {
+    picker = document.createElement('details');
+    picker.className = 'xtools-empty-project-picker';
+    picker.innerHTML = '<summary></summary><div class="xtools-empty-project-menu"></div>';
+    const add = button('ui-menu-item xtools-project-menu-item xtools-add-project', '', () => {
+      picker.open = false;
+      nativeAdd.click();
+    });
+    const icon = nativeAdd.querySelector('svg');
+    if (icon) add.append(icon.cloneNode(true));
+    add.append(document.createElement('span'));
+    picker.lastElementChild.append(add);
+    picker.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !picker.open) return;
+      event.stopPropagation();
+      picker.open = false;
+      picker.firstElementChild.focus();
+    });
+    picker.addEventListener('focusout', (event) => {
+      if (!picker.contains(event.relatedTarget)) picker.open = false;
+    });
+    nativeAdd.before(picker);
+  }
+  picker.firstElementChild.textContent = text().chooseProject;
+  const menu = picker.lastElementChild;
+  menu.querySelector('.xtools-add-project > span').textContent = nativeAdd.textContent.trim();
+  return menu;
+}
+
+function syncProjectPicker(row, standalone, view, selected) {
+  const chip = row.querySelector('button.ws-chip:not(.ws-ghost)');
+  const nativeLabel = chip?.querySelector('.ws-chip-name');
+  let standaloneLabel = chip?.querySelector('.xtools-standalone-label');
+  if (nativeLabel) {
+    chip.classList.toggle('xtools-standalone-selected', selected);
+    if (selected) {
+      if (!standaloneLabel) {
+        standaloneLabel = document.createElement('span');
+        standaloneLabel.className = 'xtools-standalone-label';
+        nativeLabel.after(standaloneLabel);
+      }
+      standaloneLabel.textContent = text().noProject;
+    } else {
+      standaloneLabel?.remove();
+    }
+  }
+
+  const ghost = row.querySelector('button.ws-ghost');
+  if (!ghost) row.querySelector('.xtools-empty-project-picker')?.remove();
+  const menu = ghost ? emptyProjectMenu(row, ghost) : row.querySelector(projectMenu);
+  const add = menu?.querySelector(ghost ? '.xtools-add-project' : nativeAddProject);
+  if (!add) return;
+  let option = menu.querySelector('.xtools-no-project');
+  if (!option) {
+    option = button('ui-menu-item xtools-project-menu-item xtools-no-project', '', (event) => {
+      event.stopPropagation();
+      if (ghost) menu.parentElement.open = false;
+      else if (chip?.getAttribute('aria-expanded') === 'true') chip.click();
+      if (option.getAttribute('aria-pressed') !== 'true') void openNewChat();
+    });
+    option.innerHTML = `
+      <svg class="xtools-no-project-icon" width="16" height="16" viewBox="0 0 16 16" fill="none"
+        stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.5"/><path d="m4.2 11.8 7.6-7.6"/>
+      </svg>
+      <span class="xtools-no-project-label"></span>
+      <svg class="xtools-no-project-check" width="14" height="14" viewBox="0 0 16 16" fill="none"
+        stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m3 8 3 3 7-7"/>
+      </svg>`;
+  }
+  if (add.nextElementSibling !== option) add.after(option);
+  option.disabled = opening;
+  option.setAttribute('aria-pressed', String(selected));
+  option.querySelector('.xtools-no-project-label').textContent = text().noProject;
+
+  if (!standalone || !view) return;
+  for (const nativeOption of menu.querySelectorAll('.ws-row')) {
+    const dedicated = nativeOption.querySelector('.ws-name')?.textContent === view.name &&
+      nativeOption.querySelector('.ui-menu-item__description')?.textContent === view.shortPath;
+    if (dedicated) {
+      nativeOption.classList.add('xtools-hidden-standalone-row');
+      nativeOption.disabled = true;
+    } else if (nativeOption.classList.contains('xtools-hidden-standalone-row')) {
+      nativeOption.classList.remove('xtools-hidden-standalone-row');
+      nativeOption.disabled = false;
+    }
   }
 }
 
@@ -204,25 +309,16 @@ function refresh() {
 
   refreshSpeedBadges();
 
-  const standalone = workspaces && findStandaloneWorkspace(workspaces, standaloneRoot(workspaces.fsHome));
-  for (const row of app.querySelectorAll(projectRow)) {
-    let option = row.querySelector('.xtools-no-project');
-    const show = workspaces && !sessions?.activeSessionId && (!standalone || workspaces.activeWorkspaceId !== standalone.id);
-    if (!show) {
-      option?.remove();
-      continue;
+  if (workspaces) {
+    const standalone = findStandaloneWorkspace(workspaces, standaloneRoot(workspaces.fsHome));
+    const view = standalone && workspaces.workspacesView.find((entry) => entry.id === standalone.id);
+    const selected = standalone !== undefined && standalone.id === workspaces.activeWorkspaceId;
+    for (const row of app.querySelectorAll(projectRow)) {
+      syncProjectPicker(row, standalone, view, selected);
     }
-    if (!option) {
-      option = button('ws-chip xtools-no-project', text().noProject, openNewChat);
-      const nativePicker = row.querySelector('.ws-anchor, .ws-ghost');
-      if (nativePicker) nativePicker.after(option);
-      else row.prepend(option);
-    }
-    option.disabled = opening;
-    option.textContent = opening ? text().opening : text().noProject;
-    option.title = lastError ? text().failure : text().newChat;
   }
   if (panel?.open) refreshPanel();
+  remoteSidebar.render(app);
 }
 
 function schedule() {
@@ -236,13 +332,18 @@ function schedule() {
 
 if (app) {
   const uiObserver = new MutationObserver((records) => {
-    if (records.some((record) => record.type === 'attributes' || [...record.addedNodes, ...record.removedNodes].some((node) =>
-      node.nodeType === Node.ELEMENT_NODE && !node.classList.contains('xtools-no-project') &&
-      (node.matches(hostElements) || node.querySelector(hostElements))))) schedule();
+    if (records.some((record) => {
+      if (record.type === 'attributes') return true;
+      const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+      if (target?.closest(localeText)) return true;
+      return [...record.addedNodes, ...record.removedNodes].some((node) =>
+        node.nodeType === Node.ELEMENT_NODE && (node.matches(hostElements) || node.querySelector(hostElements)));
+    })) schedule();
   });
-  uiObserver.observe(app, { childList: true, subtree: true });
+  uiObserver.observe(app, { childList: true, characterData: true, subtree: true });
   uiObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
   window.addEventListener('popstate', schedule);
   document.addEventListener('visibilitychange', schedule);
+  remote.start();
   schedule();
 }

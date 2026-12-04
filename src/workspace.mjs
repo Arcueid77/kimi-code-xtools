@@ -1,4 +1,5 @@
-const directoryName = '.kimi-code-xtools-chat';
+const directoryName = '.kimi-code-xtools-standalone';
+const loopbackHosts = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 function pathKey(path) {
   const normalized = path.replaceAll('\\', '/').replace(/\/+$/, '');
@@ -13,30 +14,67 @@ export function standaloneRoot(home) {
 
 export function findStandaloneWorkspace(workspaces, root) {
   if (!root) return undefined;
-  return workspaces.workspaces.find((entry) => entry.hostId == null && pathKey(entry.root) === pathKey(root));
+  return workspaces.workspaces.find((entry) =>
+    entry.kind === 'implicit' && entry.hostId == null && pathKey(entry.root) === pathKey(root));
 }
 
-export async function openStandaloneDraft(workspaces, name) {
+function sessionEndpoint(window) {
+  const page = new URL(window.location.href);
+  const origin = new URL(page.searchParams.get('kimi_origin') ??
+    window.sessionStorage.getItem('kimi-desktop-server-origin') ?? page.origin);
+  if (!loopbackHosts.has(origin.hostname) || !['http:', 'https:'].includes(origin.protocol) ||
+      origin.username || origin.password) {
+    throw new Error('local Kimi service unavailable');
+  }
+  return new URL('/api/v1/sessions', origin);
+}
+
+function sessionHeaders(window) {
+  const headers = { 'content-type': 'application/json' };
+  const stored = JSON.parse(window.localStorage.getItem('kimi-web.server-credential') ?? 'null');
+  if (stored?.version === 1 && stored.expiresAt > Date.now() && typeof stored.credential === 'string') {
+    headers.authorization = `Bearer ${stored.credential}`;
+  }
+  return headers;
+}
+
+export async function openStandaloneSession(window, workspaces) {
+  const endpoint = sessionEndpoint(window);
+  const headers = sessionHeaders(window);
   const home = workspaces.fsHome || (await workspaces.getFsHome())?.home;
   const root = standaloneRoot(home);
   if (!root) throw new Error('local home unavailable');
 
-  let workspace = findStandaloneWorkspace(workspaces, root);
-  if (!workspace) {
-    try {
-      await workspaces.mkdirFs(root);
-    } catch (error) {
-      // Kimi can already have the folder after a failed registration or restore.
-      const existing = await workspaces.browseFs(root);
-      if (!existing.path || pathKey(existing.path) !== pathKey(root)) throw error;
-    }
-    workspace = await workspaces.createWorkspace({ paths: [root], name });
+  const workspace = findStandaloneWorkspace(workspaces, root);
+  if (workspace?.additionalDirs.length > 0 ||
+      workspaces.workspaces.some((entry) => entry.kind !== 'implicit' &&
+        entry.hostId == null && pathKey(entry.root) === pathKey(root))) {
+    throw new Error('standalone directory is already in use by a project');
   }
-  if (!workspace || workspace.hostId != null || pathKey(workspace.root) !== pathKey(root) || workspace.additionalDirs.length > 0) {
-    throw new Error('standalone workspace unavailable');
+
+  try {
+    await workspaces.mkdirFs(root);
+  } catch (error) {
+    const existing = await workspaces.browseFs(root);
+    if (!existing.path || pathKey(existing.path) !== pathKey(root)) throw error;
   }
-  if (!workspaces.openWorkspaceDraft(workspace.id, { entry: 'newChat' })) {
-    throw new Error('draft unavailable');
+
+  // A root-only create lets Kimi register its own implicit workspace.
+  const response = await window.fetch(endpoint, {
+    method: 'POST',
+    headers,
+    redirect: 'error',
+    body: JSON.stringify({ workspace_root: root, environment_id: 'local' }),
+  });
+  const result = await response.json();
+  if (!response.ok || result.code !== 0 || typeof result.data?.id !== 'string' || !result.data.id ||
+      typeof result.data.workspace_root !== 'string' || pathKey(result.data.workspace_root) !== pathKey(root)) {
+    throw new Error('standalone session unavailable');
   }
-  return workspace.id;
+  const page = new URL(window.location.href);
+  page.pathname = `/sessions/${encodeURIComponent(result.data.id)}`;
+  page.hash = '';
+  window.history.pushState(null, '', page);
+  window.dispatchEvent(new window.PopStateEvent('popstate'));
+  return result.data.id;
 }

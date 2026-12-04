@@ -1,0 +1,264 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import WebSocket, { WebSocketServer } from 'ws';
+import { desktopAccount, desktopInstances, kimiDirectory, RelayConnection, relayPath, RemoteError } from './remote-auth.mjs';
+
+export const bridgeVersion = 1;
+const rendererOrigin = 'app://renderer';
+const authProtocol = 'xtools.bearer.';
+const requestLimit = 24 * 1024 * 1024;
+const harmlessReads = new Set(['/meta', '/healthz', '/auth', '/models', '/providers', '/oauth/region',
+  '/oauth/usage', '/config', '/workspaces', '/sessions', '/fs:home', '/fs:browse', '/fs:list', '/fs:stat',
+  '/fs:search', '/fs:suggest', '/fs:git_status', '/fs:pull_request', '/fs:diff']);
+
+export function bridgeDirectory(profile = homedir()) {
+  return join(profile, '.kimi-code-xtools', 'remote');
+}
+
+function isAllowed(pathname, verb) {
+  if (pathname === '/ws') return verb === 'UPGRADE';
+  if (/^\/sessions(?:[/:]|$)/.test(pathname)) return ['GET', 'POST', 'DELETE', 'PATCH'].includes(verb);
+  if (verb === 'GET' && (harmlessReads.has(pathname) || /^\/workspaces\/[^/]+\/(?:git-branches|trust|skills)$/.test(pathname))) return true;
+  if (verb === 'POST' && /^\/workspaces\/[^/]+\/trust$/.test(pathname)) return true;
+  return verb === 'POST' && /^\/fs(?::|%3A)(?:list|stat|search|grep|git_status|pull_request|diff)(?:[:%]|$)/.test(pathname);
+}
+
+function same(left, right) {
+  const a = Buffer.from(left ?? '');
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function json(res, status, value) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+
+async function bodyOf(req) {
+  let length = 0;
+  const chunks = [];
+  for await (const data of req) {
+    length += data.length;
+    if (length > requestLimit) throw new RemoteError('payload-too-large', 413);
+    chunks.push(data);
+  }
+  return chunks.length ? Buffer.concat(chunks) : undefined;
+}
+
+async function publish(path, value) {
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
+  await rename(temporary, path);
+}
+
+export async function startRemoteBridge({
+  directory = kimiDirectory(), stateDir = bridgeDirectory(), loadAccount = () => desktopAccount(directory),
+  relay = new RelayConnection(directory), Socket = WebSocket,
+} = {}) {
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const lockFile = join(stateDir, 'bridge.pid');
+  try {
+    await writeFile(lockFile, String(process.pid), { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const pid = Number(await readFile(lockFile, 'utf8').catch(() => ''));
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+        return null;
+      } catch (failure) {
+        if (failure.code !== 'ESRCH') return null;
+      }
+    } else {
+      const record = await stat(lockFile).catch(() => null);
+      if (!record || Date.now() - record.mtimeMs < 7_000) return null;
+    }
+    await unlink(lockFile).catch(() => {});
+    return startRemoteBridge({ directory, stateDir, loadAccount, relay, Socket });
+  }
+  const secret = randomBytes(32).toString('base64url');
+  const endpointFile = join(stateDir, 'endpoint.json');
+  const browserSockets = new Set();
+  const socketServer = new WebSocketServer({ noServer: true, maxPayload: requestLimit });
+  let cached;
+  let inflight;
+  let lastAccount;
+  let rendererAt;
+  let closing = false;
+
+  function closeStreams() {
+    for (const socket of browserSockets) socket.close(4001, 'Account or device changed');
+  }
+
+  async function state(fresh = false) {
+    if (!fresh && cached && Date.now() - cached.at < 3_500) return cached;
+    inflight ??= (async () => {
+      let account;
+      try {
+        account = await loadAccount();
+      } catch (error) {
+        closeStreams();
+        relay.clear();
+        lastAccount = undefined;
+        cached = undefined;
+        throw error;
+      }
+      if (lastAccount && account.account !== lastAccount) {
+        closeStreams();
+        relay.clear();
+      }
+      lastAccount = account.account;
+      const inventory = await relay.devices(account);
+      for (const socket of browserSockets) {
+        if (!inventory.devices.some((entry) => entry.id === socket.device && entry.online)) socket.close(4002, 'Device offline');
+      }
+      cached = { account, inventory, at: Date.now() };
+      return cached;
+    })().finally(() => { inflight = undefined; });
+    return inflight;
+  }
+
+  function parseRemote(path) {
+    const url = new URL(path, 'http://localhost');
+    const segments = url.pathname.match(/^\/rc\/([^/]+)\/([^/]+)(\/[^?#]*)$/);
+    if (!segments || segments[3].split('/').some((entry) => entry === '..' || /%2f|%5c/i.test(entry))) {
+      throw new RemoteError('invalid-route', 400);
+    }
+    return { account: decodeURIComponent(segments[1]), device: decodeURIComponent(segments[2]),
+      pathname: segments[3], search: url.search };
+  }
+
+  async function authorizedDevice(target, fresh = false) {
+    const current = await state(fresh);
+    if (target.account !== current.account.account) throw new RemoteError('account-changed', 401);
+    const found = current.inventory.devices.find((entry) => entry.id === target.device);
+    if (!found) throw new RemoteError('permission-denied', 403);
+    if (!found.online) throw new RemoteError('device-offline');
+    return current.account;
+  }
+
+  const server = createServer(async (req, res) => {
+    if (req.headers.origin !== rendererOrigin) return json(res, 403, { error: 'invalid-origin' });
+    res.setHeader('access-control-allow-origin', rendererOrigin);
+    res.setHeader('vary', 'Origin');
+    if (req.method === 'OPTIONS') {
+      res.setHeader('access-control-allow-headers', 'authorization,content-type,accept');
+      res.setHeader('access-control-allow-methods', 'GET,POST,DELETE,PATCH,OPTIONS');
+      if (req.headers['access-control-request-private-network'] === 'true') res.setHeader('access-control-allow-private-network', 'true');
+      return res.writeHead(204).end();
+    }
+    if (!same(req.headers.authorization, `Bearer ${secret}`)) return json(res, 401, { error: 'bridge-auth' });
+    try {
+      if (req.url === '/health' && req.method === 'GET') return json(res, 200, { version: bridgeVersion, rendererAt });
+      if (req.url === '/shutdown' && req.method === 'POST') {
+        json(res, 200, { stopping: true });
+        res.once('finish', () => { void close(); });
+        return;
+      }
+      if ((req.url === '/state' || req.url === '/state?refresh=1') && req.method === 'GET') {
+        const current = await state(req.url.endsWith('refresh=1'));
+        rendererAt = Date.now();
+        return json(res, 200, { account: current.account.account, region: current.account.region,
+          ...current.inventory, updatedAt: current.at });
+      }
+      const target = parseRemote(req.url);
+      if (!isAllowed(target.pathname, req.method)) throw new RemoteError('operation-unsupported', 405);
+      const account = await authorizedDevice(target, req.method !== 'GET');
+      const headers = {};
+      for (const key of ['content-type', 'accept']) if (req.headers[key]) headers[key] = req.headers[key];
+      const request = await bodyOf(req);
+      const upstream = await relay.request(account, relayPath(target.device, target.pathname + target.search), {
+        method: req.method, headers, body: request,
+      });
+      const type = upstream.headers.get('content-type');
+      res.writeHead(upstream.status, { 'content-type': type ?? 'application/octet-stream', 'cache-control': 'no-store' });
+      if (upstream.body) for await (const chunk of upstream.body) res.write(chunk);
+      res.end();
+    } catch (error) {
+      if (res.headersSent) return res.destroy();
+      if (error.kind === 'login-required') cached = undefined;
+      const status = error.status ?? 503;
+      return json(res, status, { error: error.kind ?? 'connection-lost' });
+    }
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {});
+    if (req.headers.origin !== rendererOrigin || !same(req.headers['sec-websocket-protocol'], authProtocol + secret)) {
+      return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    }
+    void (async () => {
+      const target = parseRemote(req.url);
+      if (!isAllowed(target.pathname, 'UPGRADE')) throw new RemoteError('invalid-route');
+      const account = await authorizedDevice(target, true);
+      const headers = await relay.headers(account);
+      const url = new URL(relayPath(target.device, '/ws'), account.origin);
+      url.protocol = 'wss:';
+      const upstream = new Socket(url, { headers, origin: account.origin, handshakeTimeout: 10_000, maxPayload: requestLimit });
+      upstream.on('error', () => {});
+      upstream.once('open', () => {
+        if (closing || socket.destroyed || lastAccount !== account.account) return upstream.close();
+        socketServer.handleUpgrade(req, socket, head, (client) => {
+          client.device = target.device;
+          browserSockets.add(client);
+          client.on('error', () => {});
+          client.on('message', (payload, binary) => {
+            if (upstream.readyState === WebSocket.OPEN) upstream.send(payload, { binary });
+          });
+          upstream.on('message', (payload, binary) => {
+            if (client.readyState === WebSocket.OPEN) client.send(payload, { binary });
+          });
+          upstream.once('close', () => client.close());
+          client.once('close', () => { browserSockets.delete(client); upstream.close(); });
+        });
+      });
+      upstream.once('unexpected-response', (_request, res) => {
+        if (res.statusCode === 401 || res.statusCode === 302) { cached = undefined; relay.clear(); }
+        res.resume();
+        upstream.terminate();
+        socket.destroy();
+      });
+      upstream.once('error', () => socket.destroy());
+    })().catch(() => socket.destroy());
+  });
+
+  await new Promise((resolveReady, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolveReady);
+  });
+  const endpoint = { version: bridgeVersion, port: server.address().port, secret, pid: process.pid };
+  await publish(endpointFile, endpoint);
+  const monitor = setInterval(() => {
+    if (browserSockets.size) void state().catch(() => closeStreams());
+    else if (cached) void desktopInstances(directory).then((records) => {
+      if (!records.length) { cached = undefined; lastAccount = undefined; relay.clear(); }
+    });
+  }, 5_000).unref();
+
+  async function close() {
+    if (closing) return;
+    closing = true;
+    clearInterval(monitor);
+    for (const socket of browserSockets) socket.terminate();
+    socketServer.close();
+    server.closeAllConnections();
+    await new Promise((resolveClose) => server.close(resolveClose));
+    relay.clear();
+    await Promise.all([endpointFile, lockFile].map((path) => unlink(path).catch(() => {})));
+  }
+  return { endpoint, close };
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    const bridge = await startRemoteBridge({});
+    if (bridge) for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void bridge.close(); });
+  } catch {
+    console.error('XTools Remote Control bridge could not start.');
+    process.exitCode = 1;
+  }
+}

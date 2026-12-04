@@ -9,12 +9,15 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 | Feature | How to use it |
 | --- | --- |
 | XTools panel | Open **XTools** below **Search** in the sidebar to see generation speed or start a chat without a project. |
+| Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
 | Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see time to first token and cache hit rate. |
-| Chats without a project | Select **No project** next to the project picker when starting a new chat. |
+| Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 
 TPS uses the output token count and streaming duration of the latest model request. The `≈` prefix indicates that the duration was estimated from session events. Chats without a sample show `— TPS`.
 
-Chats without a project share the `.kimi-code-xtools-chat` folder in your user directory. Kimi Code Desktop may ask you to trust this working directory the first time you open one.
+Chats without a project share the `.kimi-code-xtools-standalone` folder in your user directory. Kimi Code Desktop implicitly registers this folder when it creates a chat and displays the group in the project list. The first chat may prompt you to trust the working directory.
+
+Remote hosts use the account currently signed in. Kimi Code Desktop must remain running with Remote Control enabled on each host. Files and execution stay on the computer that owns the chat. [Remote Control maintenance notes](docs/remote-control.md)
 
 ## Installation
 
@@ -39,7 +42,7 @@ Download the source or clone the repository, then run the following command from
 npm run desktop:install
 ```
 
-The installer backs up the original renderer entry point. Restart Kimi Code Desktop to see **XTools** in the sidebar.
+The installer backs up the original renderer entry point and starts the Remote Control bridge. Restart Kimi Code Desktop to see **XTools** and **Remote hosts** in the sidebar.
 
 Pass `--app` if the client is in a custom directory.
 

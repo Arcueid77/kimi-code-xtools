@@ -33,8 +33,7 @@
 .xtools-entry:hover,
 .xtools-entry:focus-visible { background: var(--sb-hover, color-mix(in srgb, currentColor 8%, transparent)); }
 
-.xtools-close:hover,
-.xtools-no-project:hover {
+.xtools-close:hover {
   background: color-mix(in srgb, currentColor 8%, transparent);
 }
 
@@ -87,17 +86,57 @@
   opacity: .75;
 }
 
-.xtools-no-project {
-  flex: none;
-  padding: 5px 9px;
-  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-  border-radius: 8px;
+.xtools-project-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: var(--menu-item-padding-block, 6px) var(--menu-item-padding-inline, 8px);
+  border: 0;
+  border-radius: var(--radius-menu-item, 6px);
   background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
+  color: var(--color-text, inherit);
+  font-family: var(--font-ui, inherit);
+  font-size: var(--text-sm, 13px);
+  font-weight: var(--weight-option-label, 500);
+  line-height: var(--leading-tight, 1.25);
+  text-align: start;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.xtools-project-menu-item:hover { background: var(--color-hover, color-mix(in srgb, currentColor 8%, transparent)); }
+.xtools-project-menu-item:focus-visible { box-shadow: var(--p-focus-ring); }
+.xtools-project-menu-item:disabled { opacity: .5; cursor: wait; }
+.xtools-no-project-icon { flex: none; color: var(--color-text-faint); }
+.xtools-no-project[aria-pressed="true"] { background: var(--color-selected); }
+.xtools-no-project-check { margin-inline-start: auto; flex: none; visibility: hidden; }
+.xtools-no-project[aria-pressed="true"] .xtools-no-project-check { visibility: visible; }
+
+.xtools-standalone-selected .ws-chip-name,
+.ws-panel .ws-row.xtools-hidden-standalone-row,
+.ws-pill-row .xtools-empty-project-picker + .ws-ghost { display: none; }
+
+.xtools-standalone-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.xtools-empty-project-picker { position: relative; }
+.xtools-empty-project-picker summary {
+  padding: 5px 9px;
+  border-radius: var(--radius-sm, 7px);
+  background: var(--color-hover);
+  font-size: var(--text-sm, 13px);
+  cursor: pointer;
+}
+.xtools-empty-project-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  z-index: var(--z-dropdown, 200);
+  min-width: max-content;
+  padding: 4px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-menu-item, 6px);
+  background: var(--color-surface-raised, Canvas);
+  box-shadow: 0 5px 18px rgb(0 0 0 / 15%);
 }
 
 .xtools-panel {
@@ -146,3 +185,65 @@
 .xtools-meter-label, .xtools-detail, .xtools-notice { font-size: 12px; }
 .xtools-detail { opacity: .72; margin-top: 4px; }
 .xtools-notice { margin: 8px 0; }
+
+.xtools-rc-sidebar { padding: var(--space-3, 12px) var(--space-2, 8px); }
+.xtools-rc-section-head, .xtools-rc-device-choice, .xtools-rc-project-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.xtools-rc-section-head { padding: 3px 5px; justify-content: space-between; }
+.xtools-rc-section-title, .xtools-rc-status, .xtools-rc-help {
+  color: var(--color-text-muted, GrayText);
+  font-size: var(--text-xs, 12px);
+}
+.xtools-rc-link, .xtools-rc-icon-action, .xtools-rc-row {
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.xtools-rc-link, .xtools-rc-icon-action { padding: 3px 6px; font-size: var(--text-xs, 12px); }
+.xtools-rc-row {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px;
+  text-align: start;
+  font-size: var(--text-sm, 13px);
+}
+.xtools-rc-row:hover:not(:disabled), .xtools-rc-link:hover, .xtools-rc-icon-action:hover:not(:disabled),
+.xtools-rc-row[aria-current="true"] { background: var(--color-hover, color-mix(in srgb, currentColor 8%, transparent)); }
+.xtools-rc-disclosure::before { content: '›'; flex: none; }
+.xtools-rc-disclosure[aria-expanded="true"]::before { transform: rotate(90deg); }
+.xtools-rc-project { margin-inline-start: 10px; }
+.xtools-rc-chat { padding-inline-start: 16px; }
+.xtools-rc-row:disabled, .xtools-rc-icon-action:disabled { opacity: .5; cursor: default; }
+.xtools-rc-device-name, .xtools-rc-chat-title, .xtools-rc-project-head > button:first-child {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xtools-rc-status { margin-inline-start: auto; white-space: nowrap; }
+.xtools-rc-manager { padding: 6px; }
+.xtools-rc-help { margin: 4px 6px; }
+.xtools-rc-native-row { display: none !important; }
+.xtools-rc-active .chat-header button[aria-label="Terminal"],
+.xtools-rc-active .chat-header button[aria-label="终端"] { display: none; }
+.xtools-rc-scope {
+  min-width: 0;
+  max-width: 46%;
+  padding-inline: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted, GrayText);
+  font-size: var(--text-xs, 12px);
+}
