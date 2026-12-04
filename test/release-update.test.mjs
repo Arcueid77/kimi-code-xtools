@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -9,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { installWindowsDesktop, runDesktop } from '../scripts/desktop.mjs';
 import { checkoutRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease, releaseStatus,
   startReleaseMonitor } from '../scripts/release-updater.mjs';
+import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
 import { bridgeRequest, liveBridge, readJson, updateDirectory, writeJson } from '../scripts/update-state.mjs';
 
@@ -70,6 +72,40 @@ test('queries the formal GitHub Release endpoint through the existing gh login',
   assert.deepEqual(result, release);
   assert.deepEqual(lookups, [['gh', 'api', '--hostname', 'github.com', 'repos/fixture/kimi-code-xtools/releases/latest']]);
   assert.equal(await latestRelease(origin, async () => ({ stdout: '{"prerelease":true}' })), null);
+});
+
+test('the authenticated window can check Releases and change the automatic update setting', async (context) => {
+  const { base, updates } = await fixture(context);
+  const config = join(updates, 'config.json');
+  assert.ok((await readJson(config)).enabled);
+  const requested = [];
+  const bridge = await startRemoteBridge({ stateDir: base, updateWorker: (directory, args) => {
+    requested.push([directory, args]);
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  } });
+  const address = 'http://127.0.0.1:' + bridge.endpoint.port;
+  assert.equal((await fetch(address + '/updates/check', { method: 'POST', headers: { origin: 'app://renderer' } })).status, 401);
+  const response = await fetch(address + '/updates/automatic', {
+    method: 'POST',
+    headers: { origin: 'app://renderer', authorization: 'Bearer ' + bridge.endpoint.secret, 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: false, repository: 'ignored' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).enabled, false);
+  assert.equal((await readJson(config)).repository, origin.repository);
+  assert.equal((await bridgeRequest(bridge.endpoint, '/updates/check', 'POST')).status, 202);
+  assert.deepEqual(requested, [[base, ['check']]]);
+
+  const disabled = await checkForRelease(base, { lookup: () => assert.fail('Automatic updates are disabled') });
+  assert.equal(disabled.phase, 'disabled');
+  const checked = await checkForRelease(base, {
+    force: true, lookup: async () => release,
+    checkout: () => assert.fail('A check while automatic installation is disabled only reports availability'),
+  });
+  assert.equal(checked.phase, 'available');
+  assert.equal(checked.tag, release.tag);
 });
 
 test('fetches the exact tag into an isolated detached checkout', async (context) => {

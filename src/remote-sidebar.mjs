@@ -40,8 +40,6 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
   let panel;
   let previous;
   let account;
-  let editingTerminal;
-  let sshDraft = '';
 
   function element(tag, className, value) {
     const node = document.createElement(tag);
@@ -118,35 +116,110 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
     scope.title = detail;
   }
 
-  function terminalEditor(label, host) {
-    const form = element('form', 'xtools-rc-terminal-form');
-    const field = element('input', 'xtools-rc-ssh-input');
-    field.type = 'text';
-    field.autocomplete = 'off';
-    field.spellcheck = false;
-    field.setAttribute('aria-label', label.ssh);
-    field.placeholder = 'user@host';
-    field.value = sshDraft;
-    field.addEventListener('input', () => {
-      sshDraft = field.value;
-      field.setCustomValidity('');
-    });
-    const save = element('button', 'xtools-rc-link', label.save);
-    save.type = 'submit';
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      if (!terminal.bind(host, field.value)) {
-        field.setCustomValidity(label.invalidSsh);
-        field.reportValidity();
-        return;
+  function createManager() {
+    const root = element('div', 'xtools-rc-manager');
+    let editingTerminal;
+    let sshDraft = '';
+    let previous;
+    let account;
+
+    function terminalEditor(label, host) {
+      const form = element('form', 'xtools-rc-terminal-form');
+      const field = element('input', 'xtools-rc-ssh-input');
+      field.type = 'text';
+      field.autocomplete = 'off';
+      field.spellcheck = false;
+      field.setAttribute('aria-label', label.ssh);
+      field.placeholder = 'user@host';
+      field.value = sshDraft;
+      field.addEventListener('input', () => {
+        sshDraft = field.value;
+        field.setCustomValidity('');
+      });
+      const save = element('button', 'xtools-rc-link', label.save);
+      save.type = 'submit';
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!terminal.bind(host, field.value)) {
+          field.setCustomValidity(label.invalidSsh);
+          field.reportValidity();
+          return;
+        }
+        editingTerminal = undefined;
+        sshDraft = '';
+        render();
+        [...root.querySelectorAll('.xtools-rc-terminal-edit')].find((edit) => edit.dataset.xtoolsTerminal === host)?.focus();
+        schedule();
+      });
+      form.append(field, save);
+      return form;
+    }
+
+    function render(state = adapter.describe()) {
+      if (account !== state.inventory?.account) {
+        account = state.inventory?.account;
+        editingTerminal = undefined;
       }
-      editingTerminal = undefined;
-      sshDraft = '';
-      schedule();
-    });
-    form.append(field, save);
-    return form;
+      const lang = language();
+      const label = messages[lang] ?? messages.en;
+      const devices = state.inventory?.devices ?? [];
+      const bindings = devices.map((device) => terminal.targetFor(remoteHost(account, device.id)));
+      const fingerprint = JSON.stringify([lang, account, state.status, devices, state.selection, bindings, terminal.available, editingTerminal]);
+      if (previous === fingerprint) return;
+      previous = fingerprint;
+      const previousField = root.querySelector('.xtools-rc-ssh-input');
+      const restoreFocus = previousField && document.activeElement === previousField;
+      root.replaceChildren(element('p', 'xtools-rc-help', label.connect));
+      devices.forEach((device, index) => {
+        const host = remoteHost(account, device.id);
+        const deviceRow = element('div', 'xtools-rc-device');
+        const row = element('label', 'xtools-rc-device-choice');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = state.selection.includes(device.id);
+        input.addEventListener('change', () => {
+          adapter.select(device.id, input.checked);
+          if (input.checked) {
+            expanded.add(host);
+            if (device.online) perform(() => adapter.load(host), host);
+          } else if (editingTerminal === host) editingTerminal = undefined;
+          render();
+        });
+        row.append(input, element('span', 'xtools-rc-device-name', device.name),
+          element('span', 'xtools-rc-status', device.online ? label.ready : label.offline));
+        deviceRow.append(row);
+        if (input.checked && terminal.available) {
+          const bound = bindings[index];
+          const edit = button('xtools-rc-link xtools-rc-terminal-edit', bound ? `${label.terminal} ✓` : label.terminal, () => {
+            editingTerminal = editingTerminal === host ? undefined : host;
+            sshDraft = bound ?? '';
+            render();
+            const field = root.querySelector('.xtools-rc-ssh-input');
+            (field ?? [...root.querySelectorAll('.xtools-rc-terminal-edit')].find((control) => control.dataset.xtoolsTerminal === host))?.focus();
+          });
+          edit.dataset.xtoolsTerminal = host;
+          edit.setAttribute('aria-expanded', String(editingTerminal === host));
+          edit.title = bound ?? label.ssh;
+          deviceRow.append(edit);
+        }
+        root.append(deviceRow);
+        if (input.checked && editingTerminal === host) root.append(terminalEditor(label, host));
+      });
+      if (state.status !== 'ready' || !devices.length) root.append(element('p', 'xtools-rc-help',
+        state.status === 'ready' ? label.noDevices
+          : state.status === 'idle' ? label.loading : label.failures[state.status] ?? label.error));
+      root.append(button('xtools-rc-link', label.refresh, () => void adapter.refresh(true)));
+      if (restoreFocus) {
+        const field = root.querySelector('.xtools-rc-ssh-input');
+        field?.focus();
+        field?.setSelectionRange(previousField.selectionStart, previousField.selectionEnd);
+      }
+    }
+
+    return { root, render };
   }
+
+  const sidebarManager = createManager();
 
   function render(app) {
     const state = adapter.describe();
@@ -170,75 +243,34 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       account = state.inventory?.account;
       expanded.clear();
       projects.clear();
-      editingTerminal = undefined;
     }
     const lang = language();
     const label = messages[lang] ?? messages.en;
     const current = JSON.stringify([lang, state.status, state.inventory, state.selection, [...state.snapshots],
-      [...expanded], [...projects], [...loading], error, managing, activeSession(), terminal.available, editingTerminal]);
-    if (current === previous) return;
+      [...expanded], [...projects], [...loading], error, managing, activeSession(), terminal.available]);
+    if (current === previous) {
+      if (managing) sidebarManager.render(state);
+      return;
+    }
     previous = current;
     panel.setAttribute('aria-label', label.title);
     const head = element('div', 'xtools-rc-section-head');
     head.append(element('span', 'xtools-rc-section-title', label.title), button('xtools-rc-link', label.manage, () => {
       managing = !managing;
-      if (!managing) editingTerminal = undefined;
       if (managing) void adapter.refresh(true);
       schedule();
     }));
-    const previousField = panel.querySelector('.xtools-rc-ssh-input');
-    const restoreFocus = previousField && document.activeElement === previousField;
+    const focused = sidebarManager.root.contains(document.activeElement) ? document.activeElement : null;
     panel.replaceChildren(head);
 
     if (managing) {
-      const manager = element('div', 'xtools-rc-manager');
-      manager.append(element('p', 'xtools-rc-help', label.connect));
-      for (const device of state.inventory?.devices ?? []) {
-        const host = remoteHost(state.inventory.account, device.id);
-        const deviceRow = element('div', 'xtools-rc-device');
-        const row = element('label', 'xtools-rc-device-choice');
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.checked = state.selection.includes(device.id);
-        input.addEventListener('change', () => {
-          adapter.select(device.id, input.checked);
-          if (!input.checked) {
-            if (editingTerminal === host) editingTerminal = undefined;
-            return;
-          }
-          expanded.add(host);
-          if (device.online) perform(() => adapter.load(host), host);
-        });
-        row.append(input, element('span', 'xtools-rc-device-name', device.name),
-          element('span', 'xtools-rc-status', device.online ? label.ready : label.offline));
-        deviceRow.append(row);
-        if (input.checked && terminal.available) {
-          const bound = terminal.targetFor(host);
-          const edit = button('xtools-rc-link xtools-rc-terminal-edit', bound ? `${label.terminal} ✓` : label.terminal, () => {
-            editingTerminal = editingTerminal === host ? undefined : host;
-            sshDraft = bound ?? '';
-            schedule();
-          });
-          edit.setAttribute('aria-expanded', String(editingTerminal === host));
-          edit.title = bound ?? label.ssh;
-          deviceRow.append(edit);
-        }
-        manager.append(deviceRow);
-        if (input.checked && editingTerminal === host) manager.append(terminalEditor(label, host));
-      }
-      manager.append(button('xtools-rc-link', label.refresh, () => void adapter.refresh(true)));
-      panel.append(manager);
-      const field = manager.querySelector('.xtools-rc-ssh-input');
-      if (field && (!previousField || restoreFocus)) {
-        field.focus();
-        if (restoreFocus) field.setSelectionRange(previousField.selectionStart, previousField.selectionEnd);
-      }
+      panel.append(sidebarManager.root);
+      focused?.focus();
+      sidebarManager.render(state);
     }
 
-    if (state.status !== 'ready' && (managing || state.hosts.length)) {
+    if (!managing && state.status !== 'ready' && state.hosts.length) {
       panel.append(element('p', 'xtools-rc-help', label.failures[state.status] ?? label.error));
-    } else if (managing && !state.inventory?.devices.length) {
-      panel.append(element('p', 'xtools-rc-help', label.noDevices));
     }
     for (const host of state.hosts) {
       const shown = expanded.has(host.id);
@@ -273,5 +305,5 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       panel.append(group);
     }
   }
-  return { render };
+  return { render, createManager };
 }

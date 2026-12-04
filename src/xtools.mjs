@@ -8,6 +8,7 @@ import { createRemoteTerminal } from './remote-terminal.mjs';
 import { watchReleaseReload } from './desktop-update.mjs';
 import { installRemoteSessionUrls, sessionIdAtPath } from './remote-session-url.mjs';
 import { groupRemoteProjects } from './project-groups.mjs';
+import { createWorkspacePage } from './workspace-page.mjs';
 
 const app = document.querySelector('#app');
 const sidebarSearch = '.sidebar-actions > button.search';
@@ -22,20 +23,16 @@ const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker,
   '.session-list-panel', '.chat-header'].join(', ');
 const copy = {
   zh: {
-    noProject: '不关联项目', newChat: '新建不关联项目的会话', chooseProject: '选择项目', close: '关闭',
+    noProject: '不关联项目', chooseProject: '选择项目',
     standaloneGroup: '无项目会话',
     speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率', waiting: '当前会话还没有速度样本。',
-    failure: '无法打开不关联项目的会话。请检查 Kimi 的本地服务和专用目录后重试。',
-    opening: '正在打开…',
     measurement: (tokens, ms) => `最近一次模型请求输出 ${tokens} Token，流式生成 ${(ms / 1_000).toFixed(2)} 秒。`,
     estimated: '耗时由会话事件时间估算。',
   },
   en: {
-    noProject: 'No project', newChat: 'New chat without a project', chooseProject: 'Select project', close: 'Close',
+    noProject: 'No project', chooseProject: 'Select project',
     standaloneGroup: 'No project',
     speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate', waiting: 'No speed sample for this chat yet.',
-    failure: 'Could not open the standalone chat. Check the local Kimi service and the standalone directory, then try again.',
-    opening: 'Opening…',
     measurement: (tokens, ms) => `The last model request generated ${tokens} tokens in ${(ms / 1_000).toFixed(2)} seconds.`,
     estimated: 'Duration estimated from conversation events.',
   },
@@ -65,7 +62,6 @@ function button(className, label, action) {
 
 let scheduled = false;
 let opening = false;
-let panel;
 let lastError = false;
 let followingNativeState = false;
 let tooltipId = 0;
@@ -82,6 +78,20 @@ const terminal = createRemoteTerminal({
 });
 globalThis[Symbol.for('kimi-code-xtools.native-terminal')] = terminal.integrate;
 const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule, terminal });
+const tpsPreference = 'kimi-code-xtools.show-tps';
+let tpsVisible = true;
+try { tpsVisible = window.localStorage.getItem(tpsPreference) !== 'false'; } catch {}
+const workspacePage = createWorkspacePage({
+  app, language, remote, manager: remoteSidebar.createManager(),
+  onChange: schedule,
+  overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible }),
+  openStandalone: openNewChat,
+  toggleTps(visible) {
+    tpsVisible = visible;
+    try { window.localStorage.setItem(tpsPreference, String(visible)); } catch {}
+    schedule();
+  },
+});
 
 function activeSession() {
   return store('kimi.sessions')?.activeSessionId;
@@ -129,7 +139,7 @@ function readout() {
 
 function refreshSpeedBadges() {
   const anchors = new Set();
-  for (const toolbar of app.querySelectorAll(composerToolbar)) {
+  for (const toolbar of tpsVisible ? app.querySelectorAll(composerToolbar) : []) {
     const control = toolbar.querySelector(contextUsage) ?? toolbar.querySelector(modelPicker);
     const anchor = [...toolbar.children].find((child) => child.contains(control));
     if (anchor) anchors.add(anchor);
@@ -170,46 +180,6 @@ function refreshSpeedBadges() {
   }
 }
 
-function refreshPanel() {
-  if (!panel) return;
-  const { number, detail } = readout();
-  panel.querySelector('.xtools-meter-label').textContent = text().speed;
-  panel.querySelector('.xtools-panel-speed').textContent = `${number} TPS`;
-  panel.querySelector('.xtools-detail').textContent = detail;
-  panel.querySelector('.xtools-notice').textContent = lastError ? text().failure : '';
-  panel.querySelector('.xtools-close').textContent = text().close;
-  const action = panel.querySelector('.xtools-primary');
-  action.textContent = opening ? text().opening : text().newChat;
-  action.disabled = opening;
-}
-
-function showPanel() {
-  if (!panel) {
-    panel = document.createElement('dialog');
-    panel.className = 'xtools-panel';
-    panel.setAttribute('aria-labelledby', 'xtools-panel-title');
-    panel.innerHTML = `
-      <div class="xtools-panel-header"><h2 id="xtools-panel-title">XTools</h2></div>
-      <div class="xtools-meter">
-        <div class="xtools-meter-label"></div><strong class="xtools-panel-speed"></strong>
-        <p class="xtools-detail"></p>
-      </div>
-      <p class="xtools-notice" role="alert"></p>`;
-    panel.querySelector('.xtools-panel-header').append(button('xtools-close', text().close, () => panel.close()));
-    panel.append(button('xtools-primary', text().newChat, openNewChat));
-    panel.addEventListener('click', (event) => {
-      if (event.target !== panel) return;
-      const rect = panel.getBoundingClientRect();
-      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
-        panel.close();
-      }
-    });
-    document.body.append(panel);
-  }
-  refreshPanel();
-  if (!panel.open) panel.showModal();
-}
-
 async function openNewChat() {
   if (opening) return;
   opening = true;
@@ -219,13 +189,13 @@ async function openNewChat() {
     const workspaces = store('kimi.workspaces');
     if (!workspaces) throw new Error('native workspace store unavailable');
     await openStandaloneSession(window, workspaces);
-    if (panel?.open) panel.close();
+    workspacePage.close();
     requestAnimationFrame(() => {
       app.querySelector('.empty-composer .ProseMirror[contenteditable="true"]')?.focus();
     });
   } catch {
     lastError = true;
-    showPanel();
+    workspacePage.show('overview');
   } finally {
     opening = false;
     refresh();
@@ -339,8 +309,10 @@ function refresh() {
   if (search && !search.nextElementSibling?.classList.contains('xtools-entry')) {
     let entry = search.parentElement.querySelector('.xtools-entry');
     if (!entry) {
-      entry = button('xtools-entry', '', showPanel);
-      entry.setAttribute('aria-haspopup', 'dialog');
+      entry = button('xtools-entry', '', () => {
+        workspacePage.toggle();
+        schedule();
+      });
       entry.innerHTML = `
         <svg class="xtools-entry-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
           stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false">
@@ -368,7 +340,10 @@ function refresh() {
       syncProjectPicker(row, standalone, view, selected);
     }
   }
-  if (panel?.open) refreshPanel();
+  workspacePage.render();
+  const entry = app.querySelector('.xtools-entry');
+  if (workspacePage.isOpen) entry?.setAttribute('aria-current', 'page');
+  else entry?.removeAttribute('aria-current');
   remoteSidebar.render(app);
 }
 
@@ -393,7 +368,23 @@ if (app) {
   });
   uiObserver.observe(app, { childList: true, characterData: true, subtree: true });
   uiObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
-  window.addEventListener('popstate', schedule);
+  window.addEventListener('popstate', () => {
+    workspacePage.close();
+    schedule();
+  });
+  app.addEventListener('click', (event) => {
+    if (!workspacePage.isOpen) return;
+    if (event.target?.closest('.sidebar-actions > button:not(.xtools-entry), .side [data-session-id], .xtools-rc-chat, .xtools-rc-icon-action')) {
+      workspacePage.close();
+      schedule();
+    }
+  }, true);
+  window.kimiDesktop?.onMenuAction?.((action) => {
+    if (action === 'new-chat') {
+      workspacePage.close();
+      schedule();
+    }
+  });
   document.addEventListener('visibilitychange', schedule);
   document.addEventListener('input', (event) => { if (event.target?.closest('.ws-search')) schedule(); });
   remote.start();

@@ -557,13 +557,23 @@ export function installRemoteAdapter(window, { observeFrame = () => {}, onChange
     window.dispatchEvent(new window.PopStateEvent('popstate'));
   }
 
+  async function updates(path, init) {
+    const response = await bridge(path, { signal: AbortSignal.timeout(3_000), ...init });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error ?? 'update-unavailable');
+    return payload;
+  }
+
   return {
     describe: () => ({ status, inventory, selection: selection(), hosts: remoteKinds(), snapshots }),
     refresh,
-    releaseStatus: async (loadedRepair) => (await bridge(
+    releaseStatus: (loadedRepair) => updates(
       loadedRepair ? `/updates?${new URLSearchParams({ repair: loadedRepair })}` : '/updates',
-      { signal: AbortSignal.timeout(3_000) },
-    )).json(),
+    ),
+    checkForUpdate: () => updates('/updates/check', { method: 'POST' }),
+    setAutomaticUpdates: (enabled) => updates('/updates/automatic', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }),
+    }),
     start() {
       if (timer) return;
       void refresh();

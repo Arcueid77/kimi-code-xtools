@@ -8,7 +8,7 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 
 | Feature | How to use it |
 | --- | --- |
-| XTools panel | Open **XTools** below **Search** in the sidebar to see generation speed or start a chat without a project. |
+| XTools workspace | Open **XTools** below **Search** to view conversation metrics, manage remote hosts, and adjust update settings. |
 | Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
@@ -67,7 +67,7 @@ For a custom install directory, append `-- --app "installation path"` to the com
 
 ### GitHub Release updates
 
-Install this version of XTools, then enable updates from the source directory. For a custom Desktop installation, append `--app "installation directory"` after `enable`.
+Install this version of XTools, then enable automatic updates in **XTools → Settings** or run the command below from the source directory. For a custom Desktop installation, append `--app "installation directory"` after `enable`.
 
 ```powershell
 npm run desktop:update -- enable

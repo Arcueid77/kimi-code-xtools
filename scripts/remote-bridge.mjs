@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { desktopAccount, desktopInstances, kimiDirectory, RelayConnection, relayPath, RemoteError } from './remote-auth.mjs';
-import { releaseStatus, startReleaseMonitor } from './release-updater.mjs';
+import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, startReleaseMonitor } from './release-updater.mjs';
 import { writeJson } from './update-state.mjs';
 
 export const bridgeVersion = 1;
@@ -56,7 +56,7 @@ async function bodyOf(req, limit = requestLimit) {
 
 export async function startRemoteBridge({
   directory = kimiDirectory(), stateDir = bridgeDirectory(), loadAccount = () => desktopAccount(directory),
-  relay = new RelayConnection(directory), Socket = WebSocket, build, monitorUpdates = false,
+  relay = new RelayConnection(directory), Socket = WebSocket, build, monitorUpdates = false, updateWorker = launchUpdateWorker,
 } = {}) {
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const lockFile = join(stateDir, 'bridge.pid');
@@ -160,6 +160,23 @@ export async function startRemoteBridge({
       if (req.method === 'GET' && (req.url === '/updates' || req.url.startsWith('/updates?'))) {
         const loadedRepair = new URL(req.url, 'http://localhost').searchParams.get('repair');
         return json(res, 200, await releaseStatus(stateDir, build, loadedRepair));
+      }
+      if (req.method === 'POST' && req.url === '/updates/check') {
+        const current = await releaseStatus(stateDir, build);
+        if (!current.configured) return json(res, 409, { error: 'update-unconfigured' });
+        const worker = updateWorker(stateDir, ['check']);
+        await new Promise((resolve, reject) => {
+          worker.once('spawn', resolve);
+          worker.once('error', reject);
+        });
+        return json(res, 202, { phase: 'requested' });
+      }
+      if (req.method === 'POST' && req.url === '/updates/automatic') {
+        let enabled;
+        try { enabled = JSON.parse((await bodyOf(req, 1024))?.toString() ?? '{}')?.enabled; } catch {}
+        if (typeof enabled !== 'boolean') return json(res, 400, { error: 'invalid-setting' });
+        if (!(await setAutomaticUpdates(stateDir, enabled))) return json(res, 409, { error: 'update-unconfigured' });
+        return json(res, 200, await releaseStatus(stateDir, build));
       }
       if (req.url === '/shutdown' && req.method === 'POST') {
         json(res, 200, { stopping: true });

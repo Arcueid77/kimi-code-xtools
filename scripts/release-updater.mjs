@@ -140,7 +140,8 @@ export async function checkForRelease(stateDir, {
   const status = join(root, 'status.json');
   const result = await withProcessLock(join(root, 'check.pid'), async () => {
     const config = await readJson(settings);
-    if (!config?.enabled) return { phase: 'disabled' };
+    if (!config) return { phase: 'unconfigured' };
+    if (!config.enabled && !force) return { phase: 'disabled' };
     const previous = await readJson(status) ?? {};
     if (!force && previous.phase !== 'installing' && Date.now() - (previous.checkedAt ?? 0) < checkInterval) return previous;
     const checkedAt = Date.now();
@@ -166,6 +167,7 @@ export async function checkForRelease(stateDir, {
       if (current?.app === config.app && current.repository === config.repository && alreadyInstalled(current, release)) {
         return await finish({ phase: 'current', tag: release.tag });
       }
+      if (!config.enabled) return await finish({ phase: 'available', tag: release.tag });
       const candidate = await checkout(join(root, 'releases'), config, release);
       const latestConfig = await readJson(settings);
       if (JSON.stringify(latestConfig) !== JSON.stringify(config)) return await finish({ phase: 'config-changed' });
@@ -247,8 +249,23 @@ export async function releaseStatus(stateDir, build, loadedRepair) {
     const entry = await installedRenderer(config.app).catch(() => null);
     if (entry?.releaseId === installed.id && entry.revision === installed.revision) readyRelease = installed.id;
   }
-  return { enabled: Boolean(config?.enabled), ...check, installed, readyRelease,
+  return { configured: Boolean(config), enabled: Boolean(config?.enabled), ...check, installed, readyRelease,
     ...await readRepairStatus(stateDir, build, loadedRepair) };
+}
+
+export async function setAutomaticUpdates(stateDir, enabled) {
+  const path = join(updateDirectory(stateDir), 'config.json');
+  const config = await readJson(path);
+  if (!config) return false;
+  if (config.enabled !== enabled) await writeJson(path, { ...config, enabled });
+  return true;
+}
+
+export function launchUpdateWorker(stateDir, args = [], worker = fileURLToPath(import.meta.url)) {
+  const child = spawn(process.execPath, [worker, stateDir, ...args], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.on('error', () => {});
+  child.unref();
+  return child;
 }
 
 export function startReleaseMonitor(stateDir, worker = fileURLToPath(import.meta.url), pollInterval = 15_000) {
@@ -280,12 +297,9 @@ export function startReleaseMonitor(stateDir, worker = fileURLToPath(import.meta
         if (status?.phase !== 'installing' && Date.now() - (status?.checkedAt ?? 0) < checkInterval) return;
       }
       if (closed) return;
-      child = spawn(process.execPath, [worker, stateDir, ...suffix], {
-        detached: true, stdio: 'ignore', windowsHide: true,
-      });
+      child = launchUpdateWorker(stateDir, suffix, worker);
       child.once('close', () => { child = undefined; });
       child.on('error', () => { child = undefined; });
-      child.unref();
     } catch {
       // A later tick can retry reading the local configuration.
     } finally { checking = false; }
@@ -299,7 +313,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     if (!process.argv[2]) throw new Error('缺少 XTools 后台目录。');
     const base = resolve(process.argv[2]);
-    const result = process.argv[3] === 'repair' ? await checkForRepair(base, process.argv[4]) : await checkForRelease(base);
+    const result = process.argv[3] === 'repair' ? await checkForRepair(base, process.argv[4])
+      : await checkForRelease(base, { force: process.argv[3] === 'check' });
     if (result.phase === 'failed') process.exitCode = 1;
   } catch {
     process.exitCode = 1;

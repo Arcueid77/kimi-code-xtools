@@ -5,11 +5,12 @@ import { unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { bridgeReady, bridgeStatus, installBridge, isWindowsDesktop, profileDirectory, uninstallBridge } from './desktop-bridge-install.mjs';
+import { bridgeReady, bridgeStatus, installBridge, isWindowsDesktop, npmCli, profileDirectory, uninstallBridge } from './desktop-bridge-install.mjs';
 import { patchTerminalEntry } from './terminal-entry.mjs';
 import { patchSessionEntry, patchWorkspacePicker } from './session-entry.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from './repair-state.mjs';
 import { readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
+import { repositoryOrigin } from './release-updater.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sourceRoot = dirname(here);
@@ -20,7 +21,7 @@ const hostScript = /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'](\/assets\
 const originalEntry = /<!-- kimi-code-xtools:entry ([A-Za-z0-9+/=]+) -->/;
 const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
   'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs', 'cross-device-search.mjs', 'remote-terminal.mjs',
-  'desktop-update.mjs', 'remote-session-url.mjs', 'project-groups.mjs'];
+  'desktop-update.mjs', 'remote-session-url.mjs', 'project-groups.mjs', 'workspace-page.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs', 'session-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs'];
 const execute = promisify(execFile);
@@ -326,6 +327,14 @@ async function disableUpdates(base) {
   if (config?.enabled) await writeJson(path, { ...config, enabled: false });
 }
 
+async function associateUpdateSource(app) {
+  const settings = join(updateDirectory(profileDirectory()), 'config.json');
+  if (await readJson(settings)) return;
+  const origin = await repositoryOrigin(sourceRoot).catch(() => null);
+  const npm = npmCli();
+  if (origin && npm) await writeJson(settings, { enabled: false, ...origin, app, npm });
+}
+
 function parseArgs(command, args) {
   const allowed = ['release-install', 'repair-install', 'renderer-install'].includes(command)
     ? new Set(['--app', '--release-id', '--state-dir', '--result', '--repair-id', '--cache-id', '--stamp', '--bridge-build']) : new Set(['--app']);
@@ -363,7 +372,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     } else {
       const windows = isWindowsDesktop(loadRenderer(input).dir);
       let result;
-      if (windows && command === 'install') result = await installWindowsDesktop(input);
+      if (windows && command === 'install') {
+        result = await installWindowsDesktop(input);
+        await associateUpdateSource(result.directory).catch(() => console.warn('未能保存 Release 检查来源。'));
+      }
       else if (windows && command === 'uninstall') {
         const base = profileDirectory();
         result = await withProcessLock(join(base, 'install.pid'), async () => {

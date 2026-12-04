@@ -1,0 +1,314 @@
+const viewKey = 'kimi-code-xtools.workspace-view';
+const views = ['overview', 'remote', 'settings'];
+const build = new URL(import.meta.url).pathname.match(/\/kimi-code-xtools\/([a-f0-9]{16})\//)?.[1]?.slice(0, 8);
+const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
+
+const labels = {
+  zh: {
+    overview: '概览', remote: '远程主机', settings: '设置', back: '返回对话',
+    metrics: '当前会话', speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率',
+    chat: '会话', standalone: '新建无项目会话', opening: '正在打开…',
+    standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
+    display: '界面', tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
+    updates: '更新与修复', check: '检查更新', automatic: '自动检查更新',
+    automaticDescription: '每 6 小时检查并安装正式 Release。', sourceMissing: '运行安装脚本关联当前仓库后，即可检查更新。',
+    release: 'Release 状态', repair: '客户端升级修复', version: '已安装版本',
+    about: '关于', source: '项目仓库', ready: '等待检查', loading: '正在读取…',
+    unavailable: '无法连接 XTools 后台。', actionFailed: '操作未完成，请稍后重试。',
+    checking: '正在检查…', installing: '正在安装…', current: '已是最新版本', noRelease: '尚无正式 Release',
+    installed: '已安装', available: '有可用更新', failed: '失败', configChanged: '更新设置已变更', repairIdle: '等待客户端升级', pendingReload: '已修复，待刷新',
+    repaired: '窗口已加载', pendingHint: '如果窗口没有自动重载，请先进入新建会话，再按 Ctrl+R。',
+  },
+  en: {
+    overview: 'Overview', remote: 'Remote hosts', settings: 'Settings', back: 'Back to chat',
+    metrics: 'Current conversation', speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate',
+    chat: 'Conversation', standalone: 'New chat without a project', opening: 'Opening…',
+    standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
+    display: 'Display', tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
+    updates: 'Updates and repair', check: 'Check for updates', automatic: 'Check for updates automatically',
+    automaticDescription: 'Check for and install stable Releases every six hours.', sourceMissing: 'Run the installer to connect the current repository before checking for updates.',
+    release: 'Release status', repair: 'Desktop upgrade repair', version: 'Installed version',
+    about: 'About', source: 'Project repository', ready: 'Waiting for a check', loading: 'Loading…',
+    unavailable: 'Could not connect to the XTools helper.', actionFailed: 'The action could not complete. Try again shortly.',
+    checking: 'Checking…', installing: 'Installing…', current: 'Up to date', noRelease: 'No stable Release yet',
+    installed: 'Installed', available: 'Update available', failed: 'Failed', configChanged: 'Update settings changed', repairIdle: 'Waiting for a Desktop upgrade',
+    pendingReload: 'Repaired, awaiting reload', repaired: 'Window loaded',
+    pendingHint: 'If the window stays open, go to New Session and press Ctrl+R.',
+  },
+};
+
+const phases = {
+  checking: 'checking', installing: 'installing', current: 'current', 'no-release': 'noRelease',
+  installed: 'installed', available: 'available', failed: 'failed', 'config-changed': 'configChanged',
+};
+
+export function createWorkspacePage({ app, language, remote, manager, overview, openStandalone, toggleTps, onChange }) {
+  let current;
+  try {
+    const saved = window.sessionStorage.getItem(viewKey);
+    if (views.includes(saved)) current = saved;
+  } catch {}
+  let page;
+  let host;
+  let refreshTimer;
+  let status;
+  let statusUnavailable = false;
+  let actionError = false;
+  let requesting = false;
+  let requestedAt = 0;
+  let loadingStatus = false;
+  let previousLanguage;
+  let renderedView;
+
+  function storeView() {
+    try {
+      if (current) window.sessionStorage.setItem(viewKey, current);
+      else window.sessionStorage.removeItem(viewKey);
+    } catch {}
+  }
+
+  function setText(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+
+  function select(key) {
+    if (current === key) return;
+    current = key;
+    storeView();
+    render();
+    onChange();
+  }
+
+  function close(restoreFocus = false) {
+    if (!current) return;
+    current = undefined;
+    storeView();
+    render();
+    onChange();
+    if (restoreFocus) app.querySelector('.xtools-entry')?.focus();
+  }
+
+  function node(selector) {
+    return page?.querySelector(selector);
+  }
+
+  function buildPage() {
+    const main = document.createElement('main');
+    main.className = 'xtools-workspace';
+    main.setAttribute('aria-labelledby', 'xtools-workspace-title');
+    main.innerHTML = `
+      <div class="xtools-workspace-inner">
+        <header class="xtools-workspace-header">
+          <h1 id="xtools-workspace-title">XTools</h1>
+          <button type="button" class="xtools-workspace-back"><span aria-hidden="true">←</span><span data-copy="back"></span></button>
+        </header>
+        <div class="xtools-workspace-layout">
+          <nav class="xtools-workspace-nav" aria-label="XTools">
+            <button type="button" data-xtools-view="overview" data-copy="overview"></button>
+            <button type="button" data-xtools-view="remote" data-copy="remote"></button>
+            <button type="button" data-xtools-view="settings" data-copy="settings"></button>
+          </nav>
+          <div class="xtools-workspace-content">
+            <section data-xtools-section="overview" aria-labelledby="xtools-overview-title">
+              <h2 id="xtools-overview-title" data-copy="overview"></h2>
+              <h3 data-copy="metrics"></h3>
+              <dl class="xtools-workspace-metrics">
+                <div><dt data-copy="speed"></dt><dd data-value="speed"></dd></div>
+                <div><dt data-copy="firstToken"></dt><dd data-value="firstToken"></dd></div>
+                <div><dt data-copy="cacheHit"></dt><dd data-value="cacheHit"></dd></div>
+              </dl>
+              <p class="xtools-workspace-note" data-value="detail"></p>
+              <h3 data-copy="chat"></h3>
+              <div class="xtools-workspace-group">
+                <div class="xtools-workspace-row">
+                  <button type="button" class="xtools-workspace-button xtools-workspace-primary" data-action="standalone"></button>
+                </div>
+                <p class="xtools-workspace-notice" data-value="standaloneError" role="alert" hidden></p>
+              </div>
+            </section>
+            <section data-xtools-section="remote" aria-labelledby="xtools-remote-title" hidden>
+              <h2 id="xtools-remote-title" data-copy="remote"></h2>
+              <div class="xtools-workspace-group xtools-workspace-hosts"></div>
+            </section>
+            <section data-xtools-section="settings" aria-labelledby="xtools-settings-title" hidden>
+              <h2 id="xtools-settings-title" data-copy="settings"></h2>
+              <h3 data-copy="display"></h3>
+              <div class="xtools-workspace-group">
+                <div class="xtools-workspace-row">
+                  <div><span id="xtools-tps-setting" data-copy="tps"></span><p data-copy="tpsDescription"></p></div>
+                  <button type="button" class="xtools-switch" data-action="tps" role="switch" aria-labelledby="xtools-tps-setting"></button>
+                </div>
+              </div>
+              <h3 data-copy="updates"></h3>
+              <div class="xtools-workspace-group">
+                <div class="xtools-workspace-row">
+                  <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
+                  <button type="button" class="xtools-workspace-button" data-action="check" data-copy="check"></button>
+                </div>
+                <div class="xtools-workspace-row">
+                  <div><span id="xtools-automatic-setting" data-copy="automatic"></span><p data-copy="automaticDescription"></p></div>
+                  <button type="button" class="xtools-switch" data-action="automatic" role="switch" aria-labelledby="xtools-automatic-setting"></button>
+                </div>
+                <div class="xtools-workspace-row">
+                  <div><span data-copy="repair"></span><p data-value="repair" role="status"></p></div>
+                </div>
+                <p class="xtools-workspace-notice" data-value="actionError" role="alert" hidden></p>
+              </div>
+              <h3 data-copy="about"></h3>
+              <div class="xtools-workspace-group">
+                <div class="xtools-workspace-row">
+                  <div><span>XTools</span><p><span data-copy="version"></span> <code data-value="version"></code></p></div>
+                  <a class="xtools-workspace-link" href="${repository}" target="_blank" rel="noopener noreferrer" data-copy="source"></a>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>`;
+    main.querySelector('.xtools-workspace-hosts').append(manager.root);
+    main.querySelector('.xtools-workspace-back').addEventListener('click', () => close(true));
+    main.querySelectorAll('[data-xtools-view]').forEach((control) => control.addEventListener('click', () => select(control.dataset.xtoolsView)));
+    main.querySelector('[data-action="standalone"]').addEventListener('click', openStandalone);
+    main.querySelector('[data-action="tps"]').addEventListener('click', () => {
+      toggleTps(!overview().tpsVisible);
+      render();
+    });
+    main.querySelector('[data-action="check"]').addEventListener('click', () => void runUpdateAction('check'));
+    main.querySelector('[data-action="automatic"]').addEventListener('click', () => void runUpdateAction('automatic'));
+    main.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    });
+    return main;
+  }
+
+  function paintSettings(copy) {
+    node('[data-action="tps"]').setAttribute('aria-checked', String(overview().tpsVisible));
+    const pending = Boolean(requestedAt && Date.now() - requestedAt < 15_000);
+    const updating = ['checking', 'installing'].includes(status?.phase);
+    const releaseText = statusUnavailable ? copy.unavailable : !status ? copy.loading : !status.configured ? copy.sourceMissing
+      : pending ? copy.checking : [copy[phases[status.phase]] ?? copy.ready, status.tag, status.reason].filter(Boolean).join(' · ');
+    setText(node('[data-value="release"]'), releaseText);
+    const automatic = node('[data-action="automatic"]');
+    automatic.setAttribute('aria-checked', String(Boolean(status?.enabled)));
+    automatic.disabled = !status?.configured || statusUnavailable || requesting;
+    node('[data-action="check"]').disabled = automatic.disabled || pending || updating;
+    const repair = status?.repair;
+    const repairText = repair?.phase === 'pending-refresh' ? `${copy.pendingReload} · ${copy.pendingHint}`
+      : repair?.phase === 'refreshed' ? copy.repaired
+      : repair?.phase === 'failed' ? `${copy.failed} · ${repair.reason ?? ''}` : copy.repairIdle;
+    setText(node('[data-value="repair"]'), repairText);
+    const release = document.querySelector('meta[name="kimi-code-xtools-release"]')?.content;
+    setText(node('[data-value="version"]'), (release && release === status?.installed?.id ? status.installed.tag : build) || '—');
+    const notice = node('[data-value="actionError"]');
+    notice.hidden = !actionError;
+    setText(notice, actionError ? copy.actionFailed : '');
+  }
+
+  async function loadStatus() {
+    if (loadingStatus || current !== 'settings') return;
+    loadingStatus = true;
+    try {
+      status = await remote.releaseStatus();
+      statusUnavailable = false;
+      if (status.checkedAt >= requestedAt) requestedAt = 0;
+    } catch { statusUnavailable = true; }
+    finally {
+      loadingStatus = false;
+      render();
+    }
+  }
+
+  async function runUpdateAction(action) {
+    if (requesting || !status?.configured) return;
+    requesting = true;
+    actionError = false;
+    render();
+    try {
+      if (action === 'check') {
+        requestedAt = Date.now();
+        await remote.checkForUpdate();
+      } else status = await remote.setAutomaticUpdates(!status.enabled);
+    } catch {
+      actionError = true;
+      requestedAt = 0;
+    } finally {
+      requesting = false;
+      render();
+      await loadStatus();
+    }
+  }
+
+  function render() {
+    const next = current && app.querySelector('.app-shell > .app');
+    if (!next) {
+      host?.classList.remove('xtools-workspace-active');
+      host = undefined;
+      if (page) page.hidden = true;
+    } else {
+      if (!page) page = buildPage();
+      if (host !== next) {
+        host?.classList.remove('xtools-workspace-active');
+        host = next;
+        host.append(page);
+      }
+      host.classList.add('xtools-workspace-active');
+      page.hidden = false;
+      const locale = language();
+      const copy = labels[locale] ?? labels.en;
+      if (locale !== previousLanguage) {
+        previousLanguage = locale;
+        for (const element of page.querySelectorAll('[data-copy]')) setText(element, copy[element.dataset.copy]);
+      }
+      for (const control of page.querySelectorAll('[data-xtools-view]')) {
+        control.setAttribute('aria-pressed', String(control.dataset.xtoolsView === current));
+      }
+      for (const section of page.querySelectorAll('[data-xtools-section]')) section.hidden = section.dataset.xtoolsSection !== current;
+      if (current === 'overview') {
+        const { number, detail, firstToken, cacheHit, opening, failed } = overview();
+        setText(node('[data-value="speed"]'), `${number} TPS`);
+        setText(node('[data-value="firstToken"]'), firstToken);
+        setText(node('[data-value="cacheHit"]'), cacheHit);
+        setText(node('[data-value="detail"]'), detail);
+        const start = node('[data-action="standalone"]');
+        start.disabled = opening;
+        setText(start, opening ? copy.opening : copy.standalone);
+        const notice = node('[data-value="standaloneError"]');
+        notice.hidden = !failed;
+        setText(notice, failed ? copy.standaloneError : '');
+      } else if (current === 'remote') {
+        if (renderedView !== 'remote') void remote.refresh(true);
+        manager.render();
+      } else {
+        paintSettings(copy);
+      }
+    }
+    renderedView = next ? current : undefined;
+    if (next && current === 'settings') {
+      if (!refreshTimer) {
+        refreshTimer = window.setInterval(loadStatus, 2_500);
+        void loadStatus();
+      }
+    } else if (refreshTimer) {
+      window.clearInterval(refreshTimer);
+      refreshTimer = undefined;
+    }
+  }
+
+  window.addEventListener('pagehide', () => window.clearInterval(refreshTimer), { once: true });
+  return {
+    render,
+    close,
+    show: select,
+    get isOpen() { return Boolean(current); },
+    toggle() {
+      if (current) close();
+      else {
+        select('overview');
+        node('[data-xtools-view="overview"]')?.focus();
+      }
+    },
+  };
+}
