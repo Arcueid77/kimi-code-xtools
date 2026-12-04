@@ -12,7 +12,8 @@ const labels = {
     metrics: '当前会话', speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率',
     chat: '会话', standalone: '新建无项目会话', opening: '正在打开…',
     standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
-    display: '界面', tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
+    display: '界面', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
+    tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
     updates: '更新与修复', check: '检查更新', automatic: '自动检查更新',
     automaticDescription: '每 6 小时检查并安装正式 Release。', sourceMissing: '运行安装脚本关联当前仓库后，即可检查更新。',
     release: 'Release 状态', repair: '客户端升级修复', version: '已安装版本',
@@ -27,7 +28,8 @@ const labels = {
     metrics: 'Current conversation', speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate',
     chat: 'Conversation', standalone: 'New chat without a project', opening: 'Opening…',
     standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
-    display: 'Display', tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
+    display: 'Display', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
+    tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
     updates: 'Updates and repair', check: 'Check for updates', automatic: 'Check for updates automatically',
     automaticDescription: 'Check for and install stable Releases every six hours.', sourceMissing: 'Run the installer to connect the current repository before checking for updates.',
     release: 'Release status', repair: 'Desktop upgrade repair', version: 'Installed version',
@@ -45,7 +47,7 @@ const phases = {
   installed: 'installed', available: 'available', failed: 'failed', 'config-changed': 'configChanged',
 };
 
-export function createWorkspacePage({ app, language, nativeUi, remote, manager, overview, openStandalone, toggleTps, onChange, features }) {
+export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview, openStandalone, toggleTps, onChange, features }) {
   let current;
   try {
     const saved = window.sessionStorage.getItem(viewKey);
@@ -147,6 +149,14 @@ export function createWorkspacePage({ app, language, nativeUi, remote, manager, 
               <h2 id="xtools-settings-title" data-copy="settings"></h2>
               <h3 data-copy="display"></h3>
               <div class="xtools-workspace-group">
+                <div class="xtools-workspace-row xtools-language-row">
+                  <span id="xtools-interface-language" data-copy="interfaceLanguage"></span>
+                  <select data-action="language" aria-labelledby="xtools-interface-language">
+                    <option value="follow"></option>
+                    <option value="zh">简体中文</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
                 <div class="xtools-workspace-row">
                   <div><span id="xtools-tps-setting" data-copy="tps"></span><p data-copy="tpsDescription"></p></div>
                   <button type="button" class="xtools-switch" data-action="tps" role="switch" aria-labelledby="xtools-tps-setting"></button>
@@ -184,7 +194,8 @@ export function createWorkspacePage({ app, language, nativeUi, remote, manager, 
       main.querySelector('[data-xtools-section="diagnostics"]').append(featurePage.diagnostics);
     }
     function register(fallback, activate, details) {
-      fallback.addEventListener('click', activate);
+      if (fallback.tagName === 'SELECT') fallback.addEventListener('change', () => activate(fallback.value));
+      else fallback.addEventListener('click', activate);
       const attributes = Object.fromEntries([...fallback.attributes].filter(({ name }) =>
         name === 'class' || name.startsWith('data-') || name === 'aria-labelledby').map(({ name, value }) => [name, value]));
       controls.push({ fallback, activate, details, attributes });
@@ -197,6 +208,13 @@ export function createWorkspacePage({ app, language, nativeUi, remote, manager, 
     }
     register(main.querySelector('[data-action="standalone"]'), openStandalone, (copy) => ({
       label: overview().opening ? copy.opening : copy.standalone, disabled: overview().opening, variant: 'primary',
+    }));
+    register(main.querySelector('[data-action="language"]'), setLanguageMode, (copy) => ({
+      modelValue: languageMode(), options: [
+        { value: 'follow', label: copy.followLanguage },
+        { value: 'zh', label: '简体中文' },
+        { value: 'en', label: 'English' },
+      ],
     }));
     register(main.querySelector('[data-action="tps"]'), (value) => {
       toggleTps(typeof value === 'boolean' ? value : !overview().tpsVisible);
@@ -223,19 +241,24 @@ export function createWorkspacePage({ app, language, nativeUi, remote, manager, 
       const { attributes, details, fallback, activate } = control;
       const data = details(copy);
       const toggle = typeof data.modelValue === 'boolean';
+      const component = data.options ? 'SegmentedControl' : toggle ? 'Switch' : 'Button';
       control.data = data;
-      if (!control.view) control.view = nativeUi.replace(fallback, toggle ? 'Switch' : 'Button', (api) => {
-        const { label, hidden, disabled, modelValue, variant = 'ghost', selected, icon } = control.data;
+      if (!control.view) control.view = nativeUi.replace(fallback, component, (api) => {
+        const { label, hidden, disabled, modelValue, options, variant = 'ghost', selected, icon } = control.data;
         const props = { ...attributes, hidden, disabled };
-        return toggle ? api.vnode(api.Switch, { ...props, label, modelValue, 'onUpdate:modelValue': activate }) :
-          api.vnode(api.Button, { ...props, size: 'sm', variant, icon, 'aria-current': selected ? 'page' : undefined,
-            onClick: activate }, { default: () => label });
+        if (options) return api.vnode(api.SegmentedControl, { ...props, size: 'sm', modelValue, options, 'onUpdate:modelValue': activate });
+        if (toggle) return api.vnode(api.Switch, { ...props, label, modelValue, 'onUpdate:modelValue': activate });
+        return api.vnode(api.Button, { ...props, size: 'sm', variant, icon, 'aria-current': selected ? 'page' : undefined,
+          onClick: activate }, { default: () => label });
       });
       if (control.view) control.view.update();
       else {
         fallback.hidden = data.hidden;
         fallback.disabled = data.disabled;
-        if (toggle) fallback.setAttribute('aria-checked', String(data.modelValue));
+        if (data.options) {
+          for (const [index, option] of data.options.entries()) setText(fallback.options[index], option.label);
+          fallback.value = data.modelValue;
+        } else if (toggle) fallback.setAttribute('aria-checked', String(data.modelValue));
         else setText(fallback, data.label);
         if (data.selected) fallback.setAttribute('aria-current', 'page');
         else fallback.removeAttribute('aria-current');
@@ -320,6 +343,7 @@ export function createWorkspacePage({ app, language, nativeUi, remote, manager, 
       }
       if (locale !== previousLanguage) {
         previousLanguage = locale;
+        page.lang = locale === 'zh' ? 'zh-CN' : 'en';
         for (const element of page.querySelectorAll('[data-copy]')) setText(element, copy[element.dataset.copy]);
       }
       paintControls(copy);

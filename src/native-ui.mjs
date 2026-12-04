@@ -1,5 +1,5 @@
 export const nativeComponents = ['Checkbox', 'Button', 'Input', 'Menu'];
-export const nativeVisuals = ['Icon', 'IconButton', 'MenuItem', 'Spinner', 'Switch'];
+export const nativeVisuals = ['Icon', 'IconButton', 'MenuItem', 'SegmentedControl', 'Spinner', 'Switch'];
 
 export function createNativeUi(window, root, manifest) {
   let api;

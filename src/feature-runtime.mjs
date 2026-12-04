@@ -26,16 +26,18 @@ const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker,
   '.session-list-panel', '.chat-header'].join(', ');
 const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .done-group, .gh';
 const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search'];
+const languageKey = 'kimi-code-xtools.language.v1';
+const languageModes = ['follow', 'zh', 'en'];
 const copy = {
   zh: {
-    noProject: '不关联项目', chooseProject: '选择项目',
+    noProject: '不关联项目', chooseProject: '选择项目', addProject: '添加项目',
     standaloneGroup: '无项目会话',
     speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率', waiting: '当前会话还没有速度样本。',
     measurement: (tokens, ms) => `最近一次模型请求输出 ${tokens} Token，流式生成 ${(ms / 1_000).toFixed(2)} 秒。`,
     estimated: '耗时由会话事件时间估算。',
   },
   en: {
-    noProject: 'No project', chooseProject: 'Select project',
+    noProject: 'No project', chooseProject: 'Select project', addProject: 'New project',
     standaloneGroup: 'No project',
     speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate', waiting: 'No speed sample for this chat yet.',
     measurement: (tokens, ms) => `The last model request generated ${tokens} tokens in ${(ms / 1_000).toFixed(2)} seconds.`,
@@ -61,10 +63,28 @@ export function createFeatureRuntime(window, app, boot, initial) {
   let entryIcon;
   let entryNode;
   let entrySizing;
+  let languageMode = readLanguageMode();
+  let renderedLanguage;
+
+  function readLanguageMode() {
+    try {
+      const mode = window.localStorage.getItem(languageKey);
+      if (languageModes.includes(mode)) return mode;
+    } catch {}
+    return 'follow';
+  }
+
+  function setLanguageMode(mode) {
+    if (!languageModes.includes(mode) || mode === languageMode) return;
+    languageMode = mode;
+    try { window.localStorage.setItem(languageKey, mode); } catch {}
+    schedule();
+  }
 
   function language() {
+    if (languageMode !== 'follow') return languageMode;
     const locale = app?.__vue_app__?.config?.globalProperties?.$i18n?.locale ?? document.documentElement.lang;
-    return /^zh\b/i.test(locale) ? 'zh' : 'en';
+    return /^zh(?:[-_]|$)/i.test(locale) ? 'zh' : 'en';
   }
 
   function text() {
@@ -124,6 +144,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
   const workspacePage = createWorkspacePage({
     app, language, nativeUi, remote: { ...control, refresh: remote.refresh }, manager: remoteManager,
     onChange: schedule,
+    languageMode: () => languageMode, setLanguageMode,
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation') }),
     openStandalone: openNewChat,
     toggleTps: (visible) => save(setFeatureMode(settings, 'metrics.generation', visible ? 'on' : 'off')),
@@ -309,7 +330,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
     }
     picker.firstElementChild.textContent = text().chooseProject;
     const menu = picker.lastElementChild;
-    menu.querySelector('.xtools-add-project > span').textContent = nativeAdd.textContent.trim();
+    menu.querySelector('.xtools-add-project > span').textContent = text().addProject;
     return menu;
   }
 
@@ -667,6 +688,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
   let started = false;
   function refresh() {
     if (!started || lifecycle.signal.aborted) return;
+    renderedLanguage = language();
     for (const render of renderers.values()) render();
     renderShell();
   }
@@ -747,7 +769,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
         nativeRoot = app.__vue_app__;
         void manager.inspect();
       }
-      if (records.some((record) => {
+      if (language() !== renderedLanguage || records.some((record) => {
         const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
         if (target?.closest(`${localeText}, .ws-list`)) return true;
         const sidebarChange = record.type === 'childList' && target?.closest('.session-list-panel');
@@ -757,6 +779,11 @@ export function createFeatureRuntime(window, app, boot, initial) {
       })) schedule();
     });
     lifecycle.observe(window.MutationObserver, document.documentElement, { attributes: true, attributeFilter: ['lang'] }, schedule);
+    lifecycle.listen(window, 'storage', (event) => {
+      if (event.key !== languageKey && event.key !== null) return;
+      languageMode = readLanguageMode();
+      schedule();
+    });
     lifecycle.listen(window, 'popstate', () => {
       workspacePage.close();
       schedule();

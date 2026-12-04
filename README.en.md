@@ -4,11 +4,13 @@
 
 An enhancement toolkit for Kimi Code Desktop on Windows.
 
+![XTools workspace and remote hosts in the sidebar](docs/images/xtools-overview.png)
+
 ## Features
 
 | Feature | How to use it |
 | --- | --- |
-| XTools workspace | Open **XTools** below **Search** to view metrics, manage individual features, and export diagnostics. |
+| XTools workspace | Open **XTools** below **Search** to view metrics, adjust settings, manage features, and export diagnostics. |
 | Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
@@ -18,11 +20,17 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 
 TPS uses the output token count and streaming duration of the latest model request. The `≈` prefix indicates that the duration was estimated from session events. Chats without a sample show `— TPS`.
 
-Chats without a project appear under **No project** in the sidebar. Kimi Code Desktop implicitly registers the shared `.kimi-code-xtools-standalone` folder in your user directory when it creates a chat. The first chat may prompt you to trust the working directory.
+Chats without a project appear under **No project** on the host that owns them. Kimi Code Desktop registers `.kimi-code-xtools-standalone` in that host's user directory when it creates a chat. Opening it for the first time may prompt you to trust the working directory.
 
 Remote hosts use the account currently signed in. Kimi Code Desktop must remain running with Remote Control enabled on each host. Files and execution stay on the computer that owns the chat. [Remote Control maintenance notes](docs/remote-control.md)
 
+The sidebar and project picker list local projects first, then group remote projects by host. If the bridge disconnects, both the sidebar and the device manager show **Disconnected** and label the last known device status when available.
+
 The terminal accepts an SSH alias, `user@host`, or `ssh://user@host:port`. Open it from the chat header or press Ctrl + backtick. Windows hosts open the default SSH shell, and other hosts start in the project directory when it is available. Clear the address and save to remove the binding.
+
+### Interface language
+
+Open **XTools → Settings → Interface language** and choose **Follow Kimi Code**, **简体中文**, or **English**. XTools follows Desktop's language by default. Changes take effect immediately and are saved on this computer.
 
 ## Installation
 
@@ -34,7 +42,7 @@ Copy this prompt into an agent that can run commands on your computer.
 Install kimi-code-xtools on my Windows computer.
 
 1. Use the source already in the current workspace if available. Otherwise, get it from https://github.com/Arcueid77/kimi-code-xtools.
-2. Run npm run desktop:install from the source directory. If Kimi Code Desktop is installed in a custom directory, append -- --app "installation path".
+2. Run npm ci, then npm run desktop:install from the source directory. If Kimi Code Desktop is installed in a custom directory, append -- --app "installation path" to the install command.
 3. Run npm run desktop:status to check the installation. Use the same argument if you specified a custom directory.
 4. Report the result. On success, remind me to restart Kimi Code Desktop. If permissions block the installation, give me the full command and working directory to use in an administrator terminal.
 ```
@@ -44,10 +52,11 @@ Install kimi-code-xtools on my Windows computer.
 Download the source or clone the repository, then run the following command from the project directory. If Kimi Code Desktop is installed under `Program Files`, use an administrator terminal.
 
 ```powershell
+npm ci
 npm run desktop:install
 ```
 
-The installer backs up the original renderer entry point and starts the Remote Control bridge. Restart Kimi Code Desktop to see **XTools** and **Remote hosts** in the sidebar.
+The installer backs up the original renderer entry point and starts the XTools maintenance helper. Reopen Kimi Code Desktop to access **XTools** from the sidebar.
 
 Pass `--app` if the client is in a custom directory.
 
@@ -68,6 +77,8 @@ For a custom install directory, append `-- --app "installation path"` to the com
 ### Feature management and safe mode
 
 Open **XTools → Features** to choose **Auto**, **On**, or **Off** for each feature. Auto and On both run compatibility checks. The page shows effective state, dependencies, and any restart requirement.
+
+Re-enabling Remote Control starts the bridge and reconnects the selected devices. Remote chats and attachments can be toggled in the current window.
 
 Use **Standard** for the recommended set, **Compatible** for local metrics and standalone chats, or **Full** for features that pass their probes. Device selections, SSH bindings, and existing terminal settings carry over.
 
