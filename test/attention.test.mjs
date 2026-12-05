@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { attentionRows, createAttention } from '../src/attention.mjs';
+import { createScope } from '../src/feature-manager.mjs';
+
+const now = Date.parse('2026-12-05T11:00:00Z');
+const session = (id, fields = {}) => ({ id, title: id, updated_at: new Date(now).toISOString(), ...fields });
+const group = (hostId, sessions) => ({ hostId, name: hostId, status: 'ready', sessions, projects: new Map() });
+
+test('ranks approvals and questions ahead of recent failures and running sessions', () => {
+  const remote = group('host', [
+    session('approval', { pending_interaction: 'approval', activity: 'turn', workspace_id: 'ws' }),
+    session('background', { activity: 'background' }),
+    session('archived', { archived: true, pending_interaction: 'approval' }),
+    session('child', { parent_session_id: 'approval', pending_interaction: 'approval' }),
+  ]);
+  remote.projects.set('ws', { name: 'Known project' });
+  const local = group(null, [
+    session('question', { pending_interaction: 'question' }),
+    session('recent', { last_turn_outcome: 'failed', workspace_root: 'C:\\src\\local-project' }),
+    session('old', { last_turn_outcome: 'failed', updated_at: '2026-12-03T00:00:00Z' }),
+    session('done', { last_turn_outcome: 'completed' }),
+  ]);
+  const rows = attentionRows([remote, local, { hostId: 'offline', status: 'disconnected' }], now);
+  assert.deepEqual(rows.map(({ id, hostId, kind, project }) => [id, hostId, kind, project]), [
+    ['approval', 'host', 'approval', 'Known project'], ['question', null, 'question', undefined],
+    ['recent', null, 'failed', 'local-project'], ['background', 'host', 'running', undefined],
+  ]);
+});
+
+test('reminders are opt-in and repeated refresh and reconnect preserve the same reminder', async () => {
+  const announcements = [];
+  const navigation = [];
+  const localStorage = new Map();
+  class Notification {
+    static permission = 'default';
+    static async requestPermission() { return (this.permission = 'granted'); }
+    constructor(title, options) { announcements.push({ title, options, item: this }); }
+    close() { this.onclose?.(); }
+  }
+  const window = { Notification, setInterval, clearInterval, focus: () => {},
+    localStorage: { getItem: (key) => localStorage.get(key), setItem: (key, value) => localStorage.set(key, value) } };
+  const scope = createScope();
+  let groups = [group('host', [session('remote-id', { activity: 'turn' })])];
+  const tracker = createAttention(window, { load: async () => groups, openSession: (id) => navigation.push(id),
+    onChange: () => {}, language: () => 'en' });
+  try {
+    tracker.start(scope);
+    await tracker.refresh();
+    assert.equal(tracker.describe().notify, false);
+    await tracker.notifications(true);
+    await tracker.refresh();
+    assert.equal(announcements.length, 0);
+    groups = [group('host', [session('remote-id', { pending_interaction: 'approval' })])];
+    await tracker.refresh();
+    await tracker.refresh();
+    assert.equal(announcements.length, 1);
+    assert.equal(announcements[0].title, 'XTools · Approval needed');
+    announcements[0].item.onclick();
+    assert.deepEqual(navigation, ['remote-id']);
+
+    groups = [group(null, []), { hostId: 'host', status: 'disconnected' }];
+    await tracker.refresh();
+    assert.equal(tracker.describe().unavailable[0].hostId, 'host');
+    groups = [group('host', [session('remote-id', { pending_interaction: 'approval' })])];
+    await tracker.refresh();
+    assert.equal(announcements.length, 1);
+    await tracker.notifications(false);
+    groups = [group('host', [session('remote-id', { pending_interaction: 'question' })])];
+    await tracker.refresh();
+    assert.equal(announcements.length, 1);
+  } finally { await scope.dispose(); }
+});

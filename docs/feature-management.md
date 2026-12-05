@@ -13,6 +13,7 @@
 | `remote.core` | 无 | 自动 | 热切换，重新开启时启动远控代理 | 停止发现设备和轮询，关闭远控代理 |
 | `remote.sessions` | `remote.core` | 自动 | 热切换 | 取消原生列表聚合和会话路由，关闭拥有的 WebSocket，移除当前窗口的作用域记录 |
 | `remote.sidebar` | `remote.sessions` | 自动 | 热切换 | 移除主机标题和管理组件，恢复原生行的排序与显示，移除设备提示 |
+| `remote.attention` | `remote.sessions` | 自动 | 热切换 | 停止待处理查询和桌面提醒，清理当前窗口的接收状态 |
 | `remote.attachments` | `remote.sessions` | 自动 | 热切换 | 注销文件请求处理及 XHR，取消本功能持有的上传 |
 | `remote.search` | `remote.sessions` | 自动 | 热切换 | 取消搜索输入事件、观察器、定时器和在途查询 |
 | `remote.terminal` | `remote.sessions` | 新安装关闭，旧补丁迁移为自动 | 应用补丁或还原入口后重开 | 关闭本功能创建的终端并退出原生终端路由 |
@@ -35,6 +36,10 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 - 管理面板从官方资源的导出表定位 Vue 工厂与 Checkbox、Button、Input 和 Menu。控件接口变化时，管理面板报告降级，原生工作区与会话行仍负责导航。
 
 ## 升级检查与恢复
+
+正式 Release 自带 Windows x64 安装包。自动更新通过 GitHub 读取正式版本，校验安装包的 SHA-256、标签和提交后，用独立进程安装。手动运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。
+
+打正式版本标签后，Windows 工作流从该提交构建安装包。安装、修复、卸载和同版本更新检测通过后，工作流把安装包附到 Release 草稿并回读校验，再公开发布。
 
 1. 运行 `npm run desktop:doctor` 核对启动入口、资源摘要、后台、补丁状态及 Hook 冲突。
 2. 在功能页重新探测，检查受限功能的原因。分别验证本地会话、远端列表、附件、搜索和终端。

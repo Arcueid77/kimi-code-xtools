@@ -1,0 +1,20 @@
+name: 问题反馈 / Bug report
+description: Report installation, update, or Desktop behavior.
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: Windows、Kimi Code Desktop 和 XTools 版本 / Versions
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤、实际行为和预期行为 / Steps, actual and expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 脱敏诊断 / Redacted diagnostics
+      description: 可附上 XTools 诊断页的导出。提交前请检查账号、设备名和项目路径。 / Review diagnostics for account, device, and project details before posting.

@@ -170,7 +170,9 @@ test('settings migrate legacy terminal and use the compatible profile on corrupt
   const legacy = await readFeatures(base, { terminalInstalled: true });
   assert.equal(legacy.settings.features['remote.terminal'], 'auto');
   const next = setFeatureMode(legacy.settings, 'remote.sessions', 'off');
-  await saveFeatures(base, next);
+  await saveFeatures(base, setFeatureMode(next, 'remote.attention', 'off'));
+  delete next.features['remote.attention'];
+  assert.equal((await saveFeatures(base, next)).features['remote.attention'], 'off');
   assert.equal((await readFeatures(base)).settings.features['remote.sessions'], 'off');
   await writeFile(settingsPath(base), '{');
   const corrupted = await readFeatures(base);

@@ -5,11 +5,11 @@ import { unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { bridgeReady, bridgeStatus, installBridge, isWindowsDesktop, npmCli, profileDirectory, uninstallBridge } from './desktop-bridge-install.mjs';
+import { bridgeReady, bridgeStatus, installBridge, isWindowsDesktop, profileDirectory, uninstallBridge } from './desktop-bridge-install.mjs';
 import { patchTerminalEntry } from './terminal-entry.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from './repair-state.mjs';
 import { readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
-import { repositoryOrigin } from './release-updater.mjs';
+import { defaultUpdateOrigin, repositoryOrigin } from './release-updater.mjs';
 import { featurePreset, modes, setFeatureMode } from '../src/feature-config.mjs';
 import { isSafeMode, readFeatures, saveFeatures, setSafeMode } from './feature-settings.mjs';
 import { nativeControls } from './native-ui.mjs';
@@ -24,7 +24,8 @@ const originalEntry = /<!-- kimi-code-xtools:entry ([A-Za-z0-9+/=]+) -->/;
 const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
   'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs', 'cross-device-search.mjs', 'remote-terminal.mjs',
   'desktop-update.mjs', 'remote-session-url.mjs', 'project-groups.mjs', 'workspace-page.mjs',
-  'feature-config.mjs', 'feature-manager.mjs', 'patch-manager.mjs', 'local-control.mjs', 'feature-runtime.mjs', 'feature-page.mjs', 'native-ui.mjs'];
+  'feature-config.mjs', 'feature-manager.mjs', 'patch-manager.mjs', 'local-control.mjs', 'feature-runtime.mjs', 'feature-page.mjs', 'native-ui.mjs',
+  'attention.mjs', 'session-markdown.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'native-ui.mjs'];
@@ -179,7 +180,9 @@ function prepareRenderer(renderer, { releaseId, repairId, bridgeBuild, sourceDir
   const nativeUi = main && nativeControls(main, readAsset);
   const terminalRequested = ['remote.core', 'remote.sessions', 'remote.terminal'].every((id) => settings.features[id] !== 'off');
   const boot = { settings, revision, terminal, terminalRequested, nativeUi, desktopVersion: desktopVersion(renderer), ...native };
+  const version = JSON.parse(readFileSync(join(sourceDir, 'package.json'), 'utf8')).version;
   const block = [start];
+  if (typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version)) block.push(`<meta name="kimi-code-xtools-version" content="${version}">`);
   if (releaseId) block.push(`<meta name="kimi-code-xtools-release" content="${releaseId}">`);
   if (repairId) block.push(`<meta name="kimi-code-xtools-repair" content="${repairId}">`);
   if (bridgeBuild) block.push(`<meta name="kimi-code-xtools-bridge-build" content="${bridgeBuild}">`);
@@ -249,10 +252,12 @@ async function installCachedRenderer(input, options) {
 function stageOfflineCache(base, app, bridge) {
   const assets = files.map((name) => ({ name, contents: readFileSync(join(sourceRoot, 'src', name)) }));
   const scripts = cacheScripts.map((name) => ({ name, contents: readFileSync(join(here, name)) }));
+  const metadata = readFileSync(join(sourceRoot, 'package.json'));
   const revision = hash(Buffer.concat(assets.map(({ contents }) => contents))).slice(0, 16);
-  const id = hash(Buffer.concat([...assets, ...scripts].map(({ contents }) => contents).concat(Buffer.from(bridge.revision)))).slice(0, 16);
+  const id = hash(Buffer.concat([...assets, ...scripts].map(({ contents }) => contents).concat(metadata, Buffer.from(bridge.revision)))).slice(0, 16);
   const root = createDirectory(base, 'updates');
   const directory = createDirectory(createDirectory(root, 'cache'), id);
+  writeOnce(directory, 'package.json', metadata);
   for (const [subdirectory, entries] of [['src', assets], ['scripts', scripts]]) {
     const target = createDirectory(directory, subdirectory);
     for (const { name, contents } of entries) writeOnce(target, name, contents);
@@ -357,8 +362,17 @@ async function applyConfiguredEntry(input, base, startup) {
   if (!isWindowsDesktop(renderer.dir) && !startup) {
     return runDesktop('install', renderer.dir, { settings: (await readFeatures(base)).settings });
   }
-  return installWindowsDesktop(renderer.dir, { base, startup, applyRenderer: (path, info) =>
-    applyWindowsRenderer(path, info, join(base, 'renderer-configure-result.json')) });
+  return installDesktopWithElevation(renderer.dir, { base, startup });
+}
+
+export async function installDesktopWithElevation(input, { base = profileDirectory(), startup, releaseId } = {}) {
+  const receipt = join(base, `renderer-install-${randomUUID()}.json`);
+  try {
+    return await installWindowsDesktop(input, { base, startup, applyRenderer: (app, info) =>
+      applyWindowsRenderer(app, { ...info, releaseId }, receipt) });
+  } finally {
+    await unlink(receipt).catch(() => {});
+  }
 }
 
 export async function setDesktopSafe(input, enabled, { base = profileDirectory(), startup } = {}) {
@@ -409,12 +423,32 @@ async function disableUpdates(base) {
   if (config?.enabled) await writeJson(path, { ...config, enabled: false });
 }
 
+export async function uninstallWindowsDesktop(input, { base = profileDirectory(), startup } = {}) {
+  const cache = await readJson(offlineCachePath(base)).catch(() => null);
+  const renderer = loadRenderer(input ?? cache?.app);
+  const result = await withProcessLock(join(base, 'install.pid'), async () => {
+    let uninstalled;
+    try { uninstalled = runDesktop('uninstall', renderer.dir); }
+    catch (error) {
+      if (!isWindowsDesktop(renderer.dir) || !['EACCES', 'EPERM'].includes(error.code)) throw error;
+      await elevate([fileURLToPath(import.meta.url), 'renderer-uninstall', '--app', renderer.dir]);
+      uninstalled = runDesktop('status', renderer.dir);
+      if (uninstalled.installed) throw new Error('卸载后未能确认官方入口。');
+    }
+    await disableUpdates(base);
+    await unlink(offlineCachePath(base)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    await uninstallBridge({ base, startup });
+    return uninstalled;
+  });
+  if (!result) throw new Error('另一个 XTools 安装任务正在运行。');
+  return result;
+}
+
 async function associateUpdateSource(app) {
   const settings = join(updateDirectory(profileDirectory()), 'config.json');
   if (await readJson(settings)) return;
-  const origin = await repositoryOrigin(sourceRoot).catch(() => null);
-  const npm = npmCli();
-  if (origin && npm) await writeJson(settings, { enabled: false, ...origin, app, npm });
+  const origin = await repositoryOrigin(sourceRoot).catch(() => null) ?? defaultUpdateOrigin;
+  await writeJson(settings, { enabled: false, ...origin, app });
 }
 
 function parseArgs(command, args) {
@@ -450,7 +484,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const releaseId = flags['--release-id'];
     const repairId = flags['--repair-id'];
     receipt = flags['--result'];
-    if (command === 'restore-entry') {
+    if (command === 'renderer-uninstall') {
+      if (!input || !isWindowsDesktop(loadRenderer(input).dir)) throw new Error('请选择 Windows 版 Kimi Code Desktop 的安装目录。');
+      runDesktop('uninstall', input);
+    } else if (command === 'restore-entry') {
       if (!(await isSafeMode(flags['--state-dir'] ?? profileDirectory()))) throw new Error('安全模式标志不存在。');
       runDesktop('uninstall', input);
     } else if (command === 'configure') {
@@ -473,19 +510,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       const windows = isWindowsDesktop(loadRenderer(input).dir);
       let result;
       if (windows && command === 'install') {
-        result = await installWindowsDesktop(input);
+        result = await installDesktopWithElevation(input);
         await associateUpdateSource(result.directory).catch(() => console.warn('未能保存 Release 检查来源。'));
       }
       else if (windows && command === 'uninstall') {
-        const base = profileDirectory();
-        result = await withProcessLock(join(base, 'install.pid'), async () => {
-          await disableUpdates(base);
-          const uninstalled = runDesktop('uninstall', input);
-          await unlink(offlineCachePath(base)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
-          await uninstallBridge();
-          return uninstalled;
-        });
-        if (!result) throw new Error('另一个 XTools 安装任务正在运行。');
+        result = await uninstallWindowsDesktop(input);
       } else result = runDesktop(command, input);
       if (windows && command === 'status' && result.installed) {
         console.log(await bridgeReady() ? 'XTools 维护后台已就绪。' : 'XTools 维护后台未连接。');

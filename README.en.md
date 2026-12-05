@@ -4,6 +4,8 @@
 
 An enhancement toolkit for Kimi Code Desktop on Windows.
 
+**[Download the Windows x64 installer](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**. Extract the ZIP, double-click `Install.cmd`, and reopen Kimi Code Desktop.
+
 ![XTools workspace and remote hosts in the sidebar](docs/images/xtools-overview.png)
 
 ## Features
@@ -12,10 +14,12 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 | --- | --- |
 | XTools workspace | Open **XTools** below **Search** to view metrics, adjust settings, manage features, and export diagnostics. |
 | Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
+| Cross-device attention | Open **XTools → Attention** for running chats, approval and question requests, and recent failures. Select a chat to reopen it. Desktop reminders are optional. |
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
 | Remote terminal | Bind an SSH address under **Remote hosts → Manage → Terminal**, then open the native terminal panel from a chat on that device. |
 | Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see time to first token and cache hit rate. |
+| Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 
 TPS uses the output token count and streaming duration of the latest model request. The `≈` prefix indicates that the duration was estimated from session events. Chats without a sample show `— TPS`.
@@ -33,6 +37,10 @@ The terminal accepts an SSH alias, `user@host`, or `ssh://user@host:port`. Open 
 Open **XTools → Settings → Interface language** and choose **Follow Kimi Code**, **简体中文**, or **English**. XTools follows Desktop's language by default. Changes take effect immediately and are saved on this computer.
 
 ## Installation
+
+### Use the Windows installer
+
+Download the Windows x64 ZIP from the [stable release page](https://github.com/Arcueid77/kimi-code-xtools/releases/latest), extract it, and double-click `Install.cmd`. Starting at v0.2.0, use `Repair.cmd` from the installed version to restore the entry, or use `Uninstall.cmd` to remove XTools. For a custom installation path, run `Install.cmd --app "installation path"` in a terminal.
 
 ### Install with an agent
 
@@ -103,7 +111,7 @@ Install this version of XTools, then enable automatic updates in **XTools → Se
 npm run desktop:update -- enable
 ```
 
-The Windows sign-in helper uses your existing gh and Git sign-in to check the repository's latest stable Release every six hours. Each Release tag is fetched into a separate checkout under `.kimi-code-xtools\remote\updates\releases` in your user directory. Windows requests administrator approval when it needs to write to a protected Desktop installation.
+The Windows helper checks the public GitHub API for stable releases every six hours. It downloads the installer, verifies its SHA-256 and tagged commit, and applies the update. Windows requests administrator approval when it needs to write to a protected Desktop installation.
 
 Open windows reload after the installation is confirmed. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
 
@@ -118,3 +126,7 @@ Open windows reload after the installation is confirmed. Remote conversations re
 Each installation keeps an offline copy outside the Desktop directory. When a Kimi Code update replaces the XTools entry or its assets, the helper restores the last installed version after the new Desktop assets settle. This recovery runs independently of GitHub Release checks.
 
 If the status says the repair is waiting for a refresh, reopen Kimi Code or navigate to **New Session** before pressing Ctrl+R. See `npm run desktop:update -- status` for the installed Release and repair state.
+
+## License
+
+[MIT](LICENSE)

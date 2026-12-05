@@ -14,6 +14,8 @@ import { createPatchManager } from './patch-manager.mjs';
 import { featureDefinitions, featurePreset, normalizeFeatures, setFeatureMode } from './feature-config.mjs';
 import { kapOrigin } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
+import { createAttention } from './attention.mjs';
+import { exportSessionMarkdown } from './session-markdown.mjs';
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
 const composerToolbar = '.toolbar-right';
 const contextUsage = '.ctx-group';
@@ -120,6 +122,14 @@ export function createFeatureRuntime(window, app, boot, initial) {
     onSessionsClosed: clearNativeRemoteState,
   });
   const control = remote.control;
+  const attention = createAttention(window, { language, onChange: schedule, openSession: remote.openSession,
+    async load(signal) {
+      const groups = await remote.attentionSessions(signal);
+      const local = groups.find((group) => group.hostId === null && group.status === 'ready');
+      if (local) local.projects = new Map((store('kimi.workspaces')?.workspacesView ?? []).map((project) => [project.id, project]));
+      return groups;
+    },
+  });
   const terminal = createRemoteTerminal({
     storage: window.localStorage,
     getHost: (id) => remote.describe().hosts.find((host) => host.id === id),
@@ -146,6 +156,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
     onChange: schedule,
     languageMode: () => languageMode, setLanguageMode,
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation') }),
+    activeSession, exportConversation, attention, openSession: remote.openSession,
     openStandalone: openNewChat,
     toggleTps: (visible) => save(setFeatureMode(settings, 'metrics.generation', visible ? 'on' : 'off')),
     features: {
@@ -165,6 +176,22 @@ export function createFeatureRuntime(window, app, boot, initial) {
 
   function activeSession() {
     return store('kimi.sessions')?.activeSessionId;
+  }
+
+  async function exportConversation() {
+    const id = activeSession();
+    if (!id) throw new Error('session-export-unavailable');
+    const title = store('kimi.sessions')?.sessions?.find((session) => session.id === id)?.title;
+    const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(120_000)]);
+    const result = await exportSessionMarkdown({ title, language: language(), signal,
+      request: (cursor) => remote.readTurnPage(id, cursor, signal) });
+    signal.throwIfAborted();
+    const url = window.URL.createObjectURL(new window.Blob([result.text], { type: 'text/markdown;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = result.name;
+    link.click();
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1_000);
   }
 
   function terminalContext() {
@@ -194,9 +221,11 @@ export function createFeatureRuntime(window, app, boot, initial) {
   }
 
   function readout() {
-    const sample = meter?.sample(activeSession());
+    const id = activeSession();
+    const sample = meter?.sample(id);
+    const history = meter?.history(id) ?? [];
     const labels = text();
-    if (!sample) return { number: '—', detail: labels.waiting, firstToken: '—', cacheHit: '—' };
+    if (!sample) return { number: '—', detail: labels.waiting, firstToken: '—', cacheHit: '—', history };
     const ms = sample.firstTokenMs;
     const latency = ms === undefined ? '—' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(2)} s`;
     return {
@@ -204,6 +233,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
       detail: [labels.measurement(sample.tokens, sample.streamMs), sample.estimated ? labels.estimated : ''].filter(Boolean).join(' '),
       firstToken: ms !== undefined && sample.firstTokenEstimated ? `≈ ${latency}` : latency,
       cacheHit: sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`,
+      history,
     };
   }
 
@@ -658,6 +688,10 @@ export function createFeatureRuntime(window, app, boot, initial) {
         draw(scope, 'remote-sidebar', () => remoteSidebar.render(app), ['kimi.sessions', 'kimi.workspaces']);
         scope.own(() => { remoteSidebar.dispose(app); remoteManager.dispose(); });
       },
+    },
+    'remote.attention': {
+      probe: () => networkProbe('fetch'),
+      start({ scope }) { attention.start(scope); },
     },
     'remote.attachments': {
       probe: () => networkProbe('XMLHttpRequest'),

@@ -5,6 +5,7 @@ const typeHint = /"type"\s*:\s*"(?:turns|item\.(?:started|ended)|turn\.updated|t
 const minStreamMs = 50;
 const maxSessions = 64;
 const maxTrackedSteps = 128;
+const maxRequests = 24;
 
 function cacheHitRate(usage) {
   const inputs = [usage?.input_other, usage?.input_cache_creation, usage?.input_cache_read];
@@ -41,25 +42,24 @@ function contentTime(item) {
   return item?.type === 'assistant_message' || item?.type === 'reasoning' ? Date.parse(item.created_at) : NaN;
 }
 
-function lastInTurn(turn) {
+function samplesInTurn(turn) {
   const items = Array.isArray(turn.items) ? turn.items : [];
-  if (Array.isArray(turn.steps)) {
-    for (const step of [...turn.steps].reverse()) {
-      const requestItems = items.filter((item) => item.step_index === step.index);
-      for (const item of [...requestItems].reverse()) {
-        const exact = exactSample(item, turn.turn_id, step.ended_at);
-        if (exact) return exact;
-      }
-      const starts = requestItems.map(contentTime).filter(Number.isFinite);
-      const estimate = estimateSample(turn.turn_id, step, Math.min(...starts));
-      if (estimate) return estimate;
-    }
+  const steps = Array.isArray(turn.steps) ? turn.steps : [];
+  const byIndex = new Map(steps.map((step) => [step.index, step]));
+  const samples = new Map();
+  const starts = new Map();
+  for (const item of items) {
+    const exact = exactSample(item, turn.turn_id, byIndex.get(item.step_index)?.ended_at ?? turn.ended_at);
+    if (exact) samples.set(item.step_index, exact);
+    const start = contentTime(item);
+    if (Number.isFinite(start)) starts.set(item.step_index, Math.min(start, starts.get(item.step_index) ?? start));
   }
-  for (const item of [...items].reverse()) {
-    const sample = exactSample(item, turn.turn_id, item.created_at ?? turn.ended_at);
-    if (sample) return sample;
+  for (const step of steps) {
+    if (samples.has(step.index)) continue;
+    const estimate = estimateSample(turn.turn_id, step, starts.get(step.index));
+    if (estimate) samples.set(step.index, estimate);
   }
-  return null;
+  return samples.values();
 }
 
 export function createTpsMeter(onChange) {
@@ -68,9 +68,10 @@ export function createTpsMeter(onChange) {
 
   function record(sessionId, sample) {
     if (!sample) return;
-    const previous = samples.get(sessionId);
-    const sameRequest = previous !== undefined && previous.turnId === sample.turnId && previous.stepIndex === sample.stepIndex;
-    if (sameRequest) {
+    const history = samples.get(sessionId) ?? [];
+    const index = history.findIndex((known) => known.turnId === sample.turnId && known.stepIndex === sample.stepIndex);
+    if (index !== -1) {
+      const previous = history[index];
       const preferred = previous.estimated && !sample.estimated ? sample : previous;
       const other = preferred === previous ? sample : previous;
       const first = other.firstTokenMs !== undefined &&
@@ -78,12 +79,15 @@ export function createTpsMeter(onChange) {
         ? other : preferred;
       const rate = preferred.cacheHitRate ?? other.cacheHitRate;
       if (preferred === previous && first === previous && rate === previous.cacheHitRate) return;
-      sample = { ...preferred, firstTokenMs: first.firstTokenMs, firstTokenEstimated: first.firstTokenEstimated, cacheHitRate: rate };
-    } else if (previous?.at > sample.at) {
-      return;
+      history[index] = { ...preferred, firstTokenMs: first.firstTokenMs, firstTokenEstimated: first.firstTokenEstimated, cacheHitRate: rate };
+    } else {
+      if (history.length === maxRequests && sample.at < history[0].at) return;
+      history.push(sample);
     }
+    history.sort((left, right) => left.at - right.at);
+    if (history.length > maxRequests) history.splice(0, history.length - maxRequests);
     samples.delete(sessionId);
-    samples.set(sessionId, sample);
+    samples.set(sessionId, history);
     if (samples.size > maxSessions) samples.delete(samples.keys().next().value);
     onChange();
   }
@@ -97,7 +101,8 @@ export function createTpsMeter(onChange) {
   }
 
   return {
-    sample: (sessionId) => samples.get(sessionId),
+    sample: (sessionId) => samples.get(sessionId)?.at(-1),
+    history: (sessionId) => [...(samples.get(sessionId) ?? [])].reverse(),
     observe(message) {
       if (typeof message !== 'string' || !typeHint.test(message)) return;
       let frame;
@@ -121,15 +126,14 @@ export function createTpsMeter(onChange) {
         record(sessionId, estimateSample(event.turn_id, event.step, starts.get(key)));
         starts.delete(key);
       } else if (event.type === 'turns' && Array.isArray(event.turns)) {
-        for (const turn of [...event.turns].reverse()) {
-          const sample = lastInTurn(turn);
-          if (sample) {
-            record(sessionId, sample);
-            return;
-          }
-        }
-      } else if (event.type === 'turns.removed' && event.turn_ids?.includes(samples.get(sessionId)?.turnId)) {
-        samples.delete(sessionId);
+        for (const turn of event.turns.slice(-maxRequests)) for (const sample of samplesInTurn(turn)) record(sessionId, sample);
+      } else if (event.type === 'turns.removed') {
+        const history = samples.get(sessionId);
+        if (!history || !Array.isArray(event.turn_ids)) return;
+        const remaining = history.filter((sample) => !event.turn_ids.includes(sample.turnId));
+        if (remaining.length === history.length) return;
+        if (remaining.length) samples.set(sessionId, remaining);
+        else samples.delete(sessionId);
         onChange();
       }
     },

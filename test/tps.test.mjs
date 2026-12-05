@@ -11,7 +11,7 @@ function completed({ sessionId = 'a', agent = 'main', turn = 'turn-a', itemId = 
   };
 }
 
-test('isolates sessions, rejects subagent samples and ignores stale history', () => {
+test('isolates histories, excludes subagent samples and removes deleted turns', () => {
   const meter = createTpsMeter(() => {});
   meter.observe(JSON.stringify(completed()));
   meter.observe(JSON.stringify(completed({ agent: 'worker', itemId: 'worker-reply', output: 9_000 })));
@@ -20,8 +20,13 @@ test('isolates sessions, rejects subagent samples and ignores stale history', ()
     turns: [{ turn_id: 'old', items: [completed({ output: 150, time: '2026-12-03T00:00:00Z' }).item] }] }));
   assert.equal(meter.sample('a').tps, 30);
   assert.equal(meter.sample('b').tps, 40);
+  meter.observe(JSON.stringify(completed({ itemId: 'another-item' })));
+  assert.deepEqual(meter.history('a').map((item) => item.tps), [30, 100]);
+  assert.deepEqual(meter.history('b').map((item) => item.tps), [40]);
   meter.observe(JSON.stringify({ type: 'turns.removed', session_id: 'a', agent_id: 'main', turn_ids: ['turn-a'] }));
-  assert.equal(meter.sample('a'), undefined);
+  assert.equal(meter.sample('a').tps, 100);
+  meter.observe(JSON.stringify({ type: 'turns.removed', session_id: 'a', agent_id: 'main', turn_ids: ['old'] }));
+  assert.deepEqual(meter.history('a'), []);
 });
 
 test('reads completed requests only on the native local WebSocket', () => {

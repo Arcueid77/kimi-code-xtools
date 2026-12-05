@@ -8,6 +8,7 @@ export const featureDefinitions = [
   { id: 'remote.core', title: ['远控后台', 'Remote Control'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
   { id: 'remote.sessions', title: ['远端会话', 'Remote sessions'], risk: 'medium', restartPolicy: 'hot', dependencies: ['remote.core'] },
   { id: 'remote.sidebar', title: ['远程主机侧栏', 'Remote hosts sidebar'], risk: 'low', restartPolicy: 'hot', dependencies: ['remote.sessions'] },
+  { id: 'remote.attention', title: ['多设备待处理', 'Cross-device attention'], risk: 'low', restartPolicy: 'hot', dependencies: ['remote.sessions'] },
   { id: 'remote.attachments', title: ['远端附件', 'Remote attachments'], risk: 'medium', restartPolicy: 'hot', dependencies: ['remote.sessions'] },
   { id: 'remote.search', title: ['跨设备搜索', 'Cross-device search'], risk: 'low', restartPolicy: 'hot', dependencies: ['remote.sessions'] },
   { id: 'remote.terminal', title: ['远端原生终端', 'Remote native terminal'], risk: 'high', restartPolicy: 'install', dependencies: ['remote.sessions'] },

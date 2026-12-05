@@ -1,16 +1,22 @@
 const viewKey = 'kimi-code-xtools.workspace-view';
 import { createFeaturePage } from './feature-page.mjs';
 
-const views = ['overview', 'remote', 'features', 'diagnostics', 'settings'];
-const viewIcons = { overview: 'list', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
+const views = ['overview', 'attention', 'remote', 'features', 'diagnostics', 'settings'];
+const viewIcons = { overview: 'list', attention: 'bell', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
 const build = new URL(import.meta.url).pathname.match(/\/kimi-code-xtools\/([a-f0-9]{16})\//)?.[1]?.slice(0, 8);
 const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
 
 const labels = {
   zh: {
     overview: '概览', remote: '远程主机', features: '功能', diagnostics: '诊断', settings: '设置', back: '返回对话',
+    attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
+    approval: '等待审批', question: '等待回复', running: '运行中', offline: '离线或未连接', attentionEmpty: '暂无待处理或运行中的会话',
+    attentionError: '无法获取会话状态', partialAttention: '部分设备还有更多会话',
+    notificationsDenied: '请在系统或客户端设置中允许通知。', notificationsUnavailable: '当前客户端的桌面通知不可用。',
     metrics: '当前会话', speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率',
+    metricHistory: '最近生成记录', timestamp: '时间', outputTokens: '输出 Token',
     chat: '会话', standalone: '新建无项目会话', opening: '正在打开…',
+    exportMarkdown: '导出会话 Markdown', exporting: '正在导出…', exportFailed: '无法导出会话，请检查会话是否可访问。',
     standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
     display: '界面', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
     tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
@@ -25,8 +31,14 @@ const labels = {
   },
   en: {
     overview: 'Overview', remote: 'Remote hosts', features: 'Features', diagnostics: 'Diagnostics', settings: 'Settings', back: 'Back to chat',
+    attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
+    approval: 'Needs approval', question: 'Needs an answer', running: 'Running', offline: 'Offline or disconnected', attentionEmpty: 'No running sessions or items needing attention',
+    attentionError: 'Could not read session status', partialAttention: 'Some devices have more sessions',
+    notificationsDenied: 'Allow notifications in your system or Desktop settings.', notificationsUnavailable: 'Desktop notifications are unavailable.',
     metrics: 'Current conversation', speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate',
+    metricHistory: 'Recent generations', timestamp: 'Time', outputTokens: 'Output tokens',
     chat: 'Conversation', standalone: 'New chat without a project', opening: 'Opening…',
+    exportMarkdown: 'Export chat as Markdown', exporting: 'Exporting…', exportFailed: 'Could not export this chat. Check whether the conversation is available.',
     standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
     display: 'Display', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
     tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
@@ -47,7 +59,8 @@ const phases = {
   installed: 'installed', available: 'available', failed: 'failed', 'config-changed': 'configChanged',
 };
 
-export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview, openStandalone, toggleTps, onChange, features }) {
+export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
+  activeSession, exportConversation, attention, openSession, openStandalone, toggleTps, onChange, features }) {
   let current;
   try {
     const saved = window.sessionStorage.getItem(viewKey);
@@ -65,6 +78,11 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   let previousLanguage;
   let renderedView;
   let featurePage;
+  let attentionView;
+  let attentionListKey;
+  let historyKey;
+  let exporting = false;
+  let exportError;
   const controls = [];
 
   function storeView() {
@@ -112,6 +130,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         <div class="xtools-workspace-layout">
           <nav class="xtools-workspace-nav" aria-label="XTools">
             <button type="button" data-xtools-view="overview"></button>
+            <button type="button" data-xtools-view="attention"></button>
             <button type="button" data-xtools-view="remote"></button>
             <button type="button" data-xtools-view="features"></button>
             <button type="button" data-xtools-view="diagnostics"></button>
@@ -127,13 +146,38 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                 <div><dt data-copy="cacheHit"></dt><dd data-value="cacheHit"></dd></div>
               </dl>
               <p class="xtools-workspace-note" data-value="detail" data-requires="metrics.generation"></p>
-              <h3 data-copy="chat" data-requires="chat.standalone"></h3>
-              <div class="xtools-workspace-group" data-requires="chat.standalone">
-                <div class="xtools-workspace-row">
-                  <button type="button" class="xtools-workspace-button xtools-workspace-primary" data-action="standalone"></button>
+              <div data-requires="metrics.generation">
+                <div class="xtools-workspace-group xtools-metric-history" data-value="metricHistory" hidden>
+                  <table>
+                    <caption data-copy="metricHistory"></caption>
+                    <thead><tr>
+                      <th data-copy="timestamp"></th><th>TPS</th><th data-copy="firstToken"></th>
+                      <th data-copy="cacheHit"></th><th data-copy="outputTokens"></th>
+                    </tr></thead><tbody></tbody>
+                  </table>
                 </div>
-                <p class="xtools-workspace-notice" data-value="standaloneError" role="alert" hidden></p>
               </div>
+              <h3 data-copy="chat"></h3>
+              <div class="xtools-workspace-group">
+                <div class="xtools-workspace-row xtools-chat-actions">
+                  <button type="button" class="xtools-workspace-button xtools-workspace-primary" data-action="standalone" data-requires="chat.standalone"></button>
+                  <button type="button" class="xtools-workspace-button" data-action="export"></button>
+                </div>
+                <div data-requires="chat.standalone"><p class="xtools-workspace-notice" data-value="standaloneError" role="alert" hidden></p></div>
+                <p class="xtools-workspace-notice" data-value="exportError" role="alert" hidden></p>
+              </div>
+            </section>
+            <section data-xtools-section="attention" aria-labelledby="xtools-attention-title" hidden>
+              <h2 id="xtools-attention-title" data-copy="attention"></h2>
+              <div class="xtools-workspace-group">
+                <div class="xtools-workspace-row xtools-attention-controls">
+                  <span id="xtools-attention-notifications" data-copy="notifications"></span>
+                  <button type="button" class="xtools-switch" data-action="notifications" role="switch" aria-labelledby="xtools-attention-notifications"></button>
+                  <button type="button" class="xtools-workspace-button" data-action="refreshAttention"></button>
+                </div>
+              </div>
+              <p class="xtools-workspace-note" role="status" data-value="attentionStatus"></p>
+              <div class="xtools-workspace-group xtools-attention-list" data-value="attentionList"></div>
             </section>
             <section data-xtools-section="remote" aria-labelledby="xtools-remote-title" hidden>
               <h2 id="xtools-remote-title" data-copy="remote"></h2>
@@ -204,10 +248,22 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     for (const item of main.querySelectorAll('[data-xtools-view]')) {
       const key = item.dataset.xtoolsView;
       register(item, () => select(key), (copy) => ({ label: copy[key], icon: viewIcons[key], selected: key === current,
-        hidden: key === 'remote' && features && !features.active('remote.sidebar') }));
+        hidden: features && ((key === 'remote' && !features.active('remote.sidebar')) ||
+          (key === 'attention' && !features.active('remote.attention'))) }));
     }
     register(main.querySelector('[data-action="standalone"]'), openStandalone, (copy) => ({
       label: overview().opening ? copy.opening : copy.standalone, disabled: overview().opening, variant: 'primary',
+      hidden: Boolean(features && !features.active('chat.standalone')),
+    }));
+    register(main.querySelector('[data-action="export"]'), () => void runExport(), (copy) => ({
+      label: exporting ? copy.exporting : copy.exportMarkdown, disabled: exporting || !activeSession(), variant: 'secondary',
+    }));
+    register(main.querySelector('[data-action="refreshAttention"]'), () => void attention.refresh(), (copy) => ({
+      label: copy.refreshAttention, disabled: attention.describe().loading, variant: 'secondary',
+    }));
+    register(main.querySelector('[data-action="notifications"]'), (value) => void attention.notifications(
+      typeof value === 'boolean' ? value : !attention.describe().notify), (copy) => ({
+      label: copy.notifications, modelValue: attention.describe().notify,
     }));
     register(main.querySelector('[data-action="language"]'), setLanguageMode, (copy) => ({
       modelValue: languageMode(), options: [
@@ -269,6 +325,69 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   function updateUnavailable() { return !status?.configured || statusUnavailable || requesting; }
   function updatePending() { return Boolean(requestedAt && Date.now() - requestedAt < 15_000); }
 
+  async function runExport() {
+    const id = activeSession();
+    if (!id || exporting) return;
+    exporting = true;
+    exportError = undefined;
+    render();
+    try { await exportConversation(); }
+    catch { exportError = id; }
+    finally { exporting = false; render(); }
+  }
+
+  function paintHistory(history) {
+    const block = node('[data-value="metricHistory"]');
+    block.hidden = !history.length;
+    const locale = language();
+    const key = JSON.stringify([locale, history]);
+    if (historyKey === key) return;
+    historyKey = key;
+    const rows = history.map((sample) => {
+      const row = document.createElement('tr');
+      const at = sample.at ? new Date(sample.at).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en') : '—';
+      const first = sample.firstTokenMs === undefined ? '—' : `${sample.firstTokenEstimated ? '≈ ' : ''}${Math.round(sample.firstTokenMs)} ms`;
+      const cache = sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`;
+      for (const value of [at, `${sample.estimated ? '≈ ' : ''}${sample.tps.toFixed(1)}`, first, cache, String(sample.tokens)]) {
+        const cell = document.createElement('td');
+        setText(cell, value);
+        row.append(cell);
+      }
+      return row;
+    });
+    block.querySelector('tbody').replaceChildren(...rows);
+  }
+
+  function paintAttention(copy) {
+    const state = attention.describe();
+    const list = node('[data-value="attentionList"]');
+    list.hidden = !state.rows.length;
+    const unavailable = state.unavailable.map((group) => `${group.name || copy.localDevice} · ${group.status === 'failed' ? copy.attentionError : copy.offline}`);
+    const summary = state.notice ? copy[state.notice] : state.loading ? copy.loading : state.error ? copy.attentionError :
+      unavailable.length ? unavailable.join(' · ') : state.partial ? copy.partialAttention : state.checked && !state.rows.length ? copy.attentionEmpty : '';
+    setText(node('[data-value="attentionStatus"]'), summary);
+
+    const label = (item) => [item.host || copy.localDevice, item.project, copy[item.kind]].filter(Boolean).join(' · ');
+    const key = JSON.stringify([language(), state.rows]);
+    if (!attentionView && nativeUi.has('MenuItem')) attentionView = nativeUi.mount(list, (api) => {
+      const strings = labels[language()] ?? labels.en;
+      return attention.describe().rows.map((row) => api.vnode(api.MenuItem, { key: row.id, role: 'button',
+        class: 'xtools-attention-item', description: [row.host || strings.localDevice, row.project, strings[row.kind]].filter(Boolean).join(' · '),
+        onClick: () => openSession(row.id),
+      }, { default: () => row.title || strings.unnamedChat }));
+    });
+    if (attentionView) attentionView.update();
+    else if (attentionListKey !== key) list.replaceChildren(...state.rows.map((item) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'xtools-attention-item xtools-project-menu-item';
+      row.textContent = `${item.title || copy.unnamedChat} · ${label(item)}`;
+      row.addEventListener('click', () => openSession(item.id));
+      return row;
+    }));
+    attentionListKey = key;
+  }
+
   function paintSettings(copy) {
     const releaseText = statusUnavailable ? copy.unavailable : !status ? copy.loading : !status.configured ? copy.sourceMissing
       : updatePending() ? copy.checking : [copy[phases[status.phase]] ?? copy.ready, status.tag, status.reason].filter(Boolean).join(' · ');
@@ -322,6 +441,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   function render() {
     const next = current && app.querySelector('.app-shell > .app');
     if (!next) {
+      attention.visible(false);
       host?.classList.remove('xtools-workspace-active');
       host = undefined;
       if (page) page.hidden = true;
@@ -337,7 +457,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       const locale = language();
       const copy = labels[locale] ?? labels.en;
       const remoteVisible = !features || features.active('remote.sidebar');
-      if (!remoteVisible && current === 'remote') { current = 'overview'; storeView(); }
+      const attentionVisible = !features || features.active('remote.attention');
+      if ((!remoteVisible && current === 'remote') || (!attentionVisible && current === 'attention')) { current = 'overview'; storeView(); }
+      attention.visible(current === 'attention');
       for (const element of page.querySelectorAll('[data-requires]')) {
         element.hidden = Boolean(features && !features.active(element.dataset.requires));
       }
@@ -349,7 +471,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       paintControls(copy);
       for (const section of page.querySelectorAll('[data-xtools-section]')) section.hidden = section.dataset.xtoolsSection !== current;
       if (current === 'overview') {
-        const { number, detail, firstToken, cacheHit, failed } = overview();
+        const { number, detail, firstToken, cacheHit, failed, history } = overview();
         setText(node('[data-value="speed"]'), `${number} TPS`);
         setText(node('[data-value="firstToken"]'), firstToken);
         setText(node('[data-value="cacheHit"]'), cacheHit);
@@ -357,6 +479,12 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         const notice = node('[data-value="standaloneError"]');
         notice.hidden = !failed;
         setText(notice, failed ? copy.standaloneError : '');
+        const exportNotice = node('[data-value="exportError"]');
+        exportNotice.hidden = !exportError || exportError !== activeSession();
+        setText(exportNotice, exportNotice.hidden ? '' : copy.exportFailed);
+        paintHistory(history);
+      } else if (current === 'attention') {
+        paintAttention(copy);
       } else if (current === 'remote') {
         const hostList = node('.xtools-workspace-hosts');
         if (manager.root.parentElement !== hostList) hostList.append(manager.root);
@@ -388,6 +516,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       window.clearInterval(refreshTimer);
       refreshTimer = undefined;
       for (const { view } of controls) view?.dispose();
+      attentionView?.dispose();
       featurePage?.dispose();
       host?.classList.remove('xtools-workspace-active');
       page?.remove();

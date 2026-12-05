@@ -1,7 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { liveBridge, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
@@ -20,6 +22,7 @@ function command(file, args, { cwd, timeout = 60_000 } = {}) {
 }
 
 export function githubOrigin(url) {
+  if (typeof url !== 'string') return null;
   const origin = url.trim().match(/^(https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i);
   if (!origin || [origin[2], origin[3]].some((part) => part === '.' || part === '..')) return null;
   const repository = `${origin[2]}/${origin[3]}`;
@@ -27,59 +30,128 @@ export function githubOrigin(url) {
   return { repository, remote };
 }
 
+export const defaultUpdateOrigin = githubOrigin('https://github.com/Arcueid77/kimi-code-xtools.git');
+
 export function repositoryOrigin(cwd) {
   return command('git', ['remote', 'get-url', 'origin'], { cwd }).then(({ stdout }) => githubOrigin(stdout));
 }
 
-function formalRelease(value) {
+const maxArchiveBytes = 180 * 1024 * 1024;
+const versionTag = /^v\d+\.\d+\.\d+$/;
+const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
+
+function packageUrl(repository, tag) {
+  return `https://github.com/${repository}/releases/download/${tag}/kimi-code-xtools-${tag}-windows-x64.zip`;
+}
+
+function apiRepository({ repository }) {
+  if (typeof repository !== 'string' || githubOrigin(`https://github.com/${repository}.git`)?.repository !== repository) {
+    throw new Error('自动更新仓库配置无效。');
+  }
+  return `https://api.github.com/repos/${repository}`;
+}
+
+const githubHeaders = { accept: 'application/vnd.github+json', 'user-agent': 'kimi-code-xtools-updater' };
+
+function formalRelease(value, repository) {
   if (value?.draft || value?.prerelease) return null;
   if (!Number.isSafeInteger(value?.id) || value.id < 1 || typeof value.tag_name !== 'string' ||
       !value.tag_name || !Number.isFinite(Date.parse(value.published_at))) throw new Error('GitHub Release 信息不完整。');
-  return { id: String(value.id), tag: value.tag_name, publishedAt: value.published_at };
-}
-
-export async function latestRelease(config, run = command) {
-  const repo = `repos/${config.repository}`;
-  const api = (path) => run('gh', ['api', '--hostname', 'github.com', path]);
-  let response;
-  try {
-    response = await api(repo + '/releases/latest');
-  } catch (error) {
-    if (String(error.stderr).includes('HTTP 404')) {
-      try { await api(repo); return null; } catch {}
-    }
-    throw new Error('无法查询 GitHub Release。请检查 gh 登录、仓库权限和网络连接。');
+  const release = { id: String(value.id), tag: value.tag_name, publishedAt: value.published_at };
+  if (!versionTag.test(release.tag)) return release;
+  const url = packageUrl(repository, release.tag);
+  const asset = value.assets?.find((item) => item.browser_download_url === url && item.state === 'uploaded');
+  if (asset && /^sha256:[a-f0-9]{64}$/i.test(asset.digest) &&
+      Number.isSafeInteger(asset.size) && asset.size > 0 && asset.size <= maxArchiveBytes) {
+    release.asset = { url, size: asset.size, sha256: asset.digest.slice(7).toLowerCase() };
   }
-  return formalRelease(JSON.parse(response.stdout));
+  return release;
 }
 
-export async function checkoutRelease(root, config, release, run = command) {
+export async function latestRelease(config, { fetcher = fetch } = {}) {
+  const repo = apiRepository(config);
+  const options = { headers: githubHeaders, redirect: 'error', signal: AbortSignal.timeout(15_000) };
+  try {
+    const response = await fetcher(`${repo}/releases/latest`, options);
+    if (response.ok) return formalRelease(await response.json(), config.repository);
+    if (response.status === 404 && (await fetcher(repo, options)).ok) return null;
+  } catch {}
+  throw new Error('无法读取公开的 GitHub Release，请检查仓库和网络连接。');
+}
+
+async function download(url, fetcher, signal) {
+  for (let hops = 0; hops < 4; hops += 1) {
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || !downloadHosts.has(url.hostname)) break;
+    const response = await fetcher(url.href, { redirect: 'manual', signal });
+    if (response.ok && response.body) return response.body;
+    const location = response.headers.get('location');
+    await response.body?.cancel().catch(() => {});
+    if (response.status < 300 || response.status >= 400 || !location) break;
+    url = new URL(location, url);
+  }
+  throw new Error('无法从 GitHub 下载 Windows 安装包。');
+}
+
+function verifyArchiveEntries(list, detailed) {
+  const names = list.trim().split(/\r?\n/);
+  if (!names.includes('release.json') || !names.includes('payload/scripts/desktop.mjs')) throw new Error('Windows 安装包缺少必要文件。');
+  const seen = new Set();
+  for (const name of names) {
+    const path = name.replace(/\/$/, '');
+    if (!/^(?:payload|runtime)(?:\/|$)|^(?:Install\.cmd|Repair\.cmd|Uninstall\.cmd|INSTALL\.txt|setup\.mjs|release\.json)$/.test(path) ||
+        /[\\:\x00-\x1f]/.test(path) || path.split('/').some((part) => !part || part === '.' || part === '..' || /[. ]$/.test(part)) ||
+        seen.has(path.toLowerCase())) throw new Error('Windows 安装包含无效路径。');
+    seen.add(path.toLowerCase());
+  }
+  const types = detailed.trim().split(/\r?\n/);
+  if (types.length !== names.length || types.some((line) => !/^[d-]/.test(line))) throw new Error('Windows 安装包含非普通文件。');
+}
+
+export async function downloadRelease(root, config, release, { fetcher = fetch, run = command } = {}) {
+  const repo = apiRepository(config);
+  const asset = release.asset;
+  if (!asset || !versionTag.test(release.tag) || !/^\d+$/.test(release.id) ||
+      asset.url !== packageUrl(config.repository, release.tag) || !/^[a-f0-9]{64}$/.test(asset.sha256) ||
+      !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > maxArchiveBytes) {
+    throw new Error('这个 Release 缺少带 SHA-256 校验的 Windows x64 安装包。');
+  }
   await mkdir(root, { recursive: true });
   if (await realpath(root) !== root) throw new Error('Release 目录指向其他位置。');
-  const ref = `refs/tags/${release.tag}`;
-  await run('git', ['check-ref-format', ref]).catch(() => { throw new Error('GitHub Release tag 无效。'); });
   const directory = await mkdtemp(join(root, `release-${release.id}-`));
-  const git = (args) => run('git', [`--git-dir=${join(directory, '.git')}`, `--work-tree=${directory}`,
-    '-c', `core.hooksPath=${join(directory, '.git', 'xtools-empty-hooks')}`, ...args],
-  { cwd: directory, timeout: 120_000 });
   try {
-    await run('git', ['init', '--quiet', '--template=', '--', directory], { cwd: directory });
-    try {
-      await git(['fetch', '--quiet', '--no-tags', '--depth=1', '--', config.remote, ref]);
-    } catch {
-      throw new Error(`无法拉取 Release tag ${release.tag}。请检查 Git 登录和 tag 是否存在。`);
+    const archive = join(directory, 'installer.zip');
+    const signal = AbortSignal.timeout(180_000);
+    const body = await download(new URL(asset.url), fetcher, signal);
+    let size = 0;
+    const hash = createHash('sha256');
+    await pipeline(body, async function* (chunks) {
+      for await (const piece of chunks) {
+        size += piece.length;
+        if (size > asset.size) throw new Error('Windows 安装包大小与 Release 记录不一致。');
+        hash.update(piece);
+        yield piece;
+      }
+    }, createWriteStream(archive, { flags: 'wx' }), { signal });
+    if (size !== asset.size || hash.digest('hex') !== asset.sha256) throw new Error('Windows 安装包的 SHA-256 校验失败。');
+
+    const tar = process.platform === 'win32' ? 'tar.exe' : 'tar';
+    const [{ stdout: names }, { stdout: details }] = await Promise.all([
+      run(tar, ['-tf', archive]), run(tar, ['-tvf', archive]),
+    ]);
+    verifyArchiveEntries(names, details);
+    await run(tar, ['-xf', archive, '-C', directory, 'release.json', 'payload'], { cwd: directory });
+    const payload = join(directory, 'payload');
+    const manifest = await readJson(join(directory, 'release.json'));
+    const project = await readJson(join(payload, 'package.json'));
+    const target = await fetcher(`${repo}/commits/${release.tag}`, { headers: githubHeaders, redirect: 'error', signal });
+    const commit = target.ok ? (await target.json()).sha : null;
+    if (!/^[a-f0-9]{40}$/.test(commit) || manifest?.repository !== config.repository || manifest.commit !== commit ||
+        manifest.release?.id !== release.id || manifest.release.tag !== release.tag || project?.name !== 'kimi-code-xtools' ||
+        `v${project.version}` !== release.tag || project.xtoolsReleaseProtocol !== 1 || await realpath(payload) !== payload ||
+        !(await stat(join(payload, 'node_modules', 'ws', 'package.json'))).isFile()) {
+      throw new Error('安装包内容与 GitHub Release 标签不匹配。');
     }
-    const { stdout } = await git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
-    const commit = stdout.trim();
-    if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('无法确认 Release tag 对应的提交。');
-    await git(['checkout', '--quiet', '--detach', commit]);
-    const project = await readJson(join(directory, 'package.json'));
-    if (project?.name !== 'kimi-code-xtools' || project.xtoolsReleaseProtocol !== 1) {
-      throw new Error(`Release ${release.tag} 不包含兼容的自动更新安装器。`);
-    }
-    await run(process.execPath, [config.npm, 'ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'],
-      { cwd: directory, timeout: 180_000 }).catch(() => { throw new Error('无法安装 Release 的锁定依赖。'); });
-    return { directory, commit };
+    return { directory: payload, commit };
   } catch (error) {
     const checked = await realpath(directory).catch(() => null);
     if (checked === directory && dirname(checked) === root) await rm(checked, { recursive: true, force: true }).catch(() => {});
@@ -128,13 +200,16 @@ async function recoverRelease(stateDir, config, pending) {
   return installedRelease(stateDir, config, pending.release, pending.commit, { ...entry, directory: config.app });
 }
 
-function alreadyInstalled(installed, release) {
-  return installed && (installed.id === release.id || installed.tag === release.tag ||
-    Date.parse(installed.publishedAt) > Date.parse(release.publishedAt));
+function newerVersion(current, candidate) {
+  if (!versionTag.test(current) || !versionTag.test(candidate)) return false;
+  const left = current.slice(1).split('.').map(BigInt);
+  const right = candidate.slice(1).split('.').map(BigInt);
+  const difference = left.findIndex((value, index) => value !== right[index]);
+  return difference >= 0 && left[difference] > right[difference];
 }
 
 export async function checkForRelease(stateDir, {
-  lookup = latestRelease, checkout = checkoutRelease, install = installRelease, verify = verifyInstallation, force = false,
+  lookup = latestRelease, checkout = downloadRelease, install = installRelease, verify = verifyInstallation, force = false,
 } = {}) {
   const root = updateDirectory(stateDir);
   const settings = join(root, 'config.json');
@@ -166,7 +241,8 @@ export async function checkForRelease(stateDir, {
       release = await lookup(config);
       if (!release) return await finish({ phase: 'no-release' });
       const current = previous.installed;
-      if (current?.app === config.app && current.repository === config.repository && alreadyInstalled(current, release)) {
+      if (newerVersion(`v${entry.version}`, release.tag) || (current?.app === config.app && current.repository === config.repository &&
+          (current.id === release.id || current.tag === release.tag || newerVersion(current.tag, release.tag)))) {
         return await finish({ phase: 'current', tag: release.tag });
       }
       if (!config.enabled) return await finish({ phase: 'available', tag: release.tag });

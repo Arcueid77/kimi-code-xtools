@@ -4,6 +4,8 @@
 
 适用于 Windows 版 Kimi Code Desktop 的增强工具。
 
+**[下载 Windows x64 安装包](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**。完整解压，双击 `Install.cmd`，然后重开 Kimi Code Desktop。
+
 ![XTools 工作区与远程主机侧栏](docs/images/xtools-overview.png)
 
 ## 功能
@@ -12,10 +14,12 @@
 | --- | --- |
 | XTools 工作区 | 点击左侧 **搜索** 下方的 **XTools**，查看会话指标、调整设置、管理功能和导出诊断。 |
 | 远程会话 | 在左侧项目列表下方打开 **远程主机 → 管理**，选中已开启远控的设备。展开主机与项目后，在主对话区继续原会话。 |
+| 多设备待处理 | 打开 **XTools → 待处理**，查看各设备上运行中、等待审批或回复、近期失败的会话。点击回到原会话，可选开启桌面提醒。 |
 | 远程附件 | 在远端会话的输入框添加文件。文件上传到会话所属主机，输入框会显示上传进度。 |
 | 跨设备搜索 | 从左侧 **搜索** 查找本机和已接入设备的会话。结果显示设备名，并可直接打开原会话。 |
 | 远程终端 | 在 **远程主机 → 管理 → 终端** 为设备绑定 SSH 地址。在该设备的会话中打开原生终端面板。 |
 | 生成指标 | TPS 显示在输入框的上下文环左侧。上下文环隐藏时，TPS 显示在模型选择器左侧。悬停或键盘聚焦可查看首字延迟和缓存命中率。 |
+| 会话记录 | 在 **XTools → 概览** 查看当前会话最近的生成指标，或将本机和远端会话导出为 Markdown。 |
 | 不关联项目的会话 | 新建会话时打开项目选择器，在 **添加项目** 下方选择 **不关联项目**。 |
 
 TPS 按最近一次模型请求的输出 Token 数和流式生成耗时计算。耗时由会话事件推算时，数值前显示 `≈`。当前会话没有采样数据时显示 `— TPS`。
@@ -33,6 +37,10 @@ TPS 按最近一次模型请求的输出 Token 数和流式生成耗时计算。
 在 **XTools → 设置 → 界面语言** 选择 **跟随 Kimi Code**、**简体中文** 或 **English**。默认跟随客户端语言。语言切换立即生效，所选设置会保存在本机。
 
 ## 安装
+
+### 使用安装包
+
+从 [正式发布页](https://github.com/Arcueid77/kimi-code-xtools/releases/latest) 下载 Windows x64 ZIP，完整解压后双击 `Install.cmd`。从 v0.2.0 起，使用对应版本包内的 `Repair.cmd` 可以修复入口，`Uninstall.cmd` 可以卸载。安装在自定义目录时，可在终端执行 `Install.cmd --app "安装目录"`。
 
 ### 交给 Agent 安装
 
@@ -108,7 +116,7 @@ npm run desktop:doctor
 npm run desktop:update -- enable
 ```
 
-Windows 登录后台使用现有的 gh 和 Git 登录，每 6 小时检查一次当前仓库的最新正式 Release。更新按 tag 拉取到用户目录下的 `.kimi-code-xtools\remote\updates\releases`。Windows 保护的客户端目录会在需要写入时请求管理员授权。
+Windows 后台通过 GitHub 的公开接口每 6 小时检查一次正式 Release。它下载 Windows 安装包，核对 SHA-256 和标签提交后，再应用新版。Windows 保护的客户端目录会在需要写入时请求管理员授权。
 
 安装确认后，打开的窗口会加载新版，远端会话会回到原来的主机和会话。客户端关闭时，下次打开会直接加载新版。
 
@@ -123,3 +131,7 @@ Windows 登录后台使用现有的 gh 和 Git 登录，每 6 小时检查一次
 每次安装都会在客户端目录外保存离线缓存。Kimi Code 升级完成后，后台发现 XTools 的入口或资源缺失，就从缓存恢复上次安装的版本。离线修复独立于 GitHub Release 检查。
 
 如果状态显示「已修复，待刷新」，当前窗口可能还没有加载 XTools。可以正常退出并重开 Kimi Code，或先切到「新建会话」再按 Ctrl+R。已安装的版本和修复状态均可通过 `npm run desktop:update -- status` 查看。
+
+## 许可证
+
+[MIT](LICENSE)

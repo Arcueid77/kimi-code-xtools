@@ -1,0 +1,116 @@
+name: Windows validation and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Build and verify the installer before publishing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Use a stable vX.Y.Z tag.' }
+          $sha = git rev-parse "$tag^{commit}"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $path = "repos/$env:GITHUB_REPOSITORY/releases"
+          $pages = gh api "${path}?per_page=100" --paginate --slurp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $draft = $null
+          foreach ($page in (ConvertFrom-Json -InputObject ($pages -join "`n") -NoEnumerate)) {
+            foreach ($release in $page) {
+              if ($release.tag_name -eq $tag) { $draft = $release }
+            }
+          }
+          if ($draft -and (-not $draft.draft -or $draft.prerelease)) { throw 'This tag already has a public or prerelease Release.' }
+          if (!$draft) {
+            $response = gh api $path --method POST -f "tag_name=$tag" -f "target_commitish=$sha" -f "name=XTools $tag" -F draft=true
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $draft = $response | ConvertFrom-Json
+          }
+          $output = Join-Path $env:RUNNER_TEMP 'xtools-release'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          $name = "kimi-code-xtools-$tag-windows-x64.zip"
+          $zip = Join-Path $output $name
+          $existing = @($draft.assets | Where-Object { $_.name -eq $name })
+          if ($existing.Count -gt 1) { throw 'Duplicate installer assets.' }
+          if ($existing.Count -eq 1) {
+            gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $name --dir $output
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $previousHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($existing[0].digest -ne "sha256:$previousHash") { throw 'The existing draft installer failed its digest check.' }
+          } else {
+            $runtime = Join-Path $env:RUNNER_TEMP 'node-v24.23.0-win-x64.zip'
+            Invoke-WebRequest -Uri 'https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip' -OutFile $runtime
+            node scripts/package-windows.mjs $tag $runtime $output $draft.id
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $manifestJson = tar.exe -xOf $zip release.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $manifest = $manifestJson | ConvertFrom-Json
+          if ($manifest.commit -ne $sha -or $manifest.release.tag -ne $tag -or $manifest.release.id -ne [string]$draft.id) {
+            throw 'The installer does not match this draft and commit.'
+          }
+          node scripts/smoke-windows-package.mjs $zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($existing.Count -eq 0) {
+            gh release upload $tag $zip --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $response = gh api "$path/$($draft.id)"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $ready = $response | ConvertFrom-Json
+          $asset = @($ready.assets | Where-Object { $_.name -eq $name -and $_.state -eq 'uploaded' -and $_.digest -eq "sha256:$hash" })
+          if (-not $ready.draft -or $asset.Count -ne 1 -or $asset[0].size -ne (Get-Item -LiteralPath $zip).Length) {
+            throw 'The draft does not contain the verified installer.'
+          }
+          $notes = Join-Path $output 'release-notes.md'
+          $download = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$name"
+          $prefix = @"
+          ## Windows x64 安装包 / Windows x64 installer
+
+          [下载 / Download]($download)
+
+          解压后双击 Install.cmd，完成后重开 Kimi Code Desktop。包内也有 Repair.cmd 和 Uninstall.cmd。
+
+          Extract the ZIP, double-click Install.cmd, and reopen Kimi Code Desktop. Repair.cmd and Uninstall.cmd are included.
+
+          SHA-256 ``$hash``
+          "@
+          if ($ready.body -and -not $ready.body.Contains($download)) { $prefix += "`n`n" + $ready.body }
+          [IO.File]::WriteAllText($notes, $prefix, [Text.UTF8Encoding]::new($false))
+          gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file $notes --draft=false --latest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

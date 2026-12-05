@@ -36,8 +36,13 @@ export async function readFeatures(base, { terminalInstalled = false } = {}) {
 }
 
 export async function saveFeatures(base, value) {
+  const legacy = value?.features && !Object.hasOwn(value.features, 'remote.attention');
   const saved = normalizeFeatures(value);
-  if (!saved || featureDefinitions.some(({ id }) => !modes.includes(value.features[id]))) throw new Error('invalid-feature-settings');
+  if (!saved || featureDefinitions.some(({ id }) => !(legacy && id === 'remote.attention') && !modes.includes(value.features[id]))) {
+    throw new Error('invalid-feature-settings');
+  }
+  // A window opened before the helper updated may still submit the old feature list.
+  if (legacy && saved.profile === 'custom') saved.features['remote.attention'] = (await readFeatures(base)).settings.features['remote.attention'];
   const settings = { ...saved, updatedAt: Date.now() };
   await mkdir(base, { recursive: true });
   await writeJson(settingsPath(base), settings);

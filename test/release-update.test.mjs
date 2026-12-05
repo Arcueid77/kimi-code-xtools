@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { installWindowsDesktop, runDesktop } from '../scripts/desktop.mjs';
-import { checkoutRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease, releaseStatus,
+import { downloadRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease, releaseStatus,
   startReleaseMonitor } from '../scripts/release-updater.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
@@ -62,16 +63,32 @@ async function fixture(context) {
   return { directory, app, base, updates, launch };
 }
 
-test('queries the formal GitHub Release endpoint through the existing gh login', async () => {
+test('discovers the public Release and Windows package digest over HTTPS', async () => {
   const lookups = [];
-  const result = await latestRelease(origin, async (program, args) => {
-    lookups.push([program, ...args]);
-    return { stdout: JSON.stringify({ id: 42, tag_name: release.tag, published_at: release.publishedAt,
-      draft: false, prerelease: false }) };
+  const tag = 'v1.2.0';
+  const url = `https://github.com/${origin.repository}/releases/download/${tag}/kimi-code-xtools-${tag}-windows-x64.zip`;
+  const sha256 = 'c'.repeat(64);
+  const result = await latestRelease(origin, { fetcher: async (path) => {
+    lookups.push(path);
+    return Response.json({ id: 42, tag_name: tag, published_at: release.publishedAt, draft: false, prerelease: false,
+      assets: [{ browser_download_url: url, state: 'uploaded', size: 30, digest: `sha256:${sha256}` }] });
+  } });
+  assert.deepEqual(result, { ...release, tag, asset: { url, size: 30, sha256 } });
+  assert.deepEqual(lookups, ['https://api.github.com/repos/fixture/kimi-code-xtools/releases/latest']);
+  assert.equal(await latestRelease(origin, { fetcher: async () => Response.json({ prerelease: true }) }), null);
+});
+
+test('keeps a newer renderer when an older tag becomes the latest Release', async (context) => {
+  const { app, base } = await fixture(context);
+  const index = join(app, 'index.html');
+  const current = await readFile(index, 'utf8');
+  assert.match(current, /<meta name="kimi-code-xtools-version"/);
+  const result = await checkForRelease(base, { force: true,
+    lookup: async () => ({ id: '14', tag: 'v0.1.1', publishedAt: '2026-12-03T00:00:00Z' }),
+    checkout() { assert.fail('An older version was downloaded'); },
   });
-  assert.deepEqual(result, release);
-  assert.deepEqual(lookups, [['gh', 'api', '--hostname', 'github.com', 'repos/fixture/kimi-code-xtools/releases/latest']]);
-  assert.equal(await latestRelease(origin, async () => ({ stdout: '{"prerelease":true}' })), null);
+  assert.equal(result.phase, 'current');
+  assert.equal(await readFile(index, 'utf8'), current);
 });
 
 test('the authenticated window can check Releases and change the automatic update setting', async (context) => {
@@ -108,30 +125,32 @@ test('the authenticated window can check Releases and change the automatic updat
   assert.equal(checked.tag, release.tag);
 });
 
-test('fetches the exact tag into an isolated detached checkout', async (context) => {
+test('uses a checked package in an isolated directory and rejects a damaged download', async (context) => {
   const { directory } = await fixture(context);
-  const mirror = join(directory, 'origin.git');
-  const git = (args, input) => execFileSync('git', ['--git-dir', mirror, ...args], {
-    input, encoding: 'utf8', windowsHide: true,
-    env: { ...process.env, GIT_AUTHOR_NAME: 'XTools test', GIT_AUTHOR_EMAIL: 'fixture@example.test',
-      GIT_COMMITTER_NAME: 'XTools test', GIT_COMMITTER_EMAIL: 'fixture@example.test' },
-  }).trim();
-  execFileSync('git', ['init', '--quiet', '--bare', '--template=', mirror], { windowsHide: true });
-  const blob = git(['hash-object', '-w', '--stdin'], '{"name":"kimi-code-xtools","xtoolsReleaseProtocol":1}');
-  const tree = git(['mktree'], `100644 blob ${blob}\tpackage.json\n`);
-  const commit = git(['commit-tree', tree, '-m', 'Fixture release']);
-  git(['update-ref', 'refs/tags/' + release.tag, commit]);
-  const seen = [];
-  const checked = await checkoutRelease(join(directory, 'candidates'), { remote: mirror, npm: 'fixture-npm' }, release,
-    async (program, args, options) => {
-      seen.push([program, ...args]);
-      if (program !== 'git') return { stdout: '' };
-      return { stdout: execFileSync('git', args, { cwd: options?.cwd, encoding: 'utf8', windowsHide: true }) };
-    });
+  const tag = 'v1.2.0';
+  const bytes = Buffer.from('fixture installer bytes');
+  const commit = 'b'.repeat(40);
+  const url = `https://github.com/${origin.repository}/releases/download/${tag}/kimi-code-xtools-${tag}-windows-x64.zip`;
+  const published = { ...release, tag, asset: { url, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } };
+  const fetcher = async (address) => address === url ? new Response(bytes) : Response.json({ sha: commit });
+  const names = ['release.json', 'payload/scripts/desktop.mjs'];
+  let extracted = false;
+  const checked = await downloadRelease(join(directory, 'candidates'), origin, published, { fetcher, run: async (_program, args, options) => {
+    if (args[0] === '-tf') return { stdout: names.join('\n') };
+    if (args[0] === '-tvf') return { stdout: names.map((name) => `-rw-rw-r-- ${name}`).join('\n') };
+    assert.equal(args[0], '-xf');
+    assert.deepEqual(await readFile(args[1]), bytes);
+    extracted = true;
+    await mkdir(join(options.cwd, 'payload', 'node_modules', 'ws'), { recursive: true });
+    await writeJson(join(options.cwd, 'release.json'), { repository: origin.repository, commit, release: { id: release.id, tag } });
+    await writeJson(join(options.cwd, 'payload', 'package.json'), { name: 'kimi-code-xtools', version: '1.2.0', xtoolsReleaseProtocol: 1 });
+    await writeJson(join(options.cwd, 'payload', 'node_modules', 'ws', 'package.json'), { name: 'ws' });
+  } });
   assert.equal(checked.commit, commit);
-  assert.ok(seen.some((args) => args.at(-1) === 'refs/tags/' + release.tag && args.includes('fetch')));
-  assert.ok(seen.some((args) => args.includes('ci') && args.includes('--ignore-scripts')));
-  assert.equal((await readFile(join(checked.directory, '.git', 'HEAD'), 'utf8')).trim(), commit);
+  assert.ok(extracted);
+  await assert.rejects(downloadRelease(join(directory, 'candidates'), origin, published, {
+    fetcher: async () => new Response(Buffer.alloc(bytes.length)), run: assert.fail,
+  }), /SHA-256/);
 });
 
 test('keeps the original entry and restarts the old helper when the installation fails', async (context) => {

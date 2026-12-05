@@ -317,6 +317,44 @@ export function createRemoteAdapter(window, {
 
   function eligible() { return remoteKinds().filter((host) => host.status === 'ready'); }
 
+  async function readSessionData(path, signal, host) {
+    const origin = kapOrigin();
+    if (!origin) throw new Error('desktop-unavailable');
+    const request = new Request(origin + api + path, { headers: host ? undefined : nativeHeaders(), signal });
+    const response = await (host ? proxy(host, path, request) : nativeFetch(request));
+    const { code, data } = await response.json();
+    if (!response.ok || code !== 0 || !data) throw new Error('session-read-unavailable');
+    return data;
+  }
+
+  async function attentionSessions(signal) {
+    const owner = sessions;
+    const account = inventory?.account;
+    const local = { id: null, name: null, status: 'ready' };
+    const groups = await Promise.all([local, ...remoteKinds()].map(async (host) => {
+      const group = { hostId: host.id, name: host.name, status: host.status };
+      if (host.status !== 'ready') return group;
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(6_000)]);
+      const recent = '/sessions?archived=false&page_size=50';
+      const results = await Promise.allSettled([recent, `${recent}&busy=true`].map((path) => readSessionData(path, deadline, host.id)));
+      const pages = results.flatMap((entry) => entry.status === 'fulfilled' && Array.isArray(entry.value.items) ? [entry.value] : []);
+      if (!pages.length) return { ...group, status: 'failed' };
+      const records = new Map(pages.flatMap((page) => page.items.map((item) => [item.id, item])));
+      const projects = new Map((snapshots.get(host.id)?.projects ?? []).map((project) => [project.id, project]));
+      return { ...group, sessions: [...records.values()], projects,
+        partial: pages.length < results.length || pages.some((page) => page.has_more) };
+    }));
+    if (owner !== sessions || account !== inventory?.account) return groups.filter((group) => !group.hostId);
+    const selected = new Set(remoteKinds().map((host) => host.id));
+    return groups.filter((group) => !group.hostId || selected.has(group.hostId));
+  }
+
+  function readTurnPage(id, cursor, signal) {
+    const query = new URLSearchParams({ page_size: '50' });
+    if (cursor !== undefined) query.set('before_ordinal', String(cursor));
+    return readSessionData(`/sessions/${encodeURIComponent(id)}/agents/main/turns?${query}`, signal, remoteIdOrigin(id)?.host);
+  }
+
   function search(query, signal) {
     const origin = kapOrigin();
     if (!origin || !searchScope) return Promise.resolve({ items: [], sources: [] });
@@ -632,6 +670,8 @@ export function createRemoteAdapter(window, {
       return { status, inventory, devices, selection: selection(), checking: Boolean(pending), hosts: remoteKinds(devices), snapshots, capability };
     },
     refresh,
+    attentionSessions,
+    readTurnPage,
     releaseStatus: control.releaseStatus,
     checkForUpdate: control.checkForUpdate,
     setAutomaticUpdates: control.setAutomaticUpdates,

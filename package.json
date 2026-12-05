@@ -1,8 +1,9 @@
 {
   "name": "kimi-code-xtools",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "xtoolsReleaseProtocol": 1,
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "test": "node --test",
