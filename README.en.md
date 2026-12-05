@@ -105,21 +105,24 @@ Safe mode restores the official startup entry. Disabling it reapplies the saved 
 
 ### GitHub Release updates
 
-Install this version of XTools, then enable automatic updates in **XTools → Settings** or run the command below from the source directory. For a custom Desktop installation, append `--app "installation directory"` after `enable`.
+In **XTools → Settings → Updates and repair**, set **Check for updates automatically** and **Install updates when found** independently. The install option applies to updates found by either a manual or scheduled check. When it is off, select **Update now** to install an available release once.
+
+Run the command below from the source directory to enable both options. For a custom Desktop installation, append `--app "installation directory"` after `enable`.
 
 ```powershell
 npm run desktop:update -- enable
 ```
 
-The Windows helper checks the public GitHub API for stable releases every six hours. It downloads the installer, verifies its SHA-256 and tagged commit, and applies the update. Windows requests administrator approval when it needs to write to a protected Desktop installation.
+With scheduled checks enabled, the Windows helper checks the public GitHub API for stable releases every six hours. The installer verifies the download's SHA-256 and tagged commit before applying the update. Windows requests administrator approval when it needs to write to a protected Desktop installation.
 
 Open windows reload after the installation is confirmed. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
 
 | Command | Purpose |
 | --- | --- |
-| `npm run desktop:update -- check` | Check for a stable Release now. |
+| `npm run desktop:update -- check` | Check for a stable Release now and follow the automatic installation preference. |
+| `npm run desktop:update -- install` | Check and install a newer release once. |
 | `npm run desktop:update -- status` | Show the installed Release, check status, or failure reason. |
-| `npm run desktop:update -- disable` | Disable future automatic checks. |
+| `npm run desktop:update -- disable` | Disable scheduled checks and automatic installation. |
 
 ### Repair after Kimi Code updates
 

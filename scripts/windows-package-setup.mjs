@@ -62,7 +62,7 @@ export async function installPackage(input, { base = profileDirectory(), startup
       const configured = await readJson(configPath);
       const { repository, remote } = info;
       const app = receipt.directory;
-      if (!configured) await writeJson(configPath, { enabled: false, repository, remote, app });
+      if (!configured) await writeJson(configPath, { enabled: false, autoInstall: false, repository, remote, app });
       if (!configured || (configured.repository === repository && configured.app === app)) {
         const { revision, bridgeBuild } = receipt;
         const { tag } = info.release;

@@ -9,7 +9,7 @@ import { bridgeReady, bridgeStatus, installBridge, isWindowsDesktop, profileDire
 import { patchTerminalEntry } from './terminal-entry.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from './repair-state.mjs';
 import { readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
-import { defaultUpdateOrigin, repositoryOrigin } from './release-updater.mjs';
+import { automaticInstallation, defaultUpdateOrigin, repositoryOrigin } from './release-updater.mjs';
 import { featurePreset, modes, setFeatureMode } from '../src/feature-config.mjs';
 import { isSafeMode, readFeatures, saveFeatures, setSafeMode } from './feature-settings.mjs';
 import { nativeControls } from './native-ui.mjs';
@@ -290,7 +290,7 @@ export async function installWindowsDesktop(input, {
     }
     if (release) {
       const config = await readJson(join(updateDirectory(base), 'config.json'));
-      if (!config?.enabled || config.app !== renderer.dir || !loadRenderer(input).installed) {
+      if (config?.app !== renderer.dir || (release !== 'manual' && !automaticInstallation(config)) || !loadRenderer(input).installed) {
         throw new Error('客户端安装或自动更新设置已经变更。');
       }
     }
@@ -420,7 +420,7 @@ export async function configureTerminal(input, mode, { base = profileDirectory()
 async function disableUpdates(base) {
   const path = join(updateDirectory(base), 'config.json');
   const config = await readJson(path);
-  if (config?.enabled) await writeJson(path, { ...config, enabled: false });
+  if (config) await writeJson(path, { ...config, enabled: false, autoInstall: false });
 }
 
 export async function uninstallWindowsDesktop(input, { base = profileDirectory(), startup } = {}) {
@@ -448,7 +448,7 @@ async function associateUpdateSource(app) {
   const settings = join(updateDirectory(profileDirectory()), 'config.json');
   if (await readJson(settings)) return;
   const origin = await repositoryOrigin(sourceRoot).catch(() => null) ?? defaultUpdateOrigin;
-  await writeJson(settings, { enabled: false, ...origin, app });
+  await writeJson(settings, { enabled: false, autoInstall: false, ...origin, app });
 }
 
 function parseArgs(command, args) {
@@ -456,6 +456,7 @@ function parseArgs(command, args) {
     ? new Set(['--app', '--release-id', '--state-dir', '--result', '--repair-id', '--cache-id', '--stamp', '--bridge-build'])
     : command === 'configure' ? new Set(['--app', '--terminal'])
     : ['safe', 'restore-entry'].includes(command) ? new Set(['--app', '--state-dir']) : new Set(['--app']);
+  if (command === 'release-install') allowed.add('--update-mode');
   const parsed = Object.create(null);
   for (let i = 0; i < args.length; i += 2) {
     const option = args[i];
@@ -498,11 +499,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       if (!input || !receipt || (command !== 'renderer-install' && !releaseId && !repairId)) throw new Error('安装参数不完整。');
       if (command === 'renderer-install' && (!flags['--state-dir'] || !flags['--bridge-build'])) throw new Error('缺少后台版本信息。');
       if (!isWindowsDesktop(loadRenderer(input).dir)) throw new Error('自动更新仅支持 Windows 版 Kimi Code Desktop。');
+      const updateMode = flags['--update-mode'] ?? 'auto';
+      if (!['auto', 'manual'].includes(updateMode)) throw new Error('无效的更新方式。');
       const repair = command === 'repair-install' ? { cacheId: flags['--cache-id'], stamp: flags['--stamp'] } : undefined;
       const result = command === 'renderer-install' ? await installCachedRenderer(input, {
         sourceDir: sourceRoot, releaseId, repairId, bridgeBuild: flags['--bridge-build'], base: flags['--state-dir'],
       }) : await installWindowsDesktop(input, {
-        base: flags['--state-dir'], release: command === 'release-install', repair,
+        base: flags['--state-dir'], release: command === 'release-install' ? updateMode : undefined, repair,
         applyRenderer: (path, info) => applyWindowsRenderer(path, { ...info, releaseId, repairId }, receipt + '.renderer'),
       });
       await writeJson(receipt, result);

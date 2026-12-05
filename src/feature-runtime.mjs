@@ -67,6 +67,17 @@ export function createFeatureRuntime(window, app, boot, initial) {
   let entrySizing;
   let languageMode = readLanguageMode();
   let renderedLanguage;
+  const startupUrl = new URL(window.location.href);
+  const startupId = sessionIdAtPath(startupUrl.pathname);
+  const startupHost = remoteIdOrigin(startupId)?.host;
+  let startupSession;
+  if (startupHost && ['remote.core', 'remote.sessions'].every((id) => initial.features[id] !== 'off')) {
+    startupSession = { id: startupId, host: startupHost, deadline: Date.now() + 12_000 };
+    // Defer the scoped route until native startup has a connection to its owner.
+    // An early subscription through the local server can mark the remote chat as deleted in Desktop.
+    startupUrl.pathname = '/';
+    window.history.replaceState(window.history.state, '', startupUrl);
+  }
 
   function readLanguageMode() {
     try {
@@ -123,6 +134,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
   });
   const control = remote.control;
   const attention = createAttention(window, { language, onChange: schedule, openSession: remote.openSession,
+    devices: () => remote.describe().devices,
     async load(signal) {
       const groups = await remote.attentionSessions(signal);
       const local = groups.find((group) => group.hostId === null && group.status === 'ready');
@@ -582,6 +594,20 @@ export function createFeatureRuntime(window, app, boot, initial) {
     });
   }
 
+  function restoreStartupSession() {
+    if (!startupSession || nativeFeedPending) return;
+    if (Date.now() > startupSession.deadline) {
+      startupSession = undefined;
+      return;
+    }
+    const { id, host } = startupSession;
+    if (sessionIdAtPath(new URL(window.location.href).pathname) === id) return;
+    const { hosts, snapshots } = remote.describe();
+    if (!snapshots.has(host) || !hosts.some((device) => device.id === host && device.status === 'ready')) return;
+    startupSession = undefined;
+    remote.openSession(id, { replace: true });
+  }
+
   function draw(scope, id, callback, keys = []) {
     let stores = [];
     let binding;
@@ -672,6 +698,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
         remote.startSessions(scope);
         draw(scope, 'remote-groups', renderRemoteGroups, ['kimi.workspaces', 'kimi.sessions', 'kimi.hosts']);
         draw(scope, 'remote-native-feed', nativeRemoteFeed(scope));
+        draw(scope, 'remote-startup-session', restoreStartupSession, ['kimi.sessions']);
         scope.own(() => {
           clearProjectGroups(app, (id) => Boolean(store('kimi.hosts')?.blocked?.(id)));
           app.classList.remove('xtools-rc-active', 'xtools-rc-terminal-ready', 'xtools-rc-sidebar-disabled');
@@ -822,6 +849,12 @@ export function createFeatureRuntime(window, app, boot, initial) {
       workspacePage.close();
       schedule();
     });
+    if (startupSession) {
+      const cancel = (event) => { if (event.isTrusted) startupSession = undefined; };
+      lifecycle.listen(document, 'pointerdown', cancel, true);
+      lifecycle.listen(document, 'keydown', cancel, true);
+      lifecycle.listen(window, 'popstate', cancel);
+    }
     lifecycle.listen(app, 'click', (event) => {
       if (!workspacePage.isOpen) return;
       if (event.target?.closest('.sidebar-actions > button:not(.xtools-entry), .side :is([data-session-id], .gh-add)')) {
@@ -831,6 +864,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
     }, true);
     lifecycle.own(window.kimiDesktop?.onMenuAction?.((action) => {
       if (action === 'new-chat') {
+        startupSession = undefined;
         workspacePage.close();
         schedule();
       }

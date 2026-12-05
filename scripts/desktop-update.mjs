@@ -7,9 +7,9 @@ import { readJson, updateDirectory, writeJson } from './update-state.mjs';
 
 const [action, flag, input, extra] = process.argv.slice(2);
 try {
-  if (!['enable', 'disable', 'check', 'status'].includes(action) ||
+  if (!['enable', 'disable', 'check', 'install', 'status'].includes(action) ||
       (flag && (action !== 'enable' || flag !== '--app' || !input || extra))) {
-    throw new Error('用法：npm run desktop:update -- enable|disable|check|status。enable 可指定 --app "安装目录"。');
+    throw new Error('用法：npm run desktop:update -- enable|disable|check|install|status。enable 可指定 --app "安装目录"。');
   }
   if (process.platform !== 'win32') throw new Error('自动更新仅支持 Windows。');
   const base = profileDirectory();
@@ -24,14 +24,14 @@ try {
     const localOrigin = prior?.repository && prior.remote ? { repository: prior.repository, remote: prior.remote } : null;
     const origin = localOrigin ?? await repositoryOrigin(process.cwd()).catch(() => null) ?? defaultUpdateOrigin;
     await mkdir(root, { recursive: true });
-    await writeJson(settings, { enabled: true, ...origin, app: desktop.directory });
-    console.log(`已启用 ${origin.repository} 的正式 Release 自动更新。后台每 6 小时检查一次。`);
+    await writeJson(settings, { enabled: true, autoInstall: true, ...origin, app: desktop.directory });
+    console.log(`已为 ${origin.repository} 开启自动检查和自动安装。后台每 6 小时检查一次。`);
   } else if (action === 'disable') {
     const config = await readJson(settings);
-    if (config?.enabled) await writeJson(settings, { ...config, enabled: false });
-    console.log('已关闭后续的自动更新检查。');
+    if (config) await writeJson(settings, { ...config, enabled: false, autoInstall: false });
+    console.log('已关闭定时检查和自动安装。');
   } else {
-    const status = action === 'check' ? await checkForRelease(base, { force: true }) : await releaseStatus(base);
+    const status = action === 'status' ? await releaseStatus(base) : await checkForRelease(base, { mode: action });
     console.log(JSON.stringify(status, null, 2));
     if (status.phase === 'failed') process.exitCode = 1;
   }

@@ -74,23 +74,27 @@ export async function handleUpdateRequest(req, res, stateDir, build, updateWorke
   if (req.method === 'GET' && (req.url === '/updates' || req.url.startsWith('/updates?'))) {
     const loadedRepair = new URL(req.url, 'http://localhost').searchParams.get('repair');
     json(res, 200, await releaseStatus(stateDir, build, loadedRepair));
-  } else if (req.method === 'POST' && req.url === '/updates/check') {
+  } else if (req.method === 'POST' && ['/updates/check', '/updates/install'].includes(req.url)) {
     const current = await releaseStatus(stateDir, build);
     if (!current.configured) json(res, 409, { error: 'update-unconfigured' });
     else {
-      const worker = updateWorker(stateDir, ['check']);
+      const worker = updateWorker(stateDir, [req.url === '/updates/install' ? 'install' : 'check']);
       await new Promise((resolve, reject) => {
         worker.once('spawn', resolve);
         worker.once('error', reject);
       });
       json(res, 202, { phase: 'requested' });
     }
-  } else if (req.method === 'POST' && req.url === '/updates/automatic') {
+  } else if (req.method === 'POST' && ['/updates/automatic', '/updates/automatic-install'].includes(req.url)) {
     let enabled;
     try { enabled = JSON.parse((await bodyOf(req, 1024))?.toString() ?? '{}')?.enabled; } catch {}
     if (typeof enabled !== 'boolean') json(res, 400, { error: 'invalid-setting' });
-    else if (!(await setAutomaticUpdates(stateDir, enabled))) json(res, 409, { error: 'update-unconfigured' });
-    else json(res, 200, await releaseStatus(stateDir, build));
+    else {
+      const preference = req.url === '/updates/automatic' ? 'enabled' : 'autoInstall';
+      const saved = await setAutomaticUpdates(stateDir, enabled, preference);
+      if (saved) json(res, 200, await releaseStatus(stateDir, build));
+      else json(res, 409, { error: saved === false ? 'update-unconfigured' : 'update-settings-busy' });
+    }
   } else return false;
   return true;
 }

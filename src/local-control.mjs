@@ -113,6 +113,8 @@ export function createControlClient(window, fetch, legacy) {
     safe: () => query('/features/safe', {}),
     releaseStatus: (repair) => query(repair ? `/updates?${new URLSearchParams({ repair })}` : '/updates', undefined, true),
     checkForUpdate: () => query('/updates/check', {}, true),
+    installUpdate: () => query('/updates/install', {}, true),
     setAutomaticUpdates: (enabled) => query('/updates/automatic', { enabled }, true),
+    setAutomaticInstallation: (enabled) => query('/updates/automatic-install', { enabled }, true),
   };
 }

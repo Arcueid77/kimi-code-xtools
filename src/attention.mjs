@@ -35,7 +35,7 @@ export function attentionTransitions(previous, rows, observedHosts) {
   return { known, notifications };
 }
 
-export function createAttention(window, { load, openSession, onChange, language }) {
+export function createAttention(window, { load, devices, openSession, onChange, language }) {
   let scope;
   let visible = false;
   let notify = false;
@@ -44,7 +44,6 @@ export function createAttention(window, { load, openSession, onChange, language 
   let groups = [];
   let rows = [];
   let error = false;
-  let checked = false;
   let previous;
   const openNotifications = new Set();
   try { notify = window.localStorage.getItem(notificationKey) === 'true' && window.Notification?.permission === 'granted'; } catch {}
@@ -84,7 +83,6 @@ export function createAttention(window, { load, openSession, onChange, language 
       groups = data;
       rows = attentionRows(groups);
       error = false;
-      checked = true;
       if (notify) {
         const ready = new Set(groups.filter((group) => group.status === 'ready').map((group) => group.hostId));
         const next = attentionTransitions(previous ?? new Map(), rows, ready);
@@ -95,7 +93,6 @@ export function createAttention(window, { load, openSession, onChange, language 
       if (scope !== current || current.signal.aborted) return;
       groups = [];
       rows = [];
-      checked = true;
       error = true;
     }).finally(() => {
       if (pending === request) { pending = undefined; onChange(); }
@@ -103,6 +100,21 @@ export function createAttention(window, { load, openSession, onChange, language 
     pending = request;
     onChange();
     return request;
+  }
+
+  function visibleGroups() {
+    const current = devices ? [
+      groups.find((group) => group.hostId === null) ?? { hostId: null, status: error ? 'failed' : 'loading' },
+      ...devices().filter((device) => device.selected).map(({ hostId, name, status }) => {
+        if (status !== 'online') return { hostId, name, status };
+        const group = groups.find((entry) => entry.hostId === hostId);
+        return { hostId, name, status: error ? 'failed' : ['ready', 'failed'].includes(group?.status) ? group.status : 'loading', partial: group?.partial };
+      }),
+    ] : groups;
+    return current.map(({ hostId, name, status, partial }) => ({
+      hostId, name, status, partial: Boolean(partial),
+      rows: status === 'ready' ? rows.filter((row) => row.hostId === hostId) : [],
+    }));
   }
 
   return {
@@ -114,7 +126,7 @@ export function createAttention(window, { load, openSession, onChange, language 
         pending = undefined;
         groups = [];
         rows = [];
-        checked = false;
+        error = false;
         previous = undefined;
         closeNotifications();
       });
@@ -150,7 +162,6 @@ export function createAttention(window, { load, openSession, onChange, language 
       onChange();
     },
     refresh,
-    describe: () => ({ rows, checked, error, loading: Boolean(pending), notify, notice,
-      unavailable: groups.filter((group) => group.status !== 'ready'), partial: groups.some((group) => group.partial) }),
+    describe: () => ({ groups: visibleGroups(), loading: Boolean(pending), notify, notice }),
   };
 }

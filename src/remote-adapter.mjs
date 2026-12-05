@@ -328,6 +328,8 @@ export function createRemoteAdapter(window, {
   }
 
   async function attentionSessions(signal) {
+    if (!inventory && core && sessions) await refresh();
+    signal.throwIfAborted();
     const owner = sessions;
     const account = inventory?.account;
     const local = { id: null, name: null, status: 'ready' };
@@ -654,12 +656,13 @@ export function createRemoteAdapter(window, {
     return request;
   }
 
-  function openSession(id) {
+  function openSession(id, { replace = false } = {}) {
     if (remoteIdOrigin(id) && !sessions) return;
     const location = new URL(window.location.href);
     location.pathname = sessionPath(id);
     location.hash = '';
-    window.history.pushState(null, '', location);
+    if (replace) window.history.replaceState(window.history.state, '', location);
+    else window.history.pushState(null, '', location);
     window.dispatchEvent(new window.PopStateEvent('popstate'));
   }
 

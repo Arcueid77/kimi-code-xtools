@@ -79,16 +79,21 @@ test('discovers the public Release and Windows package digest over HTTPS', async
 });
 
 test('keeps a newer renderer when an older tag becomes the latest Release', async (context) => {
-  const { app, base } = await fixture(context);
+  const { app, base, updates } = await fixture(context);
   const index = join(app, 'index.html');
   const current = await readFile(index, 'utf8');
-  assert.match(current, /<meta name="kimi-code-xtools-version"/);
+  const version = current.match(/<meta name="kimi-code-xtools-version" content="([\d.]+)">/)?.[1];
+  assert.ok(version);
   const result = await checkForRelease(base, { force: true,
     lookup: async () => ({ id: '14', tag: 'v0.1.1', publishedAt: '2026-12-03T00:00:00Z' }),
     checkout() { assert.fail('An older version was downloaded'); },
   });
   assert.equal(result.phase, 'current');
   assert.equal(await readFile(index, 'utf8'), current);
+  await writeJson(join(updates, 'status.json'), { phase: 'available', tag: 'v' + version });
+  assert.equal((await releaseStatus(base, build)).phase, 'current');
+  const same = await checkForRelease(base, { mode: 'install', lookup: async () => ({ ...release, tag: 'v' + version }), checkout: assert.fail });
+  assert.equal(same.phase, 'current');
 });
 
 test('the authenticated window can check Releases and change the automatic update setting', async (context) => {
@@ -104,16 +109,25 @@ test('the authenticated window can check Releases and change the automatic updat
   } });
   const address = 'http://127.0.0.1:' + bridge.endpoint.port;
   assert.equal((await fetch(address + '/updates/check', { method: 'POST', headers: { origin: 'app://renderer' } })).status, 401);
-  const response = await fetch(address + '/updates/automatic', {
+  assert.equal((await fetch(address + '/updates/install', { method: 'POST', headers: { origin: 'app://renderer' } })).status, 401);
+  const set = (path, enabled) => fetch(address + path, {
     method: 'POST',
     headers: { origin: 'app://renderer', authorization: 'Bearer ' + bridge.endpoint.secret, 'content-type': 'application/json' },
-    body: JSON.stringify({ enabled: false, repository: 'ignored' }),
+    body: JSON.stringify({ enabled, repository: 'ignored' }),
   });
+  const response = await set('/updates/automatic', false);
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).enabled, false);
+  const automatic = await response.json();
+  assert.equal(automatic.enabled, false);
+  assert.equal(automatic.autoInstall, true, 'Legacy automatic installation is preserved during migration');
+  const installation = await set('/updates/automatic-install', false);
+  assert.equal(installation.status, 200);
+  assert.equal((await installation.json()).autoInstall, false);
+  assert.equal((await readJson(config)).enabled, false);
   assert.equal((await readJson(config)).repository, origin.repository);
   assert.equal((await bridgeRequest(bridge.endpoint, '/updates/check', 'POST')).status, 202);
-  assert.deepEqual(requested, [[base, ['check']]]);
+  assert.equal((await bridgeRequest(bridge.endpoint, '/updates/install', 'POST')).status, 202);
+  assert.deepEqual(requested, [[base, ['check']], [base, ['install']]]);
 
   const disabled = await checkForRelease(base, { lookup: () => assert.fail('Automatic updates are disabled') });
   assert.equal(disabled.phase, 'disabled');
@@ -123,6 +137,52 @@ test('the authenticated window can check Releases and change the automatic updat
   });
   assert.equal(checked.phase, 'available');
   assert.equal(checked.tag, release.tag);
+});
+
+test('installs once while both automatic preferences are off and requests reload only after verifying', async (context) => {
+  const { app, base, updates } = await fixture(context);
+  const config = { ...origin, enabled: false, autoInstall: false, app };
+  await writeJson(join(updates, 'config.json'), config);
+  assert.equal((await checkForRelease(base, { mode: 'check', lookup: async () => release, checkout: assert.fail })).phase, 'available');
+  assert.equal((await releaseStatus(base)).readyRelease, undefined);
+  const result = await checkForRelease(base, { mode: 'install', lookup: async () => release,
+    checkout: async () => ({ commit: 'e'.repeat(40) }),
+    install: (_base, _config, _release, _candidate, { manual }) => {
+      assert.equal(manual, true);
+      return installWindowsDesktop(app, { base, release: 'manual', startup: { register() {} },
+        applyRenderer: (directory, info) => runDesktop('install', directory, { ...info, releaseId: release.id }),
+      });
+    },
+  });
+  assert.equal(result.phase, 'installed', result.reason);
+  const status = await releaseStatus(base);
+  assert.equal(status.readyRelease, release.id);
+  assert.equal(status.enabled, false);
+  assert.equal(status.autoInstall, false);
+  assert.deepEqual(await readJson(join(updates, 'config.json')), config);
+  assert.equal((await checkForRelease(base, { mode: 'install', lookup: async () => release, checkout: assert.fail })).phase, 'current');
+});
+
+test('keeps periodic discovery and installing a discovered release independent', async (context) => {
+  const { app, base, updates } = await fixture(context);
+  const config = join(updates, 'config.json');
+  const source = { ...origin, app };
+  await writeJson(config, { ...source, enabled: true, autoInstall: false });
+  const found = await checkForRelease(base, { lookup: async () => release, checkout: assert.fail });
+  assert.equal(found.phase, 'available');
+  assert.equal((await checkForRelease(base, { lookup: assert.fail })).checkedAt, found.checkedAt);
+  await writeJson(config, { ...source, enabled: false, autoInstall: true });
+  const aborted = await checkForRelease(base, { lookup: async () => release, async checkout() {
+    await writeJson(config, { ...source, enabled: false, autoInstall: false });
+    return { commit: 'e'.repeat(40) };
+  }, install: assert.fail });
+  assert.equal(aborted.phase, 'config-changed');
+  await writeJson(config, { ...source, enabled: false, autoInstall: true });
+  const manualCheck = await checkForRelease(base, { mode: 'check', lookup: async () => release,
+    checkout: async () => ({ commit: 'e'.repeat(40) }), install() { throw new Error('fixture install attempt'); },
+  });
+  assert.equal(manualCheck.phase, 'failed');
+  assert.equal(manualCheck.reason, 'fixture install attempt');
 });
 
 test('uses a checked package in an isolated directory and rejects a damaged download', async (context) => {

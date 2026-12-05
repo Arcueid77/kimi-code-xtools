@@ -159,12 +159,13 @@ export async function downloadRelease(root, config, release, { fetcher = fetch, 
   }
 }
 
-async function installRelease(stateDir, config, release, checkout) {
+async function installRelease(stateDir, config, release, checkout, { manual }) {
   const receipt = join(checkout.directory, 'xtools-install-result.json');
+  const args = [join(checkout.directory, 'scripts', 'desktop.mjs'), 'release-install',
+    '--app', config.app, '--result', receipt, '--release-id', release.id, '--state-dir', stateDir];
+  if (manual) args.push('--update-mode', 'manual');
   try {
-    await command(process.execPath, [join(checkout.directory, 'scripts', 'desktop.mjs'), 'release-install',
-      '--app', config.app, '--result', receipt, '--release-id', release.id, '--state-dir', stateDir],
-    { cwd: checkout.directory, timeout: 7 * 60_000 });
+    await command(process.execPath, args, { cwd: checkout.directory, timeout: 7 * 60_000 });
   } catch {
     const result = await readJson(receipt);
     throw new Error(result?.error ?? 'Release 安装进程未成功完成。');
@@ -200,16 +201,29 @@ async function recoverRelease(stateDir, config, pending) {
   return installedRelease(stateDir, config, pending.release, pending.commit, { ...entry, directory: config.app });
 }
 
-function newerVersion(current, candidate) {
+function versionAtLeast(current, candidate) {
   if (!versionTag.test(current) || !versionTag.test(candidate)) return false;
   const left = current.slice(1).split('.').map(BigInt);
   const right = candidate.slice(1).split('.').map(BigInt);
   const difference = left.findIndex((value, index) => value !== right[index]);
-  return difference >= 0 && left[difference] > right[difference];
+  return difference === -1 || left[difference] > right[difference];
+}
+
+export function automaticInstallation(config) {
+  return typeof config?.autoInstall === 'boolean' ? config.autoInstall : config?.enabled === true;
+}
+
+function installDiscoveredRelease(config, status) {
+  return automaticInstallation(config) && ['available', 'installing'].includes(status?.phase);
+}
+
+function isDue(config, status) {
+  return installDiscoveredRelease(config, status) || (config?.enabled && Date.now() - (status?.checkedAt ?? 0) >= checkInterval);
 }
 
 export async function checkForRelease(stateDir, {
-  lookup = latestRelease, checkout = downloadRelease, install = installRelease, verify = verifyInstallation, force = false,
+  lookup = latestRelease, checkout = downloadRelease, install = installRelease, verify = verifyInstallation,
+  mode = 'auto', force = mode !== 'auto',
 } = {}) {
   const root = updateDirectory(stateDir);
   const settings = join(root, 'config.json');
@@ -218,9 +232,9 @@ export async function checkForRelease(stateDir, {
     if (await isSafeMode(stateDir)) return { phase: 'disabled' };
     const config = await readJson(settings);
     if (!config) return { phase: 'unconfigured' };
-    if (!config.enabled && !force) return { phase: 'disabled' };
     const previous = await readJson(status) ?? {};
-    if (!force && previous.phase !== 'installing' && Date.now() - (previous.checkedAt ?? 0) < checkInterval) return previous;
+    if (!force && !config.enabled && !installDiscoveredRelease(config, previous)) return { phase: 'disabled' };
+    if (!force && !isDue(config, previous)) return previous;
     const checkedAt = Date.now();
     const stable = { installed: previous.installed, checkedAt };
     let release;
@@ -241,17 +255,23 @@ export async function checkForRelease(stateDir, {
       release = await lookup(config);
       if (!release) return await finish({ phase: 'no-release' });
       const current = previous.installed;
-      if (newerVersion(`v${entry.version}`, release.tag) || (current?.app === config.app && current.repository === config.repository &&
-          (current.id === release.id || current.tag === release.tag || newerVersion(current.tag, release.tag)))) {
+      if (entry.releaseId === release.id || versionAtLeast(`v${entry.version}`, release.tag) ||
+          (current?.app === config.app && current.repository === config.repository &&
+          current.id === entry.releaseId && current.revision === entry.revision && versionAtLeast(current.tag, release.tag))) {
         return await finish({ phase: 'current', tag: release.tag });
       }
-      if (!config.enabled) return await finish({ phase: 'available', tag: release.tag });
+      const manual = mode === 'install';
+      if (!manual && !automaticInstallation(config)) return await finish({ phase: 'available', tag: release.tag });
+      await finish({ phase: 'installing', tag: release.tag });
       const candidate = await checkout(join(root, 'releases'), config, release);
       const latestConfig = await readJson(settings);
-      if (await isSafeMode(stateDir) || JSON.stringify(latestConfig) !== JSON.stringify(config)) return await finish({ phase: 'config-changed' });
+      if (await isSafeMode(stateDir) || latestConfig?.app !== config.app || latestConfig?.repository !== config.repository ||
+          latestConfig?.remote !== config.remote || (!manual && !automaticInstallation(latestConfig))) {
+        return await finish({ phase: 'config-changed' });
+      }
       installing = { release, commit: candidate.commit, app: config.app, repository: config.repository };
       await finish({ phase: 'installing', tag: release.tag, pending: installing });
-      const receipt = await install(stateDir, config, release, candidate);
+      const receipt = await install(stateDir, config, release, candidate, { manual });
       if (!(await verify(stateDir, config, release, receipt))) throw new Error('新版客户端入口与新后台未能通过联合验证。');
       return await finish({ phase: 'installed', tag: release.tag,
         installed: { ...release, commit: candidate.commit, revision: receipt.revision, bridgeBuild: receipt.bridgeBuild,
@@ -323,21 +343,29 @@ export async function releaseStatus(stateDir, build, loadedRepair) {
   const status = await readJson(join(root, 'status.json')) ?? {};
   const { installed, pending: _pending, ...check } = status;
   let readyRelease;
-  if (installed?.repository === config?.repository && installed?.app === config?.app &&
-      (!build || build === installed?.bridgeBuild) && config?.app) {
-    const entry = await installedRenderer(config.app).catch(() => null);
+  const entry = config?.app && await installedRenderer(config.app).catch(() => null);
+  if (installed && installed.repository === config?.repository && installed.app === config?.app &&
+      (!build || build === installed.bridgeBuild) && config?.app) {
     if (entry?.releaseId === installed.id && entry.revision === installed.revision) readyRelease = installed.id;
   }
-  return { configured: Boolean(config), enabled: Boolean(config?.enabled), ...check, installed, readyRelease,
+  if (['available', 'failed'].includes(check.phase) && versionAtLeast(`v${entry?.version}`, check.tag)) {
+    check.phase = 'current';
+    delete check.reason;
+  }
+  return { configured: Boolean(config), enabled: Boolean(config?.enabled), autoInstall: automaticInstallation(config),
+    manualInstall: true, ...check, installed, readyRelease,
     ...await readRepairStatus(stateDir, build, loadedRepair) };
 }
 
-export async function setAutomaticUpdates(stateDir, enabled) {
-  const path = join(updateDirectory(stateDir), 'config.json');
-  const config = await readJson(path);
-  if (!config) return false;
-  if (config.enabled !== enabled) await writeJson(path, { ...config, enabled });
-  return true;
+export async function setAutomaticUpdates(stateDir, enabled, preference = 'enabled') {
+  const root = updateDirectory(stateDir);
+  return withProcessLock(join(root, 'preferences.pid'), async () => {
+    const path = join(root, 'config.json');
+    const config = await readJson(path);
+    if (!config) return false;
+    await writeJson(path, { ...config, autoInstall: automaticInstallation(config), [preference]: enabled });
+    return true;
+  });
 }
 
 export function launchUpdateWorker(stateDir, args = [], worker = fileURLToPath(import.meta.url)) {
@@ -372,9 +400,8 @@ export function startReleaseMonitor(stateDir, worker = fileURLToPath(import.meta
         initialStamp = undefined;
         if (repair.phase === 'waiting-for-kimi') return;
         const config = await readJson(join(root, 'config.json'));
-        if (!config?.enabled) return;
         const status = await readJson(join(root, 'status.json'));
-        if (status?.phase !== 'installing' && Date.now() - (status?.checkedAt ?? 0) < checkInterval) return;
+        if (!isDue(config, status)) return;
       }
       if (closed) return;
       child = launchUpdateWorker(stateDir, suffix, worker);
@@ -393,8 +420,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     if (!process.argv[2]) throw new Error('缺少 XTools 后台目录。');
     const base = resolve(process.argv[2]);
-    const result = process.argv[3] === 'repair' ? await checkForRepair(base, process.argv[4])
-      : await checkForRelease(base, { force: process.argv[3] === 'check' });
+    const mode = process.argv[3];
+    const result = mode === 'repair' ? await checkForRepair(base, process.argv[4]) : await checkForRelease(base, { mode });
     if (result.phase === 'failed') process.exitCode = 1;
   } catch {
     process.exitCode = 1;

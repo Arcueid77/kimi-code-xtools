@@ -10,8 +10,9 @@ const labels = {
   zh: {
     overview: '概览', remote: '远程主机', features: '功能', diagnostics: '诊断', settings: '设置', back: '返回对话',
     attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
-    approval: '等待审批', question: '等待回复', running: '运行中', offline: '离线或未连接', attentionEmpty: '暂无待处理或运行中的会话',
-    attentionError: '无法获取会话状态', partialAttention: '部分设备还有更多会话',
+    approval: '等待审批', question: '等待回复', running: '运行中', online: '在线', offline: '离线',
+    disconnected: '未连接', unknown: '状态未知', attentionEmpty: '暂无待处理或运行中的会话',
+    attentionError: '无法获取会话状态', partialAttention: '会话列表未完整读取', partialEmpty: '已读取的会话中暂无待处理',
     notificationsDenied: '请在系统或客户端设置中允许通知。', notificationsUnavailable: '当前客户端的桌面通知不可用。',
     metrics: '当前会话', speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率',
     metricHistory: '最近生成记录', timestamp: '时间', outputTokens: '输出 Token',
@@ -20,8 +21,10 @@ const labels = {
     standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
     display: '界面', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
     tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
-    updates: '更新与修复', check: '检查更新', automatic: '自动检查更新',
-    automaticDescription: '每 6 小时检查并安装正式 Release。', sourceMissing: '运行安装脚本关联当前仓库后，即可检查更新。',
+    updates: '更新与修复', check: '检查更新', installUpdate: '立即更新', automatic: '自动检查更新',
+    automaticDescription: '每 6 小时检查一次正式 Release。', automaticInstall: '发现后自动安装',
+    automaticInstallDescription: '发现新版时自动下载并安装。关闭时可点击「立即更新」。',
+    sourceMissing: '运行安装脚本关联当前仓库后，即可检查更新。',
     release: 'Release 状态', repair: '客户端升级修复', version: '已安装版本',
     about: '关于', source: '项目仓库', ready: '等待检查', loading: '正在读取…',
     unavailable: '无法连接 XTools 后台。', actionFailed: '操作未完成，请稍后重试。',
@@ -32,8 +35,10 @@ const labels = {
   en: {
     overview: 'Overview', remote: 'Remote hosts', features: 'Features', diagnostics: 'Diagnostics', settings: 'Settings', back: 'Back to chat',
     attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
-    approval: 'Needs approval', question: 'Needs an answer', running: 'Running', offline: 'Offline or disconnected', attentionEmpty: 'No running sessions or items needing attention',
-    attentionError: 'Could not read session status', partialAttention: 'Some devices have more sessions',
+    approval: 'Needs approval', question: 'Needs an answer', running: 'Running', online: 'Online', offline: 'Offline',
+    disconnected: 'Disconnected', unknown: 'Status unknown', attentionEmpty: 'No running sessions or items needing attention',
+    attentionError: 'Could not read session status', partialAttention: 'Some sessions were not loaded',
+    partialEmpty: 'No items needing attention in the sessions checked',
     notificationsDenied: 'Allow notifications in your system or Desktop settings.', notificationsUnavailable: 'Desktop notifications are unavailable.',
     metrics: 'Current conversation', speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate',
     metricHistory: 'Recent generations', timestamp: 'Time', outputTokens: 'Output tokens',
@@ -42,8 +47,10 @@ const labels = {
     standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
     display: 'Display', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
     tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
-    updates: 'Updates and repair', check: 'Check for updates', automatic: 'Check for updates automatically',
-    automaticDescription: 'Check for and install stable Releases every six hours.', sourceMissing: 'Run the installer to connect the current repository before checking for updates.',
+    updates: 'Updates and repair', check: 'Check for updates', installUpdate: 'Update now', automatic: 'Check for updates automatically',
+    automaticDescription: 'Check for stable Releases every six hours.', automaticInstall: 'Install updates when found',
+    automaticInstallDescription: 'Download and install new versions when found. Use Update now when this is off.',
+    sourceMissing: 'Run the installer to connect the current repository before checking for updates.',
     release: 'Release status', repair: 'Desktop upgrade repair', version: 'Installed version',
     about: 'About', source: 'Project repository', ready: 'Waiting for a check', loading: 'Loading…',
     unavailable: 'Could not connect to the XTools helper.', actionFailed: 'The action could not complete. Try again shortly.',
@@ -74,6 +81,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   let actionError = false;
   let requesting = false;
   let requestedAt = 0;
+  let requestedAction;
   let loadingStatus = false;
   let previousLanguage;
   let renderedView;
@@ -177,7 +185,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                 </div>
               </div>
               <p class="xtools-workspace-note" role="status" data-value="attentionStatus"></p>
-              <div class="xtools-workspace-group xtools-attention-list" data-value="attentionList"></div>
+              <div class="xtools-attention-list" data-value="attentionList"></div>
             </section>
             <section data-xtools-section="remote" aria-labelledby="xtools-remote-title" hidden>
               <h2 id="xtools-remote-title" data-copy="remote"></h2>
@@ -215,6 +223,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                 <div class="xtools-workspace-row">
                   <div><span id="xtools-automatic-setting" data-copy="automatic"></span><p data-copy="automaticDescription"></p></div>
                   <button type="button" class="xtools-switch" data-action="automatic" role="switch" aria-labelledby="xtools-automatic-setting"></button>
+                </div>
+                <div class="xtools-workspace-row">
+                  <div><span id="xtools-automatic-install-setting" data-copy="automaticInstall"></span><p data-copy="automaticInstallDescription"></p></div>
+                  <button type="button" class="xtools-switch" data-action="automaticInstall" role="switch" aria-labelledby="xtools-automatic-install-setting"></button>
                 </div>
                 <div class="xtools-workspace-row">
                   <div><span data-copy="repair"></span><p data-value="repair" role="status"></p></div>
@@ -276,12 +288,16 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       toggleTps(typeof value === 'boolean' ? value : !overview().tpsVisible);
       render();
     }, (copy) => ({ label: copy.tps, modelValue: overview().tpsVisible }));
-    register(main.querySelector('[data-action="check"]'), () => void runUpdateAction('check'), (copy) => ({
-      label: copy.check, disabled: updateUnavailable() || updatePending() || ['checking', 'installing'].includes(status?.phase),
+    register(main.querySelector('[data-action="check"]'), () => void runUpdateAction(canInstallUpdate() ? 'install' : 'check'), (copy) => ({
+      label: canInstallUpdate() ? copy.installUpdate : copy.check,
+      disabled: updateUnavailable() || updatePending() || ['checking', 'installing'].includes(status?.phase),
       variant: 'secondary',
     }));
     register(main.querySelector('[data-action="automatic"]'), () => void runUpdateAction('automatic'), (copy) => ({
       label: copy.automatic, modelValue: Boolean(status?.enabled), disabled: updateUnavailable(),
+    }));
+    register(main.querySelector('[data-action="automaticInstall"]'), () => void runUpdateAction('automaticInstall'), (copy) => ({
+      label: copy.automaticInstall, modelValue: Boolean(status?.autoInstall), disabled: updateUnavailable() || typeof status?.autoInstall !== 'boolean',
     }));
     main.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || event.isComposing) return;
@@ -324,6 +340,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
 
   function updateUnavailable() { return !status?.configured || statusUnavailable || requesting; }
   function updatePending() { return Boolean(requestedAt && Date.now() - requestedAt < 15_000); }
+  function canInstallUpdate() { return Boolean(status?.manualInstall && status.tag && ['available', 'failed'].includes(status.phase)); }
 
   async function runExport() {
     const id = activeSession();
@@ -358,39 +375,79 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     block.querySelector('tbody').replaceChildren(...rows);
   }
 
+  function attentionDevice(group, copy) {
+    const unavailable = ['offline', 'disconnected', 'unknown'].includes(group.status);
+    const name = group.name || copy.localDevice;
+    const status = group.hostId ? (unavailable ? copy[group.status] : copy.online) : '';
+    let note;
+    if (group.status === 'loading') note = copy.loading;
+    else if (group.status === 'failed') note = copy.attentionError;
+    else if (group.status === 'ready' && !group.rows.length) note = group.partial ? copy.partialEmpty : copy.attentionEmpty;
+    else if (group.partial) note = copy.partialAttention;
+    return { name, status, note };
+  }
+
   function paintAttention(copy) {
     const state = attention.describe();
     const list = node('[data-value="attentionList"]');
-    list.hidden = !state.rows.length;
-    const unavailable = state.unavailable.map((group) => `${group.name || copy.localDevice} · ${group.status === 'failed' ? copy.attentionError : copy.offline}`);
-    const summary = state.notice ? copy[state.notice] : state.loading ? copy.loading : state.error ? copy.attentionError :
-      unavailable.length ? unavailable.join(' · ') : state.partial ? copy.partialAttention : state.checked && !state.rows.length ? copy.attentionEmpty : '';
+    const summary = state.notice ? copy[state.notice] : state.loading ? copy.loading : '';
     setText(node('[data-value="attentionStatus"]'), summary);
 
-    const label = (item) => [item.host || copy.localDevice, item.project, copy[item.kind]].filter(Boolean).join(' · ');
-    const key = JSON.stringify([language(), state.rows]);
-    if (!attentionView && nativeUi.has('MenuItem')) attentionView = nativeUi.mount(list, (api) => {
+    const key = JSON.stringify([language(), state.groups]);
+    if (!attentionView && nativeUi.has('MenuItem')) attentionView = nativeUi.mount(list, ({ vnode: h, MenuItem }) => {
       const strings = labels[language()] ?? labels.en;
-      return attention.describe().rows.map((row) => api.vnode(api.MenuItem, { key: row.id, role: 'button',
-        class: 'xtools-attention-item', description: [row.host || strings.localDevice, row.project, strings[row.kind]].filter(Boolean).join(' · '),
-        onClick: () => openSession(row.id),
-      }, { default: () => row.title || strings.unnamedChat }));
+      return attention.describe().groups.map((group) => {
+        const { name, status, note } = attentionDevice(group, strings);
+        return h('section', { key: group.hostId ?? 'local', 'aria-label': name }, [
+          h('div', { class: 'xtools-attention-device' }, [h('h3', null, name), status && h('span', null, status)]),
+          group.rows.length ? h('div', { class: 'xtools-workspace-group' }, group.rows.map((row) => h(MenuItem, {
+            key: row.id, role: 'button', class: 'xtools-attention-item',
+            description: [row.project, strings[row.kind]].filter(Boolean).join(' · '), onClick: () => openSession(row.id),
+          }, { default: () => row.title || strings.unnamedChat }))) : null,
+          note && h('p', { class: 'xtools-workspace-note' }, note),
+        ]);
+      });
     });
+    if (key === attentionListKey && attentionView) return;
     if (attentionView) attentionView.update();
-    else if (attentionListKey !== key) list.replaceChildren(...state.rows.map((item) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'xtools-attention-item xtools-project-menu-item';
-      row.textContent = `${item.title || copy.unnamedChat} · ${label(item)}`;
-      row.addEventListener('click', () => openSession(item.id));
-      return row;
+    else if (attentionListKey !== key) list.replaceChildren(...state.groups.map((group) => {
+      const { name, status, note } = attentionDevice(group, copy);
+      const device = document.createElement('section');
+      device.setAttribute('aria-label', name);
+      const header = document.createElement('div');
+      header.className = 'xtools-attention-device';
+      const title = document.createElement('h3');
+      title.textContent = name;
+      header.append(title);
+      if (status) {
+        const badge = document.createElement('span');
+        badge.textContent = status;
+        header.append(badge);
+      }
+      device.append(header);
+      for (const item of group.rows) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'xtools-attention-item xtools-project-menu-item';
+        row.textContent = [item.title || copy.unnamedChat, item.project, copy[item.kind]].filter(Boolean).join(' · ');
+        row.addEventListener('click', () => openSession(item.id));
+        device.append(row);
+      }
+      if (note) {
+        const message = document.createElement('p');
+        message.className = 'xtools-workspace-note';
+        message.textContent = note;
+        device.append(message);
+      }
+      return device;
     }));
     attentionListKey = key;
   }
 
   function paintSettings(copy) {
     const releaseText = statusUnavailable ? copy.unavailable : !status ? copy.loading : !status.configured ? copy.sourceMissing
-      : updatePending() ? copy.checking : [copy[phases[status.phase]] ?? copy.ready, status.tag, status.reason].filter(Boolean).join(' · ');
+      : updatePending() ? copy[requestedAction === 'install' ? 'installing' : 'checking']
+      : [copy[phases[status.phase]] ?? copy.ready, status.tag, status.reason].filter(Boolean).join(' · ');
     setText(node('[data-value="release"]'), releaseText);
     const repair = status?.repair;
     const repairText = repair?.phase === 'pending-refresh' ? `${copy.pendingReload} · ${copy.pendingHint}`
@@ -398,7 +455,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       : repair?.phase === 'failed' ? `${copy.failed} · ${repair.reason ?? ''}` : copy.repairIdle;
     setText(node('[data-value="repair"]'), repairText);
     const release = document.querySelector('meta[name="kimi-code-xtools-release"]')?.content;
-    setText(node('[data-value="version"]'), (release && release === status?.installed?.id ? status.installed.tag : build) || '—');
+    const version = document.querySelector('meta[name="kimi-code-xtools-version"]')?.content;
+    setText(node('[data-value="version"]'), (release && release === status?.installed?.id ? status.installed.tag : version && `v${version}`) || build || '—');
     const notice = node('[data-value="actionError"]');
     notice.hidden = !actionError;
     setText(notice, actionError ? copy.actionFailed : '');
@@ -424,10 +482,12 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     actionError = false;
     render();
     try {
-      if (action === 'check') {
+      if (action === 'check' || action === 'install') {
         requestedAt = Date.now();
-        await remote.checkForUpdate();
-      } else status = await remote.setAutomaticUpdates(!status.enabled);
+        requestedAction = action;
+        await (action === 'install' ? remote.installUpdate() : remote.checkForUpdate());
+      } else if (action === 'automatic') status = await remote.setAutomaticUpdates(!status.enabled);
+      else status = await remote.setAutomaticInstallation(!status.autoInstall);
     } catch {
       actionError = true;
       requestedAt = 0;

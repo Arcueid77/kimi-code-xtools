@@ -61,7 +61,7 @@ test('reminders are opt-in and repeated refresh and reconnect preserve the same 
 
     groups = [group(null, []), { hostId: 'host', status: 'disconnected' }];
     await tracker.refresh();
-    assert.equal(tracker.describe().unavailable[0].hostId, 'host');
+    assert.equal(tracker.describe().groups.find((row) => row.hostId === 'host').status, 'disconnected');
     groups = [group('host', [session('remote-id', { pending_interaction: 'approval' })])];
     await tracker.refresh();
     assert.equal(announcements.length, 1);
@@ -69,5 +69,30 @@ test('reminders are opt-in and repeated refresh and reconnect preserve the same 
     groups = [group('host', [session('remote-id', { pending_interaction: 'question' })])];
     await tracker.refresh();
     assert.equal(announcements.length, 1);
+  } finally { await scope.dispose(); }
+});
+
+test('lists a selected online device before and after an empty read and follows its connection status', async () => {
+  const host = { hostId: 'remote', name: 'Desk', status: 'online', selected: true };
+  const scope = createScope();
+  let sessions = [];
+  const tracker = createAttention({ setInterval, clearInterval, localStorage: { getItem() {} } }, {
+    devices: () => [host, { hostId: 'other', status: 'online', selected: false }],
+    load: async () => [group(null, []), group(host.hostId, sessions)], openSession: assert.fail,
+    onChange() {}, language: () => 'en',
+  });
+  try {
+    tracker.start(scope);
+    const selected = () => tracker.describe().groups.find((entry) => entry.hostId === host.hostId);
+    assert.equal(selected().status, 'loading');
+    await tracker.refresh();
+    assert.deepEqual(selected(), { hostId: 'remote', name: 'Desk', status: 'ready', partial: false, rows: [] });
+    sessions = [session('chat', { activity: 'turn' })];
+    await tracker.refresh();
+    assert.equal(selected().rows[0].kind, 'running');
+    host.status = 'offline';
+    assert.equal(selected().status, 'offline');
+    assert.deepEqual(selected().rows, []);
+    assert.equal(tracker.describe().groups.length, 2);
   } finally { await scope.dispose(); }
 });
