@@ -1,14 +1,17 @@
 const viewKey = 'kimi-code-xtools.workspace-view';
 import { createFeaturePage } from './feature-page.mjs';
 
-const views = ['overview', 'attention', 'remote', 'features', 'diagnostics', 'settings'];
-const viewIcons = { overview: 'list', attention: 'bell', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
+const views = ['overview', 'requests', 'attention', 'sessions', 'remote', 'features', 'diagnostics', 'settings'];
+const viewIcons = { overview: 'list', requests: 'list', attention: 'bell', sessions: 'folder', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
 const build = new URL(import.meta.url).pathname.match(/\/kimi-code-xtools\/([a-f0-9]{16})\//)?.[1]?.slice(0, 8);
 const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
 
 const labels = {
   zh: {
     overview: '概览', remote: '远程主机', features: '功能', diagnostics: '诊断', settings: '设置', back: '返回对话',
+    requests: '请求与错误',
+    sessions: '会话工具',
+    reloadWaiting: '更新已就绪，待刷新', reloadNow: '立即刷新', completionNotifications: '完成提醒',
     attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
     approval: '等待审批', question: '等待回复', running: '运行中', online: '在线', offline: '离线',
     disconnected: '未连接', unknown: '状态未知', attentionEmpty: '暂无待处理或运行中的会话',
@@ -34,6 +37,9 @@ const labels = {
   },
   en: {
     overview: 'Overview', remote: 'Remote hosts', features: 'Features', diagnostics: 'Diagnostics', settings: 'Settings', back: 'Back to chat',
+    requests: 'Requests & errors',
+    sessions: 'Conversation tools',
+    reloadWaiting: 'Update ready, awaiting reload', reloadNow: 'Reload now', completionNotifications: 'Completion reminders',
     attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
     approval: 'Needs approval', question: 'Needs an answer', running: 'Running', online: 'Online', offline: 'Offline',
     disconnected: 'Disconnected', unknown: 'Status unknown', attentionEmpty: 'No running sessions or items needing attention',
@@ -67,7 +73,7 @@ const phases = {
 };
 
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
-  activeSession, exportConversation, attention, openSession, openStandalone, toggleTps, onChange, features }) {
+  activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard, updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, onChange, features }) {
   let current;
   try {
     const saved = window.sessionStorage.getItem(viewKey);
@@ -138,7 +144,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         <div class="xtools-workspace-layout">
           <nav class="xtools-workspace-nav" aria-label="XTools">
             <button type="button" data-xtools-view="overview"></button>
+            <button type="button" data-xtools-view="requests"></button>
             <button type="button" data-xtools-view="attention"></button>
+            <button type="button" data-xtools-view="sessions"></button>
             <button type="button" data-xtools-view="remote"></button>
             <button type="button" data-xtools-view="features"></button>
             <button type="button" data-xtools-view="diagnostics"></button>
@@ -181,6 +189,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                 <div class="xtools-workspace-row xtools-attention-controls">
                   <span id="xtools-attention-notifications" data-copy="notifications"></span>
                   <button type="button" class="xtools-switch" data-action="notifications" role="switch" aria-labelledby="xtools-attention-notifications"></button>
+                  <span id="xtools-completion-notifications" data-copy="completionNotifications"></span>
+                  <button type="button" class="xtools-switch" data-action="completionNotifications" role="switch" aria-labelledby="xtools-completion-notifications"></button>
                   <button type="button" class="xtools-workspace-button" data-action="refreshAttention"></button>
                 </div>
               </div>
@@ -244,6 +254,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
           </div>
         </div>
       </div>`;
+    if (requestPage) main.querySelector('.xtools-workspace-content').append(requestPage.root);
+    if (sessionTools) main.querySelector('.xtools-workspace-content').append(sessionTools.root);
+    if (quotaCard) main.querySelector('[data-xtools-section="overview"]').append(quotaCard.root);
     if (features) {
       featurePage = createFeaturePage(document, features, language, nativeUi);
       main.querySelector('[data-xtools-section="features"]').append(featurePage.root);
@@ -260,8 +273,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     for (const item of main.querySelectorAll('[data-xtools-view]')) {
       const key = item.dataset.xtoolsView;
       register(item, () => select(key), (copy) => ({ label: copy[key], icon: viewIcons[key], selected: key === current,
-        hidden: features && ((key === 'remote' && !features.active('remote.sidebar')) ||
-          (key === 'attention' && !features.active('remote.attention'))) }));
+        hidden: (key === 'requests' && !requestPage) || (key === 'sessions' && !sessionTools) || (features && ((key === 'remote' && !features.active('remote.sidebar')) ||
+          (key === 'attention' && !features.active('remote.attention')) || (key === 'requests' && !features.active('metrics.requests')))) }));
     }
     register(main.querySelector('[data-action="standalone"]'), openStandalone, (copy) => ({
       label: overview().opening ? copy.opening : copy.standalone, disabled: overview().opening, variant: 'primary',
@@ -277,6 +290,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       typeof value === 'boolean' ? value : !attention.describe().notify), (copy) => ({
       label: copy.notifications, modelValue: attention.describe().notify,
     }));
+    register(main.querySelector('[data-action="completionNotifications"]'), (value) => void attention.completionNotifications(
+      typeof value === 'boolean' ? value : !attention.describe().completion), (copy) => ({
+      label: copy.completionNotifications, modelValue: attention.describe().completion,
+    }));
     register(main.querySelector('[data-action="language"]'), setLanguageMode, (copy) => ({
       modelValue: languageMode(), options: [
         { value: 'follow', label: copy.followLanguage },
@@ -288,9 +305,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       toggleTps(typeof value === 'boolean' ? value : !overview().tpsVisible);
       render();
     }, (copy) => ({ label: copy.tps, modelValue: overview().tpsVisible }));
-    register(main.querySelector('[data-action="check"]'), () => void runUpdateAction(canInstallUpdate() ? 'install' : 'check'), (copy) => ({
-      label: canInstallUpdate() ? copy.installUpdate : copy.check,
-      disabled: updateUnavailable() || updatePending() || ['checking', 'installing'].includes(status?.phase),
+    register(main.querySelector('[data-action="check"]'), () => updateWaiting() ? reloadNow?.() : void runUpdateAction(canInstallUpdate() ? 'install' : 'check'), (copy) => ({
+      label: updateWaiting() ? copy.reloadNow : canInstallUpdate() ? copy.installUpdate : copy.check,
+      disabled: !updateWaiting() && (updateUnavailable() || updatePending() || ['checking', 'installing'].includes(status?.phase)),
       variant: 'secondary',
     }));
     register(main.querySelector('[data-action="automatic"]'), () => void runUpdateAction('automatic'), (copy) => ({
@@ -448,7 +465,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     const releaseText = statusUnavailable ? copy.unavailable : !status ? copy.loading : !status.configured ? copy.sourceMissing
       : updatePending() ? copy[requestedAction === 'install' ? 'installing' : 'checking']
       : [copy[phases[status.phase]] ?? copy.ready, status.tag, status.reason].filter(Boolean).join(' · ');
-    setText(node('[data-value="release"]'), releaseText);
+    setText(node('[data-value="release"]'), updateWaiting() ? copy.reloadWaiting : releaseText);
     const repair = status?.repair;
     const repairText = repair?.phase === 'pending-refresh' ? `${copy.pendingReload} · ${copy.pendingHint}`
       : repair?.phase === 'refreshed' ? copy.repaired
@@ -502,6 +519,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     const next = current && app.querySelector('.app-shell > .app');
     if (!next) {
       attention.visible(false);
+      requestPage?.visible(false);
+      sessionTools?.visible(false);
+      quotaCard?.visible(false);
       host?.classList.remove('xtools-workspace-active');
       host = undefined;
       if (page) page.hidden = true;
@@ -518,8 +538,12 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       const copy = labels[locale] ?? labels.en;
       const remoteVisible = !features || features.active('remote.sidebar');
       const attentionVisible = !features || features.active('remote.attention');
-      if ((!remoteVisible && current === 'remote') || (!attentionVisible && current === 'attention')) { current = 'overview'; storeView(); }
+      const requestsVisible = Boolean(requestPage && (!features || features.active('metrics.requests')));
+      if ((!remoteVisible && current === 'remote') || (!attentionVisible && current === 'attention') || (!requestsVisible && current === 'requests') || (!sessionTools && current === 'sessions')) { current = 'overview'; storeView(); }
       attention.visible(current === 'attention');
+      requestPage?.visible(current === 'requests');
+      sessionTools?.visible(current === 'sessions');
+      quotaCard?.visible(current === 'overview');
       for (const element of page.querySelectorAll('[data-requires]')) {
         element.hidden = Boolean(features && !features.active(element.dataset.requires));
       }
@@ -543,6 +567,12 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         exportNotice.hidden = !exportError || exportError !== activeSession();
         setText(exportNotice, exportNotice.hidden ? '' : copy.exportFailed);
         paintHistory(history);
+        quotaCard?.render();
+      } else if (current === 'requests') {
+        requestPage.render();
+      } else if (current === 'sessions') {
+        sessionTools.render();
+        bookmarks?.render();
       } else if (current === 'attention') {
         paintAttention(copy);
       } else if (current === 'remote') {
@@ -577,6 +607,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       refreshTimer = undefined;
       for (const { view } of controls) view?.dispose();
       attentionView?.dispose();
+      requestPage?.visible(false);
+      sessionTools?.dispose();
+      quotaCard?.visible(false);
       featurePage?.dispose();
       host?.classList.remove('xtools-workspace-active');
       page?.remove();

@@ -4,6 +4,7 @@ export const profiles = ['standard', 'compatible', 'full', 'custom'];
 
 export const featureDefinitions = [
   { id: 'metrics.generation', title: ['生成指标', 'Generation metrics'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'metrics.requests', title: ['请求记录', 'Request history'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.standalone', title: ['无项目会话', 'Standalone chats'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'remote.core', title: ['远控后台', 'Remote Control'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
   { id: 'remote.sessions', title: ['远端会话', 'Remote sessions'], risk: 'medium', restartPolicy: 'hot', dependencies: ['remote.core'] },

@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attentionRows, createAttention } from '../src/attention.mjs';
+import { attentionCompletions, attentionRows, createAttention } from '../src/attention.mjs';
 import { createScope } from '../src/feature-manager.mjs';
 
 const now = Date.parse('2026-12-05T11:00:00Z');
 const session = (id, fields = {}) => ({ id, title: id, updated_at: new Date(now).toISOString(), ...fields });
 const group = (hostId, sessions) => ({ hostId, name: hostId, status: 'ready', sessions, projects: new Map() });
+
+test('completion requires a newer successful end on a continuously observed host', () => {
+  const working = group('remote', ['done', 'cancelled', 'stale', 'gone'].map((id) => session(id, { activity: 'turn' })));
+  const ended = new Date(now + 2000).toISOString();
+  const idle = group('remote', [
+    session('done', { activity: 'idle', last_turn_outcome: 'completed', updated_at: ended }),
+    session('cancelled', { activity: 'idle', last_turn_outcome: 'interrupted', updated_at: ended }),
+    session('stale', { activity: 'idle', last_turn_outcome: 'completed' }),
+  ]);
+  assert.deepEqual(attentionCompletions([working], [idle]).map((row) => row.id), ['done']);
+  assert.deepEqual(attentionCompletions([idle], [idle]), []);
+  assert.deepEqual(attentionCompletions([{ ...working, status: 'disconnected' }], [idle]), []);
+});
 
 test('ranks approvals and questions ahead of recent failures and running sessions', () => {
   const remote = group('host', [

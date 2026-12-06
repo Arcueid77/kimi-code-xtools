@@ -53,7 +53,7 @@ function digest(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export async function desktopAccount(directory, fetcher = fetch) {
+export async function desktopAccount(directory, fetcher = fetch, { includeSpace = false } = {}) {
   const [instances, secret, localDevice] = await Promise.all([
     desktopInstances(directory), readFile(join(directory, 'server.token'), 'utf8').catch(() => ''),
     readFile(join(directory, 'device_id'), 'utf8').catch(() => ''),
@@ -81,8 +81,10 @@ export async function desktopAccount(directory, fetcher = fetch) {
     if (!profile) throw new RemoteError('version-unsupported', 501);
     const accountId = user?.userInfo?.globalId || user?.userInfo?.userId;
     if (user?.kind !== 'ok' || !accountId) throw new RemoteError('login-required', 401);
+    const workspace = includeSpace ? await get('oauth/workspaces').catch(() => null) : null;
     return {
       region, account: digest(`${region}\0${accountId}`).slice(0, 24), ownDevice: rc?.device_id || localDevice.trim(),
+      ...(includeSpace ? { space: workspace?.workspaces?.find((item) => item.current)?.key } : {}),
       origin: profile.origin, slot: profile.slot,
     };
   }

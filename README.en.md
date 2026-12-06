@@ -19,6 +19,9 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
 | Remote terminal | Bind an SSH address under **Remote hosts → Manage → Terminal**, then open the native terminal panel from a chat on that device. |
 | Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see time to first token and cache hit rate. |
+| Requests and errors | Filter observed requests by device, project, time, and status, inspect timing and usage, and open the original chat. |
+| Conversation tools | Select multiple chats to export as a Markdown ZIP. Bookmark a turn and reopen it from Conversation tools. |
+| Current account quota | See the remaining quota and reset times returned for the current account in **XTools → Overview**. |
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 
@@ -115,7 +118,7 @@ npm run desktop:update -- enable
 
 With scheduled checks enabled, the Windows helper checks the public GitHub API for stable releases every six hours. The installer verifies the download's SHA-256 and tagged commit before applying the update. Windows requests administrator approval when it needs to write to a protected Desktop installation.
 
-Open windows reload after the installation is confirmed. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
+Idle windows reload after installation. Windows that are generating or contain an unsent draft show **Update ready, awaiting reload**. Select **Reload now** to refresh immediately. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
 
 | Command | Purpose |
 | --- | --- |

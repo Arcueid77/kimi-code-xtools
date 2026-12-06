@@ -36,13 +36,16 @@ export async function readFeatures(base, { terminalInstalled = false } = {}) {
 }
 
 export async function saveFeatures(base, value) {
-  const legacy = value?.features && !Object.hasOwn(value.features, 'remote.attention');
+  const legacy = new Set(['remote.attention', 'metrics.requests'].filter((id) => value?.features && !Object.hasOwn(value.features, id)));
   const saved = normalizeFeatures(value);
-  if (!saved || featureDefinitions.some(({ id }) => !(legacy && id === 'remote.attention') && !modes.includes(value.features[id]))) {
+  if (!saved || featureDefinitions.some(({ id }) => !legacy.has(id) && !modes.includes(value.features[id]))) {
     throw new Error('invalid-feature-settings');
   }
   // A window opened before the helper updated may still submit the old feature list.
-  if (legacy && saved.profile === 'custom') saved.features['remote.attention'] = (await readFeatures(base)).settings.features['remote.attention'];
+  if (legacy.size && saved.profile === 'custom') {
+    const previous = (await readFeatures(base)).settings.features;
+    for (const id of legacy) saved.features[id] = previous[id];
+  }
   const settings = { ...saved, updatedAt: Date.now() };
   await mkdir(base, { recursive: true });
   await writeJson(settingsPath(base), settings);

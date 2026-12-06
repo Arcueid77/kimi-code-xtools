@@ -9,6 +9,8 @@ import { acquireProcessLock, readJson, writeJson } from './update-state.mjs';
 import { isSafeMode, readFeatures, recordDiagnostics, saveFeatures, setSafeMode } from './feature-settings.mjs';
 import { cacheSource, offlineCachePath } from './repair-state.mjs';
 import { launchUpdateWorker, startReleaseMonitor } from './release-updater.mjs';
+import { desktopAccount, kimiDirectory } from './remote-auth.mjs';
+import { createRequestHistory } from './request-history.mjs';
 
 async function applySafetyEntry(stateDir) {
   const cache = await readJson(offlineCachePath(stateDir));
@@ -25,6 +27,7 @@ async function applySafetyEntry(stateDir) {
 export async function startControlHost({
   stateDir = bridgeDirectory(), build, monitorUpdates = true, startBridge = startRemoteBridge,
   applySafety = applySafetyEntry, updateWorker = launchUpdateWorker,
+  loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true }),
 } = {}) {
   if (await isSafeMode(stateDir)) return null;
   const releaseLock = await acquireProcessLock(join(stateDir, 'control.pid'));
@@ -38,6 +41,7 @@ export async function startControlHost({
   let rendererAt;
   let stopUpdates = () => {};
   let guard;
+  const history = createRequestHistory(stateDir);
   const allowed = (id) => !closing && preferences.settings.features['remote.core'] !== 'off' &&
     preferences.settings.features[id] !== 'off';
   const preferencesPayload = () => ({ ...preferences, safe: false, remoteActive: Boolean(remote) });
@@ -94,6 +98,18 @@ export async function startControlHost({
         await recordDiagnostics(stateDir, JSON.parse((await bodyOf(req, 8192)).toString()));
         return json(res, 202, { accepted: true });
       }
+      if (req.url === '/request-identity' && req.method === 'GET') {
+        const known = await loadHistoryIdentity().catch(() => null);
+        return json(res, 200, { account: known?.account ?? 'local', space: known?.space });
+      }
+      if (req.url?.startsWith('/requests?') && req.method === 'GET') {
+        const query = new URL(req.url, 'http://localhost').searchParams;
+        return json(res, 200, { rows: await history.read(query.get('account'), query.get('space') ?? undefined) });
+      }
+      if (req.url === '/requests' && req.method === 'POST' && !closing && preferences.settings.features['metrics.requests'] !== 'off') {
+        await history.append(JSON.parse((await bodyOf(req, 96 * 1024)).toString()));
+        return json(res, 200, { saved: true });
+      }
       if (req.url === '/features/safe' && req.method === 'POST') {
         await setSafeMode(stateDir, true);
         res.once('finish', () => {
@@ -115,6 +131,7 @@ export async function startControlHost({
       clearInterval(guard);
       stopUpdates();
       await transitions;
+      await history.pending();
       await remote?.close();
       server.closeAllConnections();
       await new Promise((done) => server.close(done));

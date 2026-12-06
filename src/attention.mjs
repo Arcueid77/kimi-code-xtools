@@ -1,5 +1,7 @@
 const day = 24 * 60 * 60_000;
 const notificationKey = 'kimi-code-xtools.attention-notifications.v1';
+const completionKey = 'kimi-code-xtools.completion-notifications.v1';
+const deliveredKey = 'kimi-code-xtools.completion-delivered.v1';
 const order = { approval: 0, question: 0, failed: 1, running: 2 };
 
 export function attentionRows(groups, now = Date.now()) {
@@ -35,10 +37,30 @@ export function attentionTransitions(previous, rows, observedHosts) {
   return { known, notifications };
 }
 
+export function attentionCompletions(previous, groups) {
+  if (!previous) return [];
+  const completed = [];
+  for (const group of groups) {
+    if (group.status !== 'ready') continue;
+    const prior = previous.find((item) => item.hostId === group.hostId && item.status === 'ready');
+    if (!prior) continue;
+    const running = new Map(prior.sessions.filter((session) => session.activity === 'turn').map((session) => [session.id, session]));
+    for (const session of group.sessions) {
+      if (session.archived || session.parent_session_id || session.activity !== 'idle' || session.last_turn_outcome !== 'completed') continue;
+      const before = running.get(session.id);
+      const at = Date.parse(session.updated_at);
+      if (before && at > Date.parse(before.updated_at)) completed.push({ id: session.id, hostId: group.hostId,
+        host: group.name, title: session.title, kind: 'completed', at });
+    }
+  }
+  return completed;
+}
+
 export function createAttention(window, { load, devices, openSession, onChange, language }) {
   let scope;
   let visible = false;
   let notify = false;
+  let completion = false;
   let notice;
   let pending;
   let groups = [];
@@ -47,6 +69,19 @@ export function createAttention(window, { load, devices, openSession, onChange, 
   let previous;
   const openNotifications = new Set();
   try { notify = window.localStorage.getItem(notificationKey) === 'true' && window.Notification?.permission === 'granted'; } catch {}
+  try { completion = window.localStorage.getItem(completionKey) === 'true' && window.Notification?.permission === 'granted'; } catch {}
+
+  function newCompletion(row) {
+    const key = JSON.stringify([row.id, row.at]);
+    try {
+      const recent = JSON.parse(window.localStorage.getItem(deliveredKey) ?? '[]');
+      if (Array.isArray(recent)) {
+        if (recent.includes(key)) return false;
+        window.localStorage.setItem(deliveredKey, JSON.stringify([...recent.slice(-199), key]));
+      }
+    } catch {}
+    return true;
+  }
 
   function closeNotifications() {
     for (const item of openNotifications) item.close();
@@ -57,8 +92,8 @@ export function createAttention(window, { load, devices, openSession, onChange, 
     if (!scope || window.Notification?.permission !== 'granted') return;
     try {
       const zh = language() === 'zh';
-      const titles = zh ? { approval: '等待审批', question: '等待回复', failed: '运行失败' } :
-        { approval: 'Approval needed', question: 'Answer needed', failed: 'Run failed' };
+      const titles = zh ? { approval: '等待审批', question: '等待回复', failed: '运行失败', completed: '已完成' } :
+        { approval: 'Approval needed', question: 'Answer needed', failed: 'Run failed', completed: 'Completed' };
       const item = new window.Notification(`XTools · ${titles[row.kind]}`, {
         body: [row.host || (zh ? '本机' : 'This computer'), row.title].filter(Boolean).join(' · '),
         tag: `xtools-attention-${row.id}`,
@@ -67,7 +102,9 @@ export function createAttention(window, { load, devices, openSession, onChange, 
       item.onclose = () => openNotifications.delete(item);
       item.onclick = () => {
         item.close();
-        if (scope && rows.some((candidate) => candidate.id === row.id)) {
+        const reachable = row.kind === 'completed' ? (!row.hostId || devices?.().some((device) => device.hostId === row.hostId && device.selected && device.status === 'online')) :
+          rows.some((candidate) => candidate.id === row.id);
+        if (scope && reachable) {
           window.focus();
           openSession(row.id);
         }
@@ -80,6 +117,7 @@ export function createAttention(window, { load, devices, openSession, onChange, 
     const current = scope;
     const request = Promise.resolve().then(() => load(current.signal)).then((data) => {
       if (current !== scope) return;
+      if (completion) for (const row of attentionCompletions(groups, data)) if (newCompletion(row)) announce(row);
       groups = data;
       rows = attentionRows(groups);
       error = false;
@@ -102,6 +140,30 @@ export function createAttention(window, { load, devices, openSession, onChange, 
     return request;
   }
 
+  async function toggleNotification(enabled, completed) {
+    const current = scope;
+    if (!current) return;
+    notice = undefined;
+    let granted = false;
+    if (enabled) {
+      try {
+        const permission = window.Notification?.permission === 'granted' ? 'granted' : await window.Notification?.requestPermission();
+        if (scope !== current) return;
+        granted = permission === 'granted';
+        if (!granted) notice = permission === 'denied' ? 'notificationsDenied' : 'notificationsUnavailable';
+      } catch {
+        if (scope !== current) return;
+        notice = 'notificationsUnavailable';
+      }
+    }
+    if (completed) { completion = granted; groups = []; rows = []; }
+    else { notify = granted; previous = undefined; }
+    if (!notify && !completion) closeNotifications();
+    try { window.localStorage.setItem(completed ? completionKey : notificationKey, String(granted)); } catch {}
+    if (visible || notify || completion) void refresh();
+    onChange();
+  }
+
   function visibleGroups() {
     const current = devices ? [
       groups.find((group) => group.hostId === null) ?? { hostId: null, status: error ? 'failed' : 'loading' },
@@ -120,7 +182,7 @@ export function createAttention(window, { load, devices, openSession, onChange, 
   return {
     start(active) {
       scope = active;
-      active.interval(window, () => { if (visible || notify) void refresh(); }, 15_000);
+      active.interval(window, () => { if (visible || notify || completion) void refresh(); }, 15_000);
       active.own(() => {
         scope = undefined;
         pending = undefined;
@@ -130,38 +192,16 @@ export function createAttention(window, { load, devices, openSession, onChange, 
         previous = undefined;
         closeNotifications();
       });
-      if (visible || notify) void refresh();
+      if (visible || notify || completion) void refresh();
     },
     visible(open) {
       if (visible === open) return;
       visible = open;
       if (open) void refresh();
     },
-    async notifications(enabled) {
-      const current = scope;
-      if (!current) return;
-      notice = undefined;
-      if (enabled) {
-        try {
-          const permission = window.Notification?.permission === 'granted' ? 'granted' : await window.Notification?.requestPermission();
-          if (scope !== current) return;
-          notify = permission === 'granted';
-          if (!notify) notice = permission === 'denied' ? 'notificationsDenied' : 'notificationsUnavailable';
-        } catch {
-          if (scope !== current) return;
-          notify = false;
-          notice = 'notificationsUnavailable';
-        }
-      } else {
-        notify = false;
-        closeNotifications();
-      }
-      previous = undefined;
-      try { window.localStorage.setItem(notificationKey, String(notify)); } catch {}
-      if (notify) void refresh();
-      onChange();
-    },
+    notifications: (enabled) => toggleNotification(enabled, false),
+    completionNotifications: (enabled) => toggleNotification(enabled, true),
     refresh,
-    describe: () => ({ groups: visibleGroups(), loading: Boolean(pending), notify, notice }),
+    describe: () => ({ groups: visibleGroups(), loading: Boolean(pending), notify, completion, notice }),
   };
 }

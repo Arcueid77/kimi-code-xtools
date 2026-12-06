@@ -3,10 +3,33 @@ import { normalizeRemoteSessionUrl, sessionIdAtPath } from './remote-session-url
 
 const reloadKey = 'kimi-code-xtools.reloaded-release';
 
-export function watchReleaseReload(window, checkStatus) {
+export function watchReleaseReload(window, checkStatus, { canReload = () => true, onWaiting = () => {} } = {}) {
   let lastReload;
+  let waiting;
   let checking = false;
   let closed = false;
+
+  function markWaiting(target) {
+    if (target === waiting) return;
+    waiting = target;
+    onWaiting(Boolean(target));
+  }
+
+  function apply(target, manual = false) {
+    if (closed || !target || target === lastReload) return false;
+    try {
+      if (window.sessionStorage.getItem(reloadKey) === target) { markWaiting(undefined); return false; }
+    } catch {}
+    if (!manual && !canReload()) { markWaiting(target); return false; }
+    normalizeRemoteSessionUrl(window);
+    const path = new URL(window.location.href).pathname;
+    if (remoteIdOrigin(sessionIdAtPath(path)) && decodeURIComponent(path.split('/').at(-1)).includes('.')) return false;
+    lastReload = target;
+    try { window.sessionStorage.setItem(reloadKey, target); } catch {}
+    markWaiting(undefined);
+    window.location.reload();
+    return true;
+  }
 
   async function check() {
     if (checking || closed) return;
@@ -21,16 +44,8 @@ export function watchReleaseReload(window, checkStatus) {
       } else if (typeof readyRelease === 'string' && /^[0-9]+$/.test(readyRelease) && readyRelease !== loaded) {
         target = 'release:' + readyRelease;
       }
-      if (closed || !target || target === lastReload) return;
-      try {
-        if (window.sessionStorage.getItem(reloadKey) === target) return;
-      } catch {}
-      normalizeRemoteSessionUrl(window);
-      const path = new URL(window.location.href).pathname;
-      if (remoteIdOrigin(sessionIdAtPath(path)) && decodeURIComponent(path.split('/').at(-1)).includes('.')) return;
-      lastReload = target;
-      try { window.sessionStorage.setItem(reloadKey, target); } catch {}
-      window.location.reload();
+      if (target) apply(target);
+      else markWaiting(undefined);
     } catch {
       // The next poll can reconnect during a background process handoff.
     } finally { checking = false; }
@@ -42,6 +57,7 @@ export function watchReleaseReload(window, checkStatus) {
     window.clearInterval(timer);
     window.removeEventListener('pagehide', dispose);
   };
+  dispose.reloadNow = () => apply(waiting, true);
   window.addEventListener('pagehide', dispose, { once: true });
   void check();
   return dispose;

@@ -3,7 +3,7 @@ import { findStandaloneWorkspace, hasStandaloneDefaultName, isRemoteStandaloneWo
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
 import { installCrossDeviceSearch } from './cross-device-search.mjs';
-import { remoteHostOrigin, remoteIdOrigin } from './remote-identity.mjs';
+import { remoteHost, remoteHostOrigin, remoteIdOrigin } from './remote-identity.mjs';
 import { createRemoteTerminal } from './remote-terminal.mjs';
 import { watchReleaseReload } from './desktop-update.mjs';
 import { sessionIdAtPath } from './remote-session-url.mjs';
@@ -15,7 +15,12 @@ import { featureDefinitions, featurePreset, normalizeFeatures, setFeatureMode } 
 import { kapOrigin } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
 import { createAttention } from './attention.mjs';
-import { exportSessionMarkdown } from './session-markdown.mjs';
+import { exportConversationBatch, exportSessionMarkdown } from './session-markdown.mjs';
+import { createRequestObserver, observePromptDelivery } from './request-events.mjs';
+import { createRequestPage } from './request-page.mjs';
+import { createQuotaCard } from './quota-card.mjs';
+import { createSessionTools } from './session-tools.mjs';
+import { createTurnBookmarks } from './bookmarks.mjs';
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
 const composerToolbar = '.toolbar-right';
 const contextUsage = '.ctx-group';
@@ -25,7 +30,7 @@ const projectMenu = '.ws-panel';
 const nativeAddProject = ':scope > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const localeText = '.sidebar-actions .search-input, .ws-ghost, .ws-panel > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker, projectRow, projectMenu, '.ws-ghost',
-  '.session-list-panel', '.chat-header'].join(', ');
+  '.session-list-panel', '.chat-header', '[data-turn-id]'].join(', ');
 const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .done-group, .gh';
 const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search'];
 const languageKey = 'kimi-code-xtools.language.v1';
@@ -127,12 +132,87 @@ export function createFeatureRuntime(window, app, boot, initial) {
     onHealthy: (id) => manager?.healthy(id),
     onConflict: schedule,
   });
-  const remote = createRemoteAdapter(window, { patches, observeFrame: (data) => meter?.observe(data), onChange: schedule,
+  let requestCapture;
+  let knownIdentity;
+  let reload;
+  let updateWaiting = false;
+  let localMetrics;
+  const metricsFeed = { observe(data) { meter?.observe(data); requestCapture?.observe(data); } };
+  function observeLocalMetrics() { localMetrics ??= observeKapSocket(window, metricsFeed, patches); }
+  function releaseLocalMetrics() {
+    if (meter || requestCapture) return;
+    localMetrics?.();
+    localMetrics = undefined;
+  }
+  // The native app can connect before the helper's settings request resolves.
+  if (['metrics.generation', 'metrics.requests'].some((id) => initial.features[id] !== 'off')) observeLocalMetrics();
+  lifecycle.own(() => localMetrics?.());
+  const remote = createRemoteAdapter(window, { patches, observeFrame: metricsFeed.observe, onChange: schedule,
     onCapability: () => { void manager?.inspect(); },
     onStatus: () => { void manager?.inspect(); },
     onSessionsClosed: clearNativeRemoteState,
   });
   const control = remote.control;
+  let checkingIdentity = false;
+  async function updateIdentity() {
+    if (checkingIdentity) return;
+    checkingIdentity = true;
+    try {
+      const value = await control.requestIdentity();
+      if (!lifecycle.signal.aborted && JSON.stringify(value) !== JSON.stringify(knownIdentity)) { knownIdentity = value; schedule(); }
+    } catch {} finally { checkingIdentity = false; }
+  }
+  function requestIdentity() {
+    const account = remote.describe().inventory?.account ?? knownIdentity?.account ?? 'local';
+    return { account, space: account === knownIdentity?.account ? knownIdentity.space : undefined };
+  }
+
+  function requestContext(sessionId) {
+    if (!knownIdentity) return null;
+    const { devices, snapshots } = remote.describe();
+    const origin = remoteIdOrigin(sessionId);
+    const device = origin && devices.find((entry) => entry.hostId === origin.host && entry.selected);
+    if (origin && !device) return null;
+    const session = store('kimi.sessions')?.sessions?.find((entry) => entry.id === sessionId);
+    const snapshot = origin && snapshots.get(origin.host);
+    const raw = snapshot?.chats.find((entry) => entry.id === sessionId);
+    const workspaceId = session?.workspaceId ?? raw?.workspace_id;
+    const project = store('kimi.workspaces')?.workspacesView?.find((entry) => entry.id === workspaceId) ??
+      snapshot?.projects.find((entry) => entry.id === workspaceId);
+    return { ...requestIdentity(), deviceName: device?.name, project: project?.name };
+  }
+
+  const requestPage = createRequestPage({ window, language, identity: requestIdentity, read: control.requestHistory,
+    describeDevice(row) {
+      if (!row.device) return { online: true };
+      const host = remoteHost(row.account, row.device);
+      const device = remote.describe().devices.find((entry) => entry.hostId === host);
+      return { name: device?.name ?? row.deviceName ?? row.device, online: Boolean(device?.selected && device.status === 'online') };
+    }, openSession: remote.openSession,
+  });
+  const sessionTools = createSessionTools({ window, language, identity: requestIdentity, devices: () => remote.describe().devices,
+    async list(options) {
+      const page = await remote.listConversations(options);
+      const projects = new Map((store('kimi.workspaces')?.workspacesView ?? []).map((project) => [project.id, project.name]));
+      return { next: page.next, rows: page.items.filter((item) => !item.parent_session_id).map((item) => ({ id: item.id,
+        title: item.title, project: projects.get(item.workspace_id), host: page.device, cached: page.cached })) };
+    },
+    async exportBatch(sessions, signal) {
+      const result = await exportConversationBatch(sessions, { language: language(),
+        signal: AbortSignal.any([signal, lifecycle.signal]), request: remote.readTurnPage });
+      download(result.parts, 'application/zip', 'XTools - conversations.zip');
+      return result.results;
+    },
+  });
+  const bookmarks = createTurnBookmarks(window, app, { language, identity: requestIdentity, activeSession, signal: lifecycle.signal,
+    titleFor: (id) => store('kimi.sessions')?.sessions?.find((session) => session.id === id)?.title,
+    canOpen(id) {
+      const source = remoteIdOrigin(id);
+      return !source || remote.describe().devices.some((device) => device.hostId === source.host && device.selected && device.status === 'online');
+    }, openSession: remote.openSession, onChange: schedule,
+  });
+  sessionTools.root.append(bookmarks.root);
+  lifecycle.own(bookmarks.dispose);
   const attention = createAttention(window, { language, onChange: schedule, openSession: remote.openSession,
     devices: () => remote.describe().devices,
     async load(signal) {
@@ -168,7 +248,8 @@ export function createFeatureRuntime(window, app, boot, initial) {
     onChange: schedule,
     languageMode: () => languageMode, setLanguageMode,
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation') }),
-    activeSession, exportConversation, attention, openSession: remote.openSession,
+    activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard: createQuotaCard(window, remote.readQuota, language), openSession: remote.openSession,
+    updateWaiting: () => updateWaiting, reloadNow: () => reload?.reloadNow(),
     openStandalone: openNewChat,
     toggleTps: (visible) => save(setFeatureMode(settings, 'metrics.generation', visible ? 'on' : 'off')),
     features: {
@@ -190,6 +271,18 @@ export function createFeatureRuntime(window, app, boot, initial) {
     return store('kimi.sessions')?.activeSessionId;
   }
 
+  function canReload() {
+    const sessions = store('kimi.sessions');
+    if (!sessions) return false;
+    const chat = sessions.sessions?.find((session) => session.id === sessions.activeSessionId);
+    if (chat?.busy || chat?.mainTurnActive || ['turn', 'background'].includes(chat?.activity)) return false;
+    for (const editor of app.querySelectorAll('.ProseMirror[contenteditable="true"]')) {
+      if (editor.textContent?.trim() || editor.querySelector('[data-type], img') ||
+          editor.closest('.composer, .empty-composer')?.querySelector('.attachment-pill')) return false;
+    }
+    return !app.querySelector('.composer-attachments .attachment, .composer-attachment, .attachment-chip');
+  }
+
   async function exportConversation() {
     const id = activeSession();
     if (!id) throw new Error('session-export-unavailable');
@@ -198,10 +291,14 @@ export function createFeatureRuntime(window, app, boot, initial) {
     const result = await exportSessionMarkdown({ title, language: language(), signal,
       request: (cursor) => remote.readTurnPage(id, cursor, signal) });
     signal.throwIfAborted();
-    const url = window.URL.createObjectURL(new window.Blob([result.text], { type: 'text/markdown;charset=utf-8' }));
+    download([result.text], 'text/markdown;charset=utf-8', result.name);
+  }
+
+  function download(parts, type, name) {
+    const url = window.URL.createObjectURL(new window.Blob(parts, { type }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = result.name;
+    link.download = name;
     link.click();
     window.setTimeout(() => window.URL.revokeObjectURL(url), 1_000);
   }
@@ -455,6 +552,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
   }
 
   function renderShell() {
+    bookmarks.decorate();
     const search = app.querySelector(sidebarSearch);
     if (entryNode && !entryNode.isConnected) {
       entryIcon?.dispose();
@@ -642,12 +740,37 @@ export function createFeatureRuntime(window, app, boot, initial) {
       probe: () => networkProbe('WebSocket'),
       start({ scope }) {
         meter = createTpsMeter(schedule);
-        scope.own(observeKapSocket(window, meter, patches));
+        observeLocalMetrics();
         draw(scope, 'metrics', refreshSpeedBadges, ['kimi.sessions']);
         scope.own(() => {
           meter = undefined;
+          releaseLocalMetrics();
           for (const indicator of app.querySelectorAll('.xtools-tps')) indicator.remove();
         });
+      },
+    },
+    'metrics.requests': {
+      probe: () => networkProbe('WebSocket'),
+      start({ scope }) {
+        const records = [];
+        let writing = false;
+        const recorder = createRequestObserver((row) => {
+          records.push(row);
+          if (records.length > 2048 && !writing) records.splice(0, records.length - 2048);
+          if (row.kind === 'turn') queueMicrotask(flush);
+        }, requestContext);
+        requestCapture = recorder;
+        async function flush() {
+          if (!records.length || writing || scope.signal.aborted) return;
+          writing = true;
+          const batch = records.slice(0, 100);
+          try { await control.saveRequests(batch); records.splice(0, batch.length); }
+          catch {} finally { writing = false; }
+        }
+        scope.interval(window, flush, 500);
+        observeLocalMetrics();
+        scope.own(observePromptDelivery(patches, () => kapOrigin(window), recorder));
+        scope.own(() => { requestCapture = undefined; releaseLocalMetrics(); });
       },
     },
     'chat.standalone': {
@@ -873,7 +996,10 @@ export function createFeatureRuntime(window, app, boot, initial) {
     lifecycle.listen(document, 'input', (event) => { if (event.target?.closest('.ws-search')) schedule(); });
     lifecycle.listen(window, 'pagehide', () => { void close(); }, { once: true });
     lifecycle.interval(window, syncSettings, 5000);
-    lifecycle.own(watchReleaseReload(window, control.releaseStatus));
+    void updateIdentity();
+    lifecycle.interval(window, updateIdentity, 12_000);
+    reload = watchReleaseReload(window, control.releaseStatus, { canReload, onWaiting(value) { updateWaiting = value; schedule(); } });
+    lifecycle.own(reload);
     lifecycle.own(() => {
       window.cancelAnimationFrame(frame);
       entryIcon?.dispose();
@@ -882,7 +1008,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
       for (const node of app.querySelectorAll('.xtools-entry')) node.remove();
     });
     void nativeUi.load().then(() => { if (!lifecycle.signal.aborted) { schedule(); void manager.inspect(); } });
-    void manager.reconcile().then(syncSettings);
+    void manager.reconcile().then(() => { releaseLocalMetrics(); return syncSettings(); });
     schedule();
   }
 

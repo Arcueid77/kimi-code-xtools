@@ -357,6 +357,27 @@ export function createRemoteAdapter(window, {
     return readSessionData(`/sessions/${encodeURIComponent(id)}/agents/main/turns?${query}`, signal, remoteIdOrigin(id)?.host);
   }
 
+  async function listConversations({ host, archived, query, cursor, signal }) {
+    const params = new URLSearchParams({ archived: String(Boolean(archived)), page_size: '50' });
+    if (query) params.set('query', query);
+    if (cursor?.token) params.set('page_token', cursor.token);
+    else if (cursor?.before) params.set('before_id', cursor.before);
+    const device = host && deviceViews().find((device) => device.hostId === host && device.selected);
+    if (host && !device) throw new Error('device-not-selected');
+    if (device && device.status !== 'online') {
+      const snapshot = snapshots.get(host);
+      const items = (snapshot?.chats ?? []).filter((item) => Boolean(item.archived) === archived &&
+        (!query || item.title?.toLowerCase().includes(query.toLowerCase())));
+      return { items, device: device.name, cached: true };
+    }
+    const page = await readSessionData(`/sessions?${params}`, AbortSignal.any([signal, AbortSignal.timeout(8000)]), host);
+    if (!Array.isArray(page.items)) throw new Error('session-list-unavailable');
+    const token = page.next_page_token;
+    const before = page.items.at(-1)?.id;
+    const next = token && token !== cursor?.token ? { token } : before && before !== cursor?.before ? { before } : undefined;
+    return { items: page.items, device: device?.name, next: page.has_more ? next : undefined };
+  }
+
   function search(query, signal) {
     const origin = kapOrigin();
     if (!origin || !searchScope) return Promise.resolve({ items: [], sources: [] });
@@ -675,6 +696,8 @@ export function createRemoteAdapter(window, {
     refresh,
     attentionSessions,
     readTurnPage,
+    listConversations,
+    readQuota: (signal) => readSessionData('/oauth/usage', AbortSignal.any([signal, AbortSignal.timeout(6000)])),
     releaseStatus: control.releaseStatus,
     checkForUpdate: control.checkForUpdate,
     setAutomaticUpdates: control.setAutomaticUpdates,

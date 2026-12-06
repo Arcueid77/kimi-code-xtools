@@ -79,3 +79,23 @@ test('each open renderer reloads once after verified installation and new window
   await direct.window.check();
   assert.equal(direct.reloads.length, 0);
 });
+
+test('leaves a busy or drafted renderer open and allows one explicit refresh', async () => {
+  const fixture = windowFixture('41');
+  let allowed = false;
+  const waiting = [];
+  const reload = watchReleaseReload(fixture.window, async () => ({ readyRelease: '42' }), {
+    canReload: () => allowed, onWaiting: (value) => waiting.push(value),
+  });
+  await Promise.resolve();
+  await fixture.window.check();
+  assert.deepEqual(waiting, [true]);
+  assert.deepEqual(fixture.reloads, []);
+  assert.equal(reload.reloadNow(), true);
+  assert.equal(reload.reloadNow(), false);
+  allowed = true;
+  await fixture.window.check();
+  assert.equal(fixture.reloads.length, 1);
+  assert.deepEqual(waiting, [true, false]);
+  assert.equal(sessionIdAtPath(new URL(fixture.reloads[0]).pathname), session);
+});
