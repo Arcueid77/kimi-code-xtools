@@ -23,7 +23,7 @@ test('completion requires a newer successful end on a continuously observed host
 test('ranks approvals and questions ahead of recent failures and running sessions', () => {
   const remote = group('host', [
     session('approval', { pending_interaction: 'approval', activity: 'turn', workspace_id: 'ws' }),
-    session('background', { activity: 'background' }),
+    session('background', { activity: 'background', last_turn_outcome: 'completed' }),
     session('archived', { archived: true, pending_interaction: 'approval' }),
     session('child', { parent_session_id: 'approval', pending_interaction: 'approval' }),
   ]);
@@ -37,7 +37,7 @@ test('ranks approvals and questions ahead of recent failures and running session
   const rows = attentionRows([remote, local, { hostId: 'offline', status: 'disconnected' }], now);
   assert.deepEqual(rows.map(({ id, hostId, kind, project }) => [id, hostId, kind, project]), [
     ['approval', 'host', 'approval', 'Known project'], ['question', null, 'question', undefined],
-    ['recent', null, 'failed', 'local-project'], ['background', 'host', 'running', undefined],
+    ['recent', null, 'failed', 'local-project'], ['background', 'host', 'background', undefined],
   ]);
 });
 
@@ -64,6 +64,13 @@ test('reminders are opt-in and repeated refresh and reconnect preserve the same 
     await tracker.notifications(true);
     await tracker.refresh();
     assert.equal(announcements.length, 0);
+    groups = [group('host', [session('remote-id', { activity: 'background', last_turn_outcome: 'completed' })])];
+    await tracker.refresh();
+    assert.equal(tracker.describe().groups[0].rows[0].kind, 'background');
+    assert.equal(announcements.length, 0);
+    groups = [group('host', [session('remote-id', { activity: 'idle', last_turn_outcome: 'completed' })])];
+    await tracker.refresh();
+    assert.deepEqual(tracker.describe().groups[0].rows, []);
     groups = [group('host', [session('remote-id', { pending_interaction: 'approval' })])];
     await tracker.refresh();
     await tracker.refresh();

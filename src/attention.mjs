@@ -2,7 +2,7 @@ const day = 24 * 60 * 60_000;
 const notificationKey = 'kimi-code-xtools.attention-notifications.v1';
 const completionKey = 'kimi-code-xtools.completion-notifications.v1';
 const deliveredKey = 'kimi-code-xtools.completion-delivered.v1';
-const order = { approval: 0, question: 0, failed: 1, running: 2 };
+const order = { approval: 0, question: 0, failed: 1, running: 2, background: 2 };
 
 export function attentionRows(groups, now = Date.now()) {
   const rows = [];
@@ -12,7 +12,7 @@ export function attentionRows(groups, now = Date.now()) {
       if (!session?.id || session.archived || session.parent_session_id) continue;
       const at = Date.parse(session.updated_at) || 0;
       const waiting = ['approval', 'question'].includes(session.pending_interaction) ? session.pending_interaction : undefined;
-      const activity = ['turn', 'background'].includes(session.activity) ? 'running' : undefined;
+      const activity = session.activity === 'turn' ? 'running' : session.activity === 'background' ? 'background' : undefined;
       const failed = session.last_turn_outcome === 'failed' && at >= now - day;
       const kind = waiting ?? activity ?? (failed ? 'failed' : undefined);
       if (!kind) continue;
@@ -31,7 +31,7 @@ export function attentionTransitions(previous, rows, observedHosts) {
   const notifications = [];
   for (const row of rows) {
     const prior = known.get(row.id);
-    if (row.kind !== 'running' && prior?.kind !== row.kind) notifications.push(row);
+    if (row.kind !== 'running' && row.kind !== 'background' && prior?.kind !== row.kind) notifications.push(row);
     known.set(row.id, row);
   }
   return { known, notifications };
