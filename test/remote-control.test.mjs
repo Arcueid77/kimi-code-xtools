@@ -88,6 +88,12 @@ test('requires the local capability, proxies authorized device streams and close
   const upload = await fetch(`${origin}/rc/account/office/files`, { method: 'POST', headers, body: attachment });
   assert.equal((await upload.json()).data.id, 'uploaded');
   assert.equal(requested.at(-1), '/devices/office/api/v1/files');
+  const suggestion = await fetch(`${origin}/rc/account/studio/fs:suggest`, {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ roots: ['/workspace'], query: 'tool.py', limit: 20 }),
+  });
+  assert.equal(suggestion.status, 200);
+  assert.equal(requested.at(-1), '/devices/studio/api/v1/fs:suggest');
   const connect = (name) => new WebSocket(`${origin.replace('http:', 'ws:')}/rc/account/${name}/ws`,
     `xtools.bearer.${bridge.endpoint.secret}`, { origin: 'app://renderer' });
   const left = connect('office');

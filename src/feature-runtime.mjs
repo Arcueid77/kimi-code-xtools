@@ -14,13 +14,16 @@ import { createPatchManager } from './patch-manager.mjs';
 import { featureDefinitions, featurePreset, normalizeFeatures, setFeatureMode } from './feature-config.mjs';
 import { kapOrigin } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
-import { createAttention } from './attention.mjs';
+import { createAttention, projectActivity } from './attention.mjs';
 import { exportConversationBatch, exportSessionMarkdown } from './session-markdown.mjs';
 import { createRequestObserver, observePromptDelivery } from './request-events.mjs';
 import { createRequestPage } from './request-page.mjs';
 import { createQuotaCard } from './quota-card.mjs';
 import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
+import { installFileReferences } from './file-references.mjs';
+import { installPreviewTools } from './preview-tools.mjs';
+import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
 const composerToolbar = '.toolbar-right';
 const contextUsage = '.ctx-group';
@@ -30,7 +33,7 @@ const projectMenu = '.ws-panel';
 const nativeAddProject = ':scope > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const localeText = '.sidebar-actions .search-input, .ws-ghost, .ws-panel > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker, projectRow, projectMenu, '.ws-ghost',
-  '.session-list-panel', '.chat-header', '[data-turn-id]'].join(', ');
+  '.session-list-panel', '.chat-header', '[data-turn-id]', '.ws-dir', '.file-preview', '.fp-body', '.ptb-tab-main'].join(', ');
 const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .done-group, .gh';
 const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search'];
 const languageKey = 'kimi-code-xtools.language.v1';
@@ -222,6 +225,48 @@ export function createFeatureRuntime(window, app, boot, initial) {
       return groups;
     },
   });
+
+  function hostReady(host, readyHosts) {
+    if (!host) return true;
+    if (remoteHostOrigin(host)) return readyHosts ? readyHosts.has(host) :
+      remote.describe().hosts.some((entry) => entry.id === host && entry.status === 'ready');
+    return !store('kimi.hosts')?.unavailable?.(host);
+  }
+
+  function projectCounts() {
+    const workspaces = store('kimi.workspaces');
+    const views = store('kimi.sessionViews');
+    const workspaceHosts = new Map((workspaces?.workspacesView ?? []).map(({ id, hostId }) => [id, hostId]));
+    const readyHosts = new Set(remote.describe().hosts.filter(({ status }) => status === 'ready').map(({ id }) => id));
+    return projectActivity(store('kimi.sessions')?.sessions ?? [], attention.describe().groups, {
+      workspaceOf: (session) => workspaces?.workspaceIdForSession?.(session) ?? session.workspaceId,
+      hostOf: (session) => session.hostId ?? remoteIdOrigin(session.id)?.host ?? workspaceHosts.get(session.workspaceId),
+      hostReady: (host) => hostReady(host, readyHosts),
+      pending(id) {
+        const value = views?.pendingBySession?.[id];
+        return Boolean(value?.approvals || value?.questions);
+      },
+      running: (session) => views?.isMainTurnActive?.(session.id, session.mainTurnActive) ||
+        session.busy || ['turn', 'background'].includes(session.activity),
+    });
+  }
+
+  function fileReferenceContext() {
+    const session = activeSession();
+    const source = store('kimi.sessions')?.sessions?.find((entry) => entry.id === session);
+    if (!source || !hostReady(remoteIdOrigin(session)?.host ?? source.hostId)) return null;
+    const workspaces = store('kimi.workspaces');
+    const project = workspaces?.workspacesView?.find((item) => item.id === workspaces.workspaceIdForSession?.(source));
+    const roots = workspaces?.sessionPanelRoots?.(source)?.roots ??
+      [source.cwd, project?.root, ...(project?.additionalDirs ?? [])];
+    const files = store('kimi.files');
+    if (!Array.isArray(roots) || typeof files?.searchFiles !== 'function') return null;
+    return {
+      session,
+      roots: [...new Set(roots.filter((root) => typeof root === 'string' && /^(?:[a-z]:[\\/]|[\\/])/i.test(root)))],
+      search: (name, options) => files.searchFiles(name, options),
+    };
+  }
   const terminal = createRemoteTerminal({
     storage: window.localStorage,
     getHost: (id) => remote.describe().hosts.find((host) => host.id === id),
@@ -247,11 +292,13 @@ export function createFeatureRuntime(window, app, boot, initial) {
     app, language, nativeUi, remote: { ...control, refresh: remote.refresh }, manager: remoteManager,
     onChange: schedule,
     languageMode: () => languageMode, setLanguageMode,
-    overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation') }),
+    overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation'),
+      wideReading: manager.active('chat.reading-width') }),
     activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard: createQuotaCard(window, remote.readQuota, language), openSession: remote.openSession,
     updateWaiting: () => updateWaiting, reloadNow: () => reload?.reloadNow(),
     openStandalone: openNewChat,
     toggleTps: (visible) => save(setFeatureMode(settings, 'metrics.generation', visible ? 'on' : 'off')),
+    toggleWideReading: (visible) => save(setFeatureMode(settings, 'chat.reading-width', visible ? 'on' : 'off')),
     features: {
       active: (id) => manager.active(id),
       snapshot: () => ({ settings, states: manager.describe(), stored, boot, hookConflicts: patches.conflicts() }),
@@ -798,6 +845,45 @@ export function createFeatureRuntime(window, app, boot, initial) {
         });
       },
     },
+    'chat.reading-width': {
+      probe: () => storeProbe('kimi.sessions', [], 'native-conversation'),
+      start({ scope }) {
+        app.setAttribute('data-xtools-wide-reader', '');
+        scope.own(() => app.removeAttribute('data-xtools-wide-reader'));
+      },
+    },
+    'chat.file-references': {
+      probe: () => storeProbe('kimi.files', ['searchFiles'], 'native-file-search'),
+      start({ scope }) {
+        draw(scope, 'file-references', installFileReferences(app, { scope, context: fileReferenceContext, language }),
+          ['kimi.sessions', 'kimi.workspaces']);
+      },
+    },
+    'chat.preview-tools': {
+      probe: () => storeProbe('kimi.files', ['filePreviewTargetOf'], 'native-file-preview'),
+      start({ scope }) {
+        draw(scope, 'preview-tools', installPreviewTools(window, app, { scope, nativeUi, activeSession, language }),
+          ['kimi.files', 'kimi.sessions']);
+      },
+    },
+    'sidebar.project-activity': {
+      probe: () => storeProbe('kimi.workspaces', ['workspaceIdForSession'], 'native-workspace-groups'),
+      start({ scope }) {
+        const paint = installProjectActivity(app, { scope, counts: projectCounts, language });
+        draw(scope, 'project-activity', () => {
+          attention.projectsVisible(!document.hidden && Boolean(app.querySelector('.session-list-panel')));
+          paint();
+        }, ['kimi.sessions', 'kimi.approvals', 'kimi.workspaces', 'kimi.hosts']);
+        scope.own(() => attention.projectsVisible(false));
+      },
+    },
+    'sidebar.session-order': {
+      probe: () => storeProbe('kimi.sessionViews', [], 'native-session-rows'),
+      start({ scope }) {
+        draw(scope, 'session-order', installSessionOrder(window, app, { scope, nativeUi, language, changed: schedule }),
+          ['kimi.sessions', 'kimi.workspaces']);
+      },
+    },
     'remote.core': {
       probe() {
         if (remote.describe().capability === 'superseded') return { state: 'superseded', reason: 'native-account-devices' };
@@ -955,7 +1041,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
       }
       if (language() !== renderedLanguage || records.some((record) => {
         const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-        if (target?.closest(`${localeText}, .ws-list`)) return true;
+        if (target?.closest(`${localeText}, .ws-list, .chat-scroll .a-msg .msg, .file-preview .fp-content`)) return true;
         const sidebarChange = record.type === 'childList' && target?.closest('.session-list-panel');
         return [...record.addedNodes, ...record.removedNodes].some((node) =>
           node.nodeType === Node.ELEMENT_NODE && (node.matches(hostElements) || node.querySelector(hostElements) ||

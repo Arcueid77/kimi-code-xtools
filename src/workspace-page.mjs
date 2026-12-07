@@ -24,6 +24,7 @@ const labels = {
     standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
     display: '界面', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
     tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
+    wideReading: '宽屏阅读列', wideReadingDescription: '宽窗口中让对话内容使用更多空间。',
     updates: '更新与修复', check: '检查更新', installUpdate: '立即更新', automatic: '自动检查更新',
     automaticDescription: '每 6 小时检查一次正式 Release。', automaticInstall: '发现后自动安装',
     automaticInstallDescription: '发现新版时自动下载并安装。关闭时可点击「立即更新」。',
@@ -53,6 +54,7 @@ const labels = {
     standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
     display: 'Display', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
     tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
+    wideReading: 'Wide conversation column', wideReadingDescription: 'Give conversation content more room in wide windows.',
     updates: 'Updates and repair', check: 'Check for updates', installUpdate: 'Update now', automatic: 'Check for updates automatically',
     automaticDescription: 'Check for stable Releases every six hours.', automaticInstall: 'Install updates when found',
     automaticInstallDescription: 'Download and install new versions when found. Use Update now when this is off.',
@@ -73,7 +75,7 @@ const phases = {
 };
 
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
-  activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard, updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, onChange, features }) {
+  activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard, updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading, onChange, features }) {
   let current;
   try {
     const saved = window.sessionStorage.getItem(viewKey);
@@ -223,6 +225,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                   <div><span id="xtools-tps-setting" data-copy="tps"></span><p data-copy="tpsDescription"></p></div>
                   <button type="button" class="xtools-switch" data-action="tps" role="switch" aria-labelledby="xtools-tps-setting"></button>
                 </div>
+                <div class="xtools-workspace-row">
+                  <div><span id="xtools-wide-reading-setting" data-copy="wideReading"></span><p data-copy="wideReadingDescription"></p></div>
+                  <button type="button" class="xtools-switch" data-action="wideReading" role="switch" aria-labelledby="xtools-wide-reading-setting"></button>
+                </div>
               </div>
               <h3 data-copy="updates"></h3>
               <div class="xtools-workspace-group">
@@ -305,6 +311,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       toggleTps(typeof value === 'boolean' ? value : !overview().tpsVisible);
       render();
     }, (copy) => ({ label: copy.tps, modelValue: overview().tpsVisible }));
+    register(main.querySelector('[data-action="wideReading"]'), (value) => {
+      toggleWideReading(typeof value === 'boolean' ? value : !overview().wideReading);
+    }, (copy) => ({ label: copy.wideReading, modelValue: Boolean(overview().wideReading) }));
     register(main.querySelector('[data-action="check"]'), () => updateWaiting() ? reloadNow?.() : void runUpdateAction(canInstallUpdate() ? 'install' : 'check'), (copy) => ({
       label: updateWaiting() ? copy.reloadNow : canInstallUpdate() ? copy.installUpdate : copy.check,
       disabled: !updateWaiting() && (updateUnavailable() || updatePending() || ['checking', 'installing'].includes(status?.phase)),

@@ -6,6 +6,11 @@ export const featureDefinitions = [
   { id: 'metrics.generation', title: ['生成指标', 'Generation metrics'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'metrics.requests', title: ['请求记录', 'Request history'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.standalone', title: ['无项目会话', 'Standalone chats'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.file-references', title: ['文件名行号跳转', 'File name and line links'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.preview-tools', title: ['文件预览增强', 'File preview tools'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'sidebar.project-activity', title: ['项目任务状态', 'Project activity'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'sidebar.session-order', title: ['同项目会话排序', 'Manual session ordering'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'remote.core', title: ['远控后台', 'Remote Control'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
   { id: 'remote.sessions', title: ['远端会话', 'Remote sessions'], risk: 'medium', restartPolicy: 'hot', dependencies: ['remote.core'] },
   { id: 'remote.sidebar', title: ['远程主机侧栏', 'Remote hosts sidebar'], risk: 'low', restartPolicy: 'hot', dependencies: ['remote.sessions'] },
@@ -23,6 +28,7 @@ export function featurePreset(profile = 'standard', { terminalInstalled = false,
     features: Object.fromEntries(featureDefinitions.map(({ id }) => {
       if (profile === 'compatible' && id.startsWith('remote.')) return [id, 'off'];
       if (profile === 'full') return [id, 'on'];
+      if (id === 'chat.reading-width') return [id, 'off'];
       if (id === 'remote.terminal') return [id, terminalInstalled ? 'auto' : 'off'];
       if (id === 'metrics.generation' && metricsHidden) return [id, 'off'];
       return [id, id === 'chat.standalone' ? 'on' : 'auto'];

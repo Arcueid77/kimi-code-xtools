@@ -18,10 +18,43 @@ export function attentionRows(groups, now = Date.now()) {
       if (!kind) continue;
       const project = group.projects.get(session.workspace_id)?.name ||
         (session.workspace_root || session.cwd || '').split(/[\\/]/).filter(Boolean).at(-1);
-      rows.push({ id: session.id, hostId: group.hostId, host: group.name, project, title: session.title, kind, at });
+      rows.push({ id: session.id, hostId: group.hostId, host: group.name, workspaceId: session.workspace_id, project, title: session.title, kind, at });
     }
   }
   return rows.sort((a, b) => order[a.kind] - order[b.kind] || b.at - a.at);
+}
+
+export function projectActivity(sessions, groups, { workspaceOf, hostOf, hostReady, pending, running }) {
+  const items = new Map();
+  for (const group of groups) {
+    if (group.status !== 'ready' || !hostReady(group.hostId)) continue;
+    for (const row of group.rows) {
+      if (!row.workspaceId || row.kind === 'failed') continue;
+      items.set(row.id, { workspace: row.workspaceId, at: row.at,
+        kind: ['approval', 'question'].includes(row.kind) ? 'waiting' : 'running' });
+    }
+  }
+  for (const session of sessions) {
+    if (session.archived || session.parentSessionId || !hostReady(hostOf(session))) {
+      items.delete(session.id);
+      continue;
+    }
+    const workspace = workspaceOf(session);
+    if (!workspace) continue;
+    const at = Date.parse(session.updatedAt) || 0;
+    const waiting = pending(session.id) || ['approval', 'question'].includes(session.pendingInteraction);
+    if (!waiting && items.has(session.id) && at <= items.get(session.id).at) continue;
+    const kind = waiting ? 'waiting' : running(session) ? 'running' : undefined;
+    if (kind) items.set(session.id, { workspace, at, kind });
+    else items.delete(session.id);
+  }
+  const counts = new Map();
+  for (const { workspace, kind } of items.values()) {
+    const count = counts.get(workspace) ?? { running: 0, waiting: 0 };
+    count[kind]++;
+    counts.set(workspace, count);
+  }
+  return counts;
 }
 
 export function attentionTransitions(previous, rows, observedHosts) {
@@ -59,6 +92,7 @@ export function attentionCompletions(previous, groups) {
 export function createAttention(window, { load, devices, openSession, onChange, language }) {
   let scope;
   let visible = false;
+  let projectsVisible = false;
   let notify = false;
   let completion = false;
   let notice;
@@ -70,6 +104,7 @@ export function createAttention(window, { load, devices, openSession, onChange, 
   const openNotifications = new Set();
   try { notify = window.localStorage.getItem(notificationKey) === 'true' && window.Notification?.permission === 'granted'; } catch {}
   try { completion = window.localStorage.getItem(completionKey) === 'true' && window.Notification?.permission === 'granted'; } catch {}
+  function observing() { return visible || projectsVisible || notify || completion; }
 
   function newCompletion(row) {
     const key = JSON.stringify([row.id, row.at]);
@@ -160,7 +195,7 @@ export function createAttention(window, { load, devices, openSession, onChange, 
     else { notify = granted; previous = undefined; }
     if (!notify && !completion) closeNotifications();
     try { window.localStorage.setItem(completed ? completionKey : notificationKey, String(granted)); } catch {}
-    if (visible || notify || completion) void refresh();
+    if (observing()) void refresh();
     onChange();
   }
 
@@ -182,7 +217,7 @@ export function createAttention(window, { load, devices, openSession, onChange, 
   return {
     start(active) {
       scope = active;
-      active.interval(window, () => { if (visible || notify || completion) void refresh(); }, 15_000);
+      active.interval(window, () => { if (observing()) void refresh(); }, 15_000);
       active.own(() => {
         scope = undefined;
         pending = undefined;
@@ -192,11 +227,16 @@ export function createAttention(window, { load, devices, openSession, onChange, 
         previous = undefined;
         closeNotifications();
       });
-      if (visible || notify || completion) void refresh();
+      if (observing()) void refresh();
     },
     visible(open) {
       if (visible === open) return;
       visible = open;
+      if (open) void refresh();
+    },
+    projectsVisible(open) {
+      if (projectsVisible === open) return;
+      projectsVisible = open;
       if (open) void refresh();
     },
     notifications: (enabled) => toggleNotification(enabled, false),

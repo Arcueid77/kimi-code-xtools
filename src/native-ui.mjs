@@ -1,6 +1,25 @@
 export const nativeComponents = ['Checkbox', 'Button', 'Input', 'Menu'];
 export const nativeVisuals = ['Icon', 'IconButton', 'MenuItem', 'SegmentedControl', 'Spinner', 'Switch'];
 
+export function* nativeInstances(root, name, within) {
+  const stack = [root._vnode];
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (within && typeof node.type === 'string' && node.el?.nodeType === 1 &&
+        !node.el.contains(within) && !within.contains(node.el)) continue;
+    const instance = node.component;
+    if (instance) {
+      if (instance.type.__name === name && !instance.isUnmounted) yield instance;
+      stack.push(instance.subTree);
+    } else if (node.suspense) {
+      stack.push(node.suspense.activeBranch);
+    } else if (Array.isArray(node.children)) {
+      for (const child of node.children) stack.push(child);
+    }
+  }
+}
+
 export function createNativeUi(window, root, manifest) {
   let api;
   let pending;

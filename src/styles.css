@@ -464,3 +464,80 @@
 .xtools-search-title, .xtools-search-snippet { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .xtools-search-title { flex: 1; }
 .xtools-search-device, .xtools-search-snippet { font-size: var(--text-xs, 12px); color: var(--color-text-muted, GrayText); }
+#app[data-xtools-wide-reader] .con:has(.chat-scroll .content-wrap) {
+  --read-max: 1100px;
+}
+
+.xtools-file-reference:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.xtools-file-reference-status {
+  margin-inline-start: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+
+.xtools-preview-find {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: var(--p-hairline) solid var(--color-line);
+  font-family: var(--font-ui);
+}
+.xtools-preview-find[hidden] { display: none; }
+.xtools-preview-find-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.xtools-preview-query { min-width: 0; flex: 1; }
+.xtools-preview-match-count {
+  flex: none;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+::highlight(xtools-preview-matches) {
+  background-color: color-mix(in srgb, var(--color-accent) 24%, transparent);
+}
+::highlight(xtools-preview-current) {
+  background-color: color-mix(in srgb, var(--color-accent) 58%, transparent);
+}
+
+.xtools-project-activity {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-2);
+  margin-inline-end: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.xtools-project-activity span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.xtools-project-activity span::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+.xtools-project-activity [data-activity="waiting"]::before {
+  background: var(--color-warning, #b87917);
+}
+.gh:is(:hover, :focus-within, .menu-open) .xtools-project-activity { visibility: hidden; }
+.xtools-session-order-reset { display: inline-flex; }
+[data-xtools-session-drop] { position: relative; }
+[data-xtools-session-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--color-accent);
+  pointer-events: none;
+}
+[data-xtools-session-drop="before"]::after { top: 0; }
+[data-xtools-session-drop="after"]::after { bottom: 0; }

@@ -1,0 +1,127 @@
+import { nativeInstances } from './native-ui.mjs';
+
+const reference = /(^|[\s([{'"“‘（【])([\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[\p{L}][\p{L}\p{N}]{0,11}):([1-9]\d{0,7})(?=$|[\s)\]}"'”’.,!?;，。！？；）】])/gu;
+const absolute = /^(?:[a-z]:\/|\/)/i;
+const approvedText = '.chat-scroll .a-msg .msg .md';
+
+function pathName(path) {
+  return path.replaceAll('\\', '/').split('/').at(-1);
+}
+
+export function uniqueReferencePath(name, searches) {
+  const matches = new Map();
+  for (const { root, items } of searches) {
+    if (typeof root !== 'string' || !absolute.test(root.replaceAll('\\', '/')) || !Array.isArray(items)) return undefined;
+    const base = root.replaceAll('\\', '/').replace(/\/+$/, '');
+    const insensitive = /^(?:[a-z]:|\/\/)/i.test(base);
+    const key = (path) => insensitive ? path.toLowerCase() : path;
+    if (items.length >= 20) return undefined; // A full suggestion page cannot rule out further matches.
+    for (const item of items) {
+      if (item.kind !== 'file' || typeof item.path !== 'string' || key(pathName(item.path)) !== key(name)) continue;
+      const candidate = item.path.replaceAll('\\', '/');
+      if (candidate.split('/').some((part) => part === '.' || part === '..') || /[\0\r\n]/.test(candidate)) continue;
+      const path = absolute.test(candidate) ? candidate : base + '/' + candidate;
+      if (key(path).startsWith(key(base + '/'))) matches.set(key(path), path);
+    }
+  }
+  return matches.size === 1 ? matches.values().next().value : undefined;
+}
+
+export function installFileReferences(app, { scope, context, language }) {
+  const document = app.ownerDocument;
+  const links = new Map();
+  const seen = new WeakSet();
+  const status = document.createElement('span');
+  status.className = 'xtools-file-reference-status';
+  status.setAttribute('role', 'status');
+  status.hidden = true;
+
+  function message(link, label) {
+    status.textContent = label;
+    status.hidden = !label;
+    if (label) link.after(status);
+  }
+
+  async function open(link, entry) {
+    const source = context();
+    if (!source?.session || source.session !== entry.session || !source.roots.length || entry.pending || entry.instance.isUnmounted) return;
+    entry.pending = true;
+    link.setAttribute('aria-busy', 'true');
+    message(link, '');
+    let path;
+    try {
+      const results = await Promise.all(source.roots.map(async (root) => ({
+        root, items: await source.search(entry.name, { root, signal: scope.signal }),
+      })));
+      path = uniqueReferencePath(entry.name, results);
+    } catch {
+      // The session might have changed while the native search was in flight.
+    } finally {
+      entry.pending = false;
+      link.removeAttribute('aria-busy');
+    }
+    if (scope.signal.aborted || !link.isConnected || entry.instance.isUnmounted || context()?.session !== source.session) return;
+    if (path) {
+      entry.instance.props.openFile({ path, line: entry.line });
+    } else {
+      message(link, language() === 'zh' ? '项目内未找到唯一的匹配文件' : 'No unique matching file in this project');
+    }
+  }
+
+  function activate(event) {
+    if (event.type === 'keydown' && (event.isComposing || event.repeat || !['Enter', ' '].includes(event.key))) return;
+    const link = event.target.closest?.('.xtools-file-reference');
+    const entry = links.get(link);
+    if (!entry) return;
+    event.preventDefault();
+    event.stopPropagation();
+    return open(link, entry);
+  }
+
+  scope.listen(app, 'click', activate);
+  scope.listen(app, 'keydown', activate);
+  scope.own(() => {
+    status.remove();
+    for (const link of links.keys()) link.replaceWith(document.createTextNode(link.textContent));
+    links.clear();
+  });
+
+  return function render() {
+    for (const link of links.keys()) if (!app.contains(link)) links.delete(link);
+    const transcript = app.querySelector('.chat-scroll');
+    const session = context()?.session;
+    if (!transcript || !session) return;
+    for (const instance of nativeInstances(app, 'Markdown', transcript)) {
+      const md = instance.subTree.el;
+      if (instance.props.streaming || typeof instance.props.openFile !== 'function' || !md?.matches?.(approvedText)) continue;
+      const walker = document.createTreeWalker(md, 4);
+      const nodes = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (seen.has(node) || node.parentElement?.closest('a, button, pre, .md-file-link, svg, [role="status"]')) continue;
+        seen.add(node);
+        if (node.data.includes(':')) nodes.push(node);
+      }
+      for (const node of nodes) {
+        const matches = [...node.data.matchAll(reference)];
+        if (!matches.length) continue;
+        const parts = document.createDocumentFragment();
+        let begin = 0;
+        for (const match of matches) {
+          const start = match.index + match[1].length;
+          const end = match.index + match[0].length;
+          const link = document.createElement('span');
+          link.className = 'md-file-link xtools-file-reference';
+          link.setAttribute('role', 'button');
+          link.tabIndex = 0;
+          link.textContent = node.data.slice(start, end);
+          link.title = link.textContent;
+          links.set(link, { name: match[2], line: Number(match[3]), instance, session });
+          parts.append(node.data.slice(begin, start), link);
+          begin = end;
+        }
+        parts.append(node.data.slice(begin));
+        node.replaceWith(parts);
+      }
+    }
+  };
+}

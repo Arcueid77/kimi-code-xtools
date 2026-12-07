@@ -24,6 +24,9 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 | Current account quota | See the remaining quota and reset times returned for the current account in **XTools → Overview**. |
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
+| Wide conversation column | Turn it on in **XTools → Settings**. Content still fits the available space in narrow windows. |
+| File previews | Open file and line references in replies. Use **Ctrl+F** to search the preview. File tabs restore your reading position when you switch back. |
+| Projects and sessions | Project headers show counts for running sessions and sessions waiting for input. Drag regular sessions within a project, or use **Alt+↑ / Alt+↓**. The reset button on the project row restores recent-activity order. |
 
 TPS uses the output token count and streaming duration of the latest model request. The `≈` prefix indicates that the duration was estimated from session events. Chats without a sample show `— TPS`.
 

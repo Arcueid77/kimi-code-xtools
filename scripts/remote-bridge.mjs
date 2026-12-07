@@ -28,7 +28,7 @@ function isAllowed(pathname, verb) {
   if (/^\/sessions(?:[/:]|$)/.test(pathname)) return ['GET', 'POST', 'DELETE', 'PATCH'].includes(verb);
   if (verb === 'GET' && (harmlessReads.has(pathname) || /^\/workspaces\/[^/]+\/(?:git-branches|trust|skills)$/.test(pathname))) return true;
   if (verb === 'GET' && /^\/files\/[^/]+$/.test(pathname)) return true;
-  if (verb === 'POST' && (pathname === '/files' || pathname === '/search')) return true;
+  if (verb === 'POST' && ['/files', '/search', '/fs:suggest'].includes(pathname)) return true;
   if (verb === 'POST' && /^\/workspaces\/[^/]+\/trust$/.test(pathname)) return true;
   return verb === 'POST' && /^\/fs(?::|%3A)(?:list|stat|search|grep|git_status|pull_request|diff)(?:[:%]|$)/.test(pathname);
 }
