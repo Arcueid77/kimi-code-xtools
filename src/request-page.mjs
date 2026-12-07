@@ -1,75 +1,175 @@
 import { remoteHost, remoteId } from './remote-identity.mjs';
+import { firstKinds, firstResponse, inputTokens, measurement, outputSpeed, timingFields, usageFields } from './request-metrics.mjs';
 
 const day = 24 * 60 * 60_000;
 const pageSize = 40;
 const copy = {
   zh: { title: '请求与错误', device: '设备', project: '项目', model: '模型', period: '时间', result: '状态', all: '全部',
-    today: '最近 24 小时', week: '最近 7 天', slow: '首字 ≥ 5 秒', time: '开始时间', first: '首字', stream: '生成', output: '输出 Token',
-    completed: '完成', interrupted: '已取消', failed: '失败', running: '进行中', unknown: '未确认', delivery: '发送', offline: '设备未连接',
-    turn: '会话轮次', local: '本机', missing: '未知', open: '打开会话', refresh: '刷新记录', previous: '上一页', next: '下一页', empty: '当前范围暂无记录。',
-    unavailable: '无法读取请求记录。', coverage: '记录当前客户端观察到的请求。历史回放补齐已有记录。', oldest: '最早记录',
-    requests: '模型步骤', errors: '失败记录', tokens: 'Token 合计', cache: '加权缓存命中率', reverted: '已撤回', estimated: '≈ ',
+    today: '最近 24 小时', week: '最近 7 天', slow: '首响应 ≥ 5 秒', time: '开始时间', first: '主机首响应', stream: '流式耗时', output: '输出 Token',
+    completed: '完成', interrupted: '已中断', failed: '失败', running: '进行中', unknown: '未确认', delivery: '发送', offline: '设备未连接',
+    turn: '会话轮次', local: '本机', open: '打开会话', refresh: '刷新记录', previous: '上一页', next: '下一页', empty: '当前范围暂无记录。',
+    unavailable: '无法读取请求记录。', coverage: '仅统计这个客户端已观察的模型步骤。完整采集比例未知。', oldest: '最早记录',
+    started: '开始采集', expired: '过期淘汰', evicted: '达到条数上限淘汰', writeFailed: '部分记录尚未保存', dropped: '缓冲区丢弃',
+    requests: '已观察模型步骤', errors: '失败记录', tokens: '已知 Token 合计', cache: '加权缓存命中率', complete: 'Token 字段齐全',
+    reverted: '已撤回', approximate: '≈ ', timing: '计时口径', details: '详情', close: '关闭详情',
+    attempt: '整次模型调用吞吐', streamRate: '流式 TPS', trends: '首响应与流式速度', samples: '样本',
+    scope: '会话 / Agent / 轮次 / 步骤', input: '已知输入', updated: '更新时间', source: '来源',
+    live: '实时事件', replay: '回放补全', legacy: '旧记录', partial: '未观察到开始', late: '运行时加载',
+    compact: '观察到压缩', previousStep: '上一模型步骤', earlier: '此前尚无可比较的同会话步骤',
+    cacheDown: '与前一步相比，缓存命中率下降', exportJson: '导出 JSON', exportCsv: '导出 CSV',
+    sendFailed: '发送失败', modelFailed: '模型步骤失败',
   },
   en: { title: 'Requests & errors', device: 'Device', project: 'Project', model: 'Model', period: 'Period', result: 'Status', all: 'All',
-    today: 'Last 24 hours', week: 'Last 7 days', slow: 'First token ≥ 5 s', time: 'Started', first: 'First token', stream: 'Streaming', output: 'Output tokens',
-    completed: 'Completed', interrupted: 'Cancelled', failed: 'Failed', running: 'Running', unknown: 'Unconfirmed', delivery: 'Delivery', offline: 'Device disconnected',
-    turn: 'Conversation turn', local: 'This computer', missing: 'Unknown', open: 'Open chat', refresh: 'Refresh records', previous: 'Previous', next: 'Next', empty: 'No records in this range.',
-    unavailable: 'Could not load request history.', coverage: 'Covers requests observed by this client. Replayed history fills existing records.', oldest: 'Oldest record',
-    requests: 'Model steps', errors: 'Failed records', tokens: 'Total tokens', cache: 'Weighted cache hit rate', reverted: 'Reverted', estimated: '≈ ',
+    today: 'Last 24 hours', week: 'Last 7 days', slow: 'First response ≥ 5 s', time: 'Started', first: 'Host first response', stream: 'Streaming', output: 'Output tokens',
+    completed: 'Completed', interrupted: 'Interrupted', failed: 'Failed', running: 'Running', unknown: 'Unconfirmed', delivery: 'Delivery', offline: 'Device disconnected',
+    turn: 'Conversation turn', local: 'This computer', open: 'Open chat', refresh: 'Refresh records', previous: 'Previous', next: 'Next', empty: 'No records in this range.',
+    unavailable: 'Could not load request history.', coverage: 'Counts model steps observed by this client. Total collection coverage is unknown.', oldest: 'Oldest record',
+    started: 'Collection started', expired: 'Expired records', evicted: 'Evicted at record limit', writeFailed: 'Some records have not been saved', dropped: 'Dropped from buffer',
+    requests: 'Observed model steps', errors: 'Failed records', tokens: 'Known tokens', cache: 'Weighted cache hit rate', complete: 'Complete token fields',
+    reverted: 'Reverted', approximate: '≈ ', timing: 'Timing basis', details: 'Details', close: 'Close details',
+    attempt: 'Whole model call throughput', streamRate: 'Streaming TPS', trends: 'First response and streaming speed', samples: 'samples',
+    scope: 'Session / Agent / Turn / Step', input: 'Known input', updated: 'Updated', source: 'Source',
+    live: 'Live event', replay: 'Filled from replay', legacy: 'Legacy record', partial: 'Start unobserved', late: 'Runtime attachment',
+    compact: 'Compaction observed', previousStep: 'Previous model step', earlier: 'No earlier comparable step in this chat',
+    cacheDown: 'Lower cache hit rate than the previous step', exportJson: 'Export JSON', exportCsv: 'Export CSV',
+    sendFailed: 'Delivery failures', modelFailed: 'Model step failures',
   },
 };
 
+const names = {
+  zh: { 'attempt-first': '调用开始至首片段', 'sent-first': '请求发出至首片段', 'observed-first': '步骤至首输出（估算）',
+    'legacy': '计时口径未记录', 'attempt-stream': '模型流式耗时', 'observed-stream': '首输出至步骤结束（估算）' },
+  en: { 'attempt-first': 'Call start to first part', 'sent-first': 'Request sent to first part', 'observed-first': 'Step start to first output (estimate)',
+    'legacy': 'Unspecified timing basis', 'attempt-stream': 'Model streaming duration', 'observed-stream': 'First output to step end (estimate)' },
+};
+export function timingLabel(kind, locale) { return (names[locale] ?? names.en)[kind]; }
+
 const rowTime = (row) => row.at ?? row.recordedAt;
+const timingFor = (row, kind) => kind === 'sent-first' ? row.sentFirst : row.first?.kind === kind ? row.first : undefined;
 export function filterRequests(rows, filters, now = Date.now()) {
   return rows.filter((row) => (!filters.device || (row.device ?? '@local') === filters.device) &&
     (!filters.project || row.project === filters.project) && (!filters.model || row.model === filters.model) &&
     (!filters.period || rowTime(row) >= now - Number(filters.period) * day) &&
-    (!filters.result || (filters.result === 'slow' ? row.first?.value >= 5000 : row.outcome === filters.result)));
+    (!filters.timing || timingFor(row, filters.timing)) && (!filters.result ||
+      (filters.result === 'slow' ? timingFor(row, filters.timing || 'attempt-first')?.value >= 5000 :
+        filters.result === 'sendFailed' ? row.kind === 'delivery' && row.outcome === 'failed' :
+        filters.result === 'modelFailed' ? row.kind === 'step' && row.outcome === 'failed' : row.outcome === filters.result)));
 }
 
 export function summarizeRequests(rows) {
-  let steps = 0, failed = 0, tokens, input = 0, hits = 0;
+  let steps = 0, failed = 0, tokens, input = 0, hits = 0, complete = 0, completeInput = 0;
   for (const row of rows) {
     if (row.outcome === 'failed') failed++;
     if (row.kind !== 'step') continue;
     steps++;
-    const { input_other, input_cache_creation, input_cache_read, output } = row.usage ?? {};
-    const counts = [input_other, input_cache_creation, input_cache_read];
-    for (const value of [...counts, output]) if (value !== undefined) tokens = (tokens ?? 0) + value;
-    if (counts.every(Number.isFinite)) {
-      input += input_other + input_cache_creation + input_cache_read;
-      hits += input_cache_read;
+    const usage = row.usage ?? {};
+    for (const key of usageFields) {
+      const value = measurement(usage[key]);
+      if (value !== undefined) tokens = (tokens ?? 0) + value;
+    }
+    const count = inputTokens(usage);
+    if (count !== undefined) {
+      completeInput++;
+      input += count;
+      hits += usage.input_cache_read;
+      if (measurement(usage.output) !== undefined) complete++;
     }
   }
-  return { steps, failed, tokens, cache: input ? 100 * hits / input : undefined };
+  return { steps, failed, tokens, complete, completeInput, cache: input ? 100 * hits / input : undefined };
 }
 
-export function createRequestPage({ window, language, identity, read, describeDevice, openSession }) {
+function quantile(values, pct) {
+  if (values.length < (pct === 0.5 ? 3 : 10)) return undefined;
+  const sorted = values.toSorted((a, b) => a - b);
+  return sorted[Math.ceil(sorted.length * pct) - 1];
+}
+
+export function requestTrends(rows) {
+  const steps = rows.filter((row) => row.kind === 'step');
+  const first = firstKinds.map((kind) => {
+    const values = steps.flatMap((row) => { const entry = timingFor(row, kind); return entry ? [entry.value] : []; });
+    return { kind, count: values.length, median: quantile(values, 0.5), p95: quantile(values, 0.95) };
+  });
+  const streams = ['attempt-stream', 'observed-stream'].map((kind) => {
+    let count = 0, output = 0, ms = 0;
+    for (const row of steps) {
+      if (row.stream?.kind !== kind || outputSpeed(row.usage?.output, row.stream.value) === undefined) continue;
+      count++;
+      output += row.usage.output;
+      ms += row.stream.value;
+    }
+    return { kind, count, speed: outputSpeed(output, ms) };
+  });
+  return { first, streams };
+}
+
+function column(value) {
+  const text = String(value ?? '');
+  const safe = typeof value === 'string' && /^[\s]*[=+\-@\t\r\n]/.test(text) ? "'" + text : text;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+export function exportRequests(rows, format, coverage = {}) {
+  const records = rows.map((row) => ({
+    device: row.device ?? null, project: row.project ?? null, session: row.session, model: row.model ?? null,
+    agent: row.agent, turn: row.turn, step: row.step ?? null, kind: row.kind, outcome: row.outcome ?? 'unknown',
+    startedAt: row.at ?? null, endedAt: row.end ?? null, updatedAt: row.updatedAt ?? row.recordedAt ?? null,
+    provenance: row.provenance ?? 'legacy', observedStart: row.observedStart === true, lateAttach: row.lateAttach === true,
+    reverted: row.reverted === true, compacted: row.compacted === true, errorCode: row.errorCode ?? null,
+    http: row.http ?? null, reason: row.reason ?? null, first: row.first ?? null, sentFirst: row.sentFirst ?? null,
+    stream: row.stream ?? null, attempt: row.attempt ?? null,
+    usage: Object.fromEntries(usageFields.map((field) => [field, row.usage?.[field] ?? null])),
+    usageSources: row.usageSources ?? {}, timing: Object.fromEntries(timingFields.map((field) => [field, row.timings?.[field] ?? null])),
+  }));
+  if (format === 'json') return JSON.stringify({ schema: 1, coverage, records }, null, 2);
+  const fields = ['device', 'project', 'session', 'model', 'agent', 'turn', 'step', 'kind', 'outcome', 'startedAt', 'endedAt', 'updatedAt',
+    'provenance', 'observedStart', 'lateAttach', 'reverted', 'compacted', 'errorCode', 'http', 'reason'];
+  const timing = ['first', 'sentFirst', 'stream', 'attempt'];
+  const header = [...fields, ...timing.flatMap((key) => [key + '_ms', key + '_basis']), ...usageFields,
+    ...usageFields.map((key) => key + '_source'), ...timingFields];
+  return [header, ...records.map((row) => [...fields.map((key) => row[key]), ...timing.flatMap((key) => [row[key]?.value, row[key]?.kind]),
+    ...usageFields.map((key) => row.usage[key]), ...usageFields.map((key) => row.usageSources[key]), ...timingFields.map((key) => row.timing[key])])]
+    .map((line) => line.map(column).join(',')).join('\r\n');
+}
+
+export function createRequestPage({ window, language, identity, read, describeDevice, openSession, writeStatus = () => ({}) }) {
   const document = window.document;
   const root = document.createElement('section');
   root.dataset.xtoolsSection = 'requests';
   root.hidden = true;
   root.setAttribute('aria-labelledby', 'xtools-requests-title');
-  root.innerHTML = `<h2 id="xtools-requests-title"></h2>
-    <p class="xtools-workspace-note" data-coverage></p>
-    <div class="xtools-request-filters"></div>
-    <dl class="xtools-workspace-metrics xtools-request-totals"></dl>
-    <p class="xtools-workspace-note" data-status role="status"></p>
-    <div class="xtools-workspace-group xtools-request-table"><table><thead><tr></tr></thead><tbody></tbody></table></div>
-    <div class="xtools-request-footer"><button type="button" data-previous></button><button type="button" data-next></button><button type="button" data-refresh></button></div>`;
-  const filters = {};
+  root.innerHTML = '<h2 id="xtools-requests-title"></h2><p class="xtools-workspace-note" data-coverage></p>' +
+    '<div class="xtools-request-filters"></div><dl class="xtools-workspace-metrics xtools-request-totals"></dl>' +
+    '<details class="xtools-workspace-group xtools-request-trends"><summary></summary><ul></ul></details>' +
+    '<p class="xtools-workspace-note" data-status role="status"></p><div class="xtools-workspace-group xtools-request-detail" hidden></div>' +
+    '<div class="xtools-workspace-group xtools-request-table"><table><thead><tr></tr></thead><tbody></tbody></table></div>' +
+    '<div class="xtools-request-footer"><button type="button" data-previous></button><button type="button" data-next></button>' +
+    '<button type="button" data-refresh></button><button type="button" data-export-json></button><button type="button" data-export-csv></button></div>';
+  const find = (selector) => root.querySelector(selector);
+  const element = (tag, text) => { const node = document.createElement(tag); node.textContent = text; return node; };
+  const button = (label, action) => {
+    const node = element('button', label);
+    node.type = 'button';
+    node.className = 'xtools-workspace-button';
+    node.onclick = action;
+    return node;
+  };
+  const filters = { period: '1' };
   const selectors = new Map();
-  for (const field of ['device', 'project', 'model', 'period', 'result']) {
+  for (const field of ['device', 'project', 'model', 'period', 'result', 'timing']) {
     const label = document.createElement('label');
     const title = document.createElement('span');
     const select = document.createElement('select');
     select.name = field;
     label.append(title, select);
-    root.querySelector('.xtools-request-filters').append(label);
+    find('.xtools-request-filters').append(label);
     selectors.set(field, { title, select });
-    select.addEventListener('change', () => { filters[field] = select.value; page = 0; paint(); });
+    select.onchange = () => { filters[field] = select.value; page = 0; paint(); };
   }
+  const keyOf = (row) => JSON.stringify([row.device, row.session, row.agent, row.turn, row.step, row.kind]);
   let rows = [];
+  let coverage = {};
+  let detailKey;
   let visible = false;
   let timer;
   let page = 0;
@@ -77,12 +177,38 @@ export function createRequestPage({ window, language, identity, read, describeDe
   let error;
   let pending;
   let painted;
-  const find = (selector) => root.querySelector(selector);
-  const element = (tag, text) => {
-    const node = document.createElement(tag);
-    node.textContent = text;
-    return node;
-  };
+  let revision = 0;
+
+  function paintDetail(row, strings, locale, display, duration, date) {
+    const panel = find('.xtools-request-detail');
+    panel.hidden = !row;
+    if (!row) { panel.replaceChildren(); return; }
+    const slower = [row.device ? describeDevice(row).name : strings.local, row.project, row.model].filter(Boolean).join(' · ');
+    const sameChat = rows.filter((entry) => entry.kind === 'step' && entry.session === row.session && entry.device === row.device &&
+      entry.agent === row.agent && rowTime(entry) < rowTime(row)).toSorted((a, b) => rowTime(b) - rowTime(a));
+    const prior = row.kind === 'step' ? sameChat[0] : undefined;
+    const cache = summarizeRequests([row]).cache;
+    const previousCache = prior && summarizeRequests([prior]).cache;
+    const compare = prior ? [date(rowTime(prior)), prior.model, strings.input + ' ' + display(inputTokens(prior.usage)),
+      previousCache === undefined ? '' : previousCache.toFixed(1) + '%', prior.compacted ? strings.compact : ''].filter(Boolean).join(' · ') : strings.earlier;
+    const notes = [
+      [strings.scope, [row.session, row.agent, row.turn, row.step].filter(Boolean).join(' / ')],
+      [strings.result, [strings[row.outcome] ?? strings.unknown, row.errorCode, row.http && 'HTTP ' + row.http, row.reason].filter(Boolean).join(' · ')],
+      [strings.source, [strings[row.provenance] ?? strings.legacy, row.observedStart ? '' : strings.partial, row.lateAttach ? strings.late : ''].filter(Boolean).join(' · ')],
+      [strings.updated, date(row.updatedAt ?? row.recordedAt)],
+      [strings.input, display(inputTokens(row.usage))], [strings.output, display(row.usage?.output)],
+      ...usageFields.map((key) => [key, display(row.usage?.[key])]),
+      ...timingFields.map((key) => [key, measurement(row.timings?.[key]) === undefined ? '—' : duration({ value: row.timings[key] })]),
+      [strings.attempt, display(outputSpeed(row.usage?.output, row.attempt?.value))],
+      [strings.streamRate, display(outputSpeed(row.usage?.output, row.stream?.value))],
+      [strings.previousStep, compare],
+    ];
+    if (cache !== undefined && previousCache !== undefined && cache < previousCache) notes.push([strings.cacheDown, previousCache.toFixed(1) + '% → ' + cache.toFixed(1) + '%']);
+    if (row.compacted) notes.push([strings.compact, date(rowTime(row))]);
+    const data = document.createElement('dl');
+    for (const [label, value] of notes) data.append(element('dt', label), element('dd', value));
+    panel.replaceChildren(element('h3', slower || strings.details), button(strings.close, () => { detailKey = undefined; paint(); }), data);
+  }
 
   function paint() {
     if (!visible) return;
@@ -90,91 +216,138 @@ export function createRequestPage({ window, language, identity, read, describeDe
     const strings = copy[locale] ?? copy.en;
     const deviceState = new Map([['@local', { name: strings.local, online: true }]]);
     for (const row of rows) if (row.device && !deviceState.has(row.device)) deviceState.set(row.device, describeDevice(row));
-    const devices = [...deviceState].map(([id, device]) => [id, device.name]);
     const chosen = filterRequests(rows, filters);
-    const key = JSON.stringify([locale, rows, [...deviceState], chosen.length, page, filters, error]);
+    const writes = writeStatus();
+    const key = JSON.stringify([locale, revision, [...deviceState], chosen.length, page, filters, error, detailKey, writes]);
     if (key === painted) return;
     painted = key;
-    const fmt = new Intl.NumberFormat(locale);
-    const display = (value) => value === undefined ? '—' : fmt.format(value);
-    const date = (at) => new Date(at).toLocaleString(locale);
-    const duration = (value) => value ? `${value.estimated ? strings.estimated : ''}${fmt.format(Math.round(value.value))} ms` : '—';
+    const fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    const display = (value) => measurement(value) === undefined ? '—' : fmt.format(value);
+    const date = (at) => measurement(at) === undefined ? '—' : new Date(at).toLocaleString(locale);
+    const duration = (value) => value ? (value.estimated ? strings.approximate : '') + display(value.value) + ' ms' : '—';
     const choices = (key) => [...new Set(rows.map((row) => row[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map((value) => [value, value]);
-    const options = { device: devices, project: choices('project'), model: choices('model'),
-      period: [['1', strings.today], ['7', strings.week]], result: ['failed', 'slow', 'completed', 'running', 'interrupted', 'unknown'].map((key) => [key, strings[key]]) };
+    const options = { device: [...deviceState].map(([id, device]) => [id, device.name]), project: choices('project'), model: choices('model'),
+      period: [['1', strings.today], ['7', strings.week]], timing: firstKinds.map((kind) => [kind, timingLabel(kind, locale)]),
+      result: ['failed', 'sendFailed', 'modelFailed', 'slow', 'completed', 'running', 'interrupted', 'unknown'].map((key) => [key, strings[key]]) };
     for (const [field, { title, select }] of selectors) {
       title.textContent = strings[field];
       const entries = [['', strings.all], ...options[field]];
       if (filters[field] && !entries.some(([value]) => value === filters[field])) entries.push([filters[field], filters[field]]);
-      select.replaceChildren(...entries.map(([value, label]) => { const option = element('option', label); option.value = value; return option; }));
+      const signature = JSON.stringify(entries);
+      if (select.dataset.choices !== signature) {
+        select.dataset.choices = signature;
+        select.replaceChildren(...entries.map(([value, label]) => { const option = element('option', label); option.value = value; return option; }));
+      }
       select.value = filters[field] ?? '';
     }
-    const oldest = rows.length ? date(Math.min(...rows.map(rowTime))) : '—';
     find('h2').textContent = strings.title;
-    find('[data-coverage]').textContent = `${strings.coverage} ${strings.oldest} · ${oldest}`;
-    find('[data-status]').textContent = error ? strings.unavailable : chosen.length ? '' : strings.empty;
+    find('[data-coverage]').textContent = [strings.coverage, strings.oldest + ' · ' + date(coverage.oldestAt),
+      strings.started + ' · ' + date(coverage.startedAt), coverage.expired && strings.expired + ' ' + coverage.expired,
+      coverage.evicted && strings.evicted + ' ' + coverage.evicted].filter(Boolean).join(' · ');
+    find('[data-status]').textContent = [error ? strings.unavailable : chosen.length ? '' : strings.empty,
+      (writes.failed || coverage.writeFailed) && strings.writeFailed, writes.dropped && strings.dropped + ' ' + writes.dropped].filter(Boolean).join(' · ');
     const totals = summarizeRequests(chosen);
     find('.xtools-request-totals').replaceChildren(...[
       ['requests', display(totals.steps)], ['errors', display(totals.failed)], ['tokens', display(totals.tokens)],
-      ['cache', totals.cache === undefined ? '—' : `${totals.cache.toFixed(1)}%`],
+      ['complete', totals.complete + ' / ' + totals.steps], ['cache', totals.cache === undefined ? '—' : totals.cache.toFixed(1) + '% (' + totals.completeInput + ')'],
     ].map(([label, value]) => { const card = document.createElement('div'); card.append(element('dt', strings[label]), element('dd', value)); return card; }));
+    const trends = requestTrends(chosen);
+    find('.xtools-request-trends summary').textContent = strings.trends;
+    find('.xtools-request-trends ul').replaceChildren(
+      ...trends.first.map((entry) => element('li', timingLabel(entry.kind, locale) + ' · ' + entry.count + ' ' + strings.samples +
+        ' · P50 ' + display(entry.median) + ' ms · P95 ' + display(entry.p95) + ' ms')),
+      ...trends.streams.map((entry) => element('li', timingLabel(entry.kind, locale) + ' · ' + entry.count + ' ' + strings.samples +
+        ' · ' + display(entry.speed) + ' TPS')),
+    );
+    paintDetail(chosen.find((row) => detailKey === keyOf(row)), strings, locale, display, duration, date);
     find('thead tr').replaceChildren(...['time', 'device', 'project', 'model', 'result', 'first', 'stream', 'output', 'open'].map((key) => element('th', strings[key])));
     page = Math.min(page, Math.max(0, Math.ceil(chosen.length / pageSize) - 1));
     find('tbody').replaceChildren(...chosen.slice(page * pageSize, (page + 1) * pageSize).map((row) => {
       const tr = document.createElement('tr');
       const device = deviceState.get(row.device ?? '@local');
       const result = [row.kind !== 'step' ? strings[row.kind] : '', strings[row.outcome] ?? strings.unknown,
-        row.errorCode ?? row.reason, row.http ? `HTTP ${row.http}` : '', row.reverted ? strings.reverted : ''].filter(Boolean).join(' · ');
-      for (const value of [date(rowTime(row)), row.device ? device.name : strings.local, row.project ?? '—', row.model ?? '—',
-        result, duration(row.first), duration(row.stream), display(row.usage?.output)]) tr.append(element('td', value));
-      if (row.agent !== 'main') tr.children[4].append(element('small', row.agent));
+        row.errorCode ?? row.reason, row.http ? 'HTTP ' + row.http : '', row.reverted ? strings.reverted : ''].filter(Boolean).join(' · ');
+      const first = filters.timing ? timingFor(row, filters.timing) : firstResponse(row);
+      for (const value of [date(rowTime(row)), device.name, row.project ?? '—', row.model ?? '—',
+        result, duration(first), duration(row.stream), display(row.usage?.output)]) tr.append(element('td', value));
+      if (first) tr.children[5].append(element('small', timingLabel(first.kind ?? 'legacy', locale)));
       const cell = document.createElement('td');
-      const button = element('button', strings.open);
-      button.type = 'button';
-      button.disabled = Boolean(row.device && !device.online);
-      if (button.disabled) button.title = strings.offline;
-      button.onclick = () => openSession(row.device ? remoteId(remoteHost(row.account, row.device), row.session) : row.session);
-      cell.append(button);
+      const jump = button(strings.open, () => {
+        if (scopeKey() === readKey) openSession(row.device ? remoteId(remoteHost(row.account, row.device), row.session) : row.session);
+      });
+      jump.disabled = Boolean(row.device && !device.online);
+      if (jump.disabled) jump.title = strings.offline;
+      cell.append(jump, button(strings.details, () => { if (scopeKey() === readKey) { detailKey = keyOf(row); paint(); } }));
       tr.append(cell);
       return tr;
     }));
-    for (const key of ['previous', 'next', 'refresh']) {
-      const button = find(`[data-${key}]`);
-      button.className = 'xtools-workspace-button';
-      button.textContent = strings[key];
-      button.disabled = key === 'previous' ? page === 0 : key === 'next' ? (page + 1) * pageSize >= chosen.length : false;
+    for (const [key, label] of [['previous', 'previous'], ['next', 'next'], ['refresh', 'refresh'], ['export-json', 'exportJson'], ['export-csv', 'exportCsv']]) {
+      const control = find('[data-' + key + ']');
+      control.className = 'xtools-workspace-button';
+      control.textContent = strings[label];
+      control.disabled = key === 'previous' ? page === 0 : key === 'next' ? (page + 1) * pageSize >= chosen.length :
+        key.startsWith('export-') ? !chosen.length : false;
     }
   }
 
+  const scopeKey = () => JSON.stringify(identity());
+  function stop() { pending?.abort(); pending = undefined; }
   async function refresh() {
-    if (!visible) return pending;
+    if (!visible) return;
     const scope = identity();
     const key = JSON.stringify(scope);
-    if (key !== readKey) { readKey = key; rows = []; page = 0; paint(); }
-    if (pending) return pending;
-    pending = Promise.resolve().then(() => read(scope)).then((data) => {
-      if (JSON.stringify(identity()) !== key) return;
-      rows = data.rows;
+    if (key !== readKey) {
+      stop();
+      readKey = key;
+      rows = [];
+      coverage = {};
+      page = 0;
+      detailKey = undefined;
       error = false;
-    }).catch(() => { error = true; }).finally(() => {
-      pending = undefined;
-      if (key !== JSON.stringify(identity())) void refresh();
-      else paint();
-    });
-    return pending;
+      revision++;
+      paint();
+    }
+    if (!scope || pending) return;
+    const request = new AbortController();
+    pending = request;
+    try {
+      const data = await read(scope, request.signal);
+      if (pending !== request || scopeKey() !== key) return;
+      rows = data.rows;
+      coverage = data.coverage ?? {};
+      error = false;
+      revision++;
+    } catch {
+      if (pending === request && scopeKey() === key) error = true;
+    } finally {
+      if (pending === request) { pending = undefined; if (scopeKey() === key) paint(); else void refresh(); }
+    }
+  }
+
+  function save(format) {
+    if (scopeKey() !== readKey) return;
+    const bytes = exportRequests(filterRequests(rows, filters), format, coverage);
+    const url = URL.createObjectURL(new Blob([bytes], { type: format === 'json' ? 'application/json' : 'text/csv;charset=utf-8' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'XTools - observed requests.' + format;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   find('[data-previous]').onclick = () => { page--; paint(); };
   find('[data-next]').onclick = () => { page++; paint(); };
   find('[data-refresh]').onclick = () => { void refresh(); };
+  find('[data-export-json]').onclick = () => save('json');
+  find('[data-export-csv]').onclick = () => save('csv');
   return {
     root,
     visible(open) {
       if (visible === open) return;
       visible = open;
       if (open) { void refresh(); timer = window.setInterval(refresh, 3000); }
-      else window.clearInterval(timer);
+      else { stop(); window.clearInterval(timer); find('.xtools-request-detail').replaceChildren(); detailKey = undefined; painted = undefined; }
     },
-    render() { if (visible && JSON.stringify(identity()) !== readKey) void refresh(); paint(); },
+    render() { if (visible && scopeKey() !== readKey) void refresh(); paint(); },
   };
 }

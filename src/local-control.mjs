@@ -91,10 +91,11 @@ export function createLocalClient(window, fetch, filename) {
 
 export function createControlClient(window, fetch, legacy) {
   const client = createLocalClient(window, fetch, 'control.json');
-  async function query(path, body, fallback = false) {
+  async function query(path, body, fallback = false, signal) {
     const init = body === undefined ? {} : {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     };
+    if (signal) init.signal = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
     let response;
     try { response = await client.request(path, init); }
     catch (error) {
@@ -111,7 +112,7 @@ export function createControlClient(window, fetch, legacy) {
     activate: () => query('/features/remote', {}),
     report: (diagnostics) => query('/features/diagnostics', diagnostics),
     requestIdentity: () => query('/request-identity'),
-    requestHistory: ({ account, space }) => query(`/requests?${new URLSearchParams({ account, ...(space ? { space } : {}) })}`),
+    requestHistory: ({ account, space }, signal) => query(`/requests?${new URLSearchParams({ account, ...(space ? { space } : {}) })}`, undefined, false, signal),
     saveRequests: (records) => query('/requests', records),
     safe: () => query('/features/safe', {}),
     releaseStatus: (repair) => query(repair ? `/updates?${new URLSearchParams({ repair })}` : '/updates', undefined, true),

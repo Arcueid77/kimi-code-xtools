@@ -84,13 +84,14 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
   const strings = () => copy[language()] ?? copy.en;
 
   function load() {
-    const key = `${storageKey}.${JSON.stringify(identity())}`;
+    const subject = identity();
+    const key = subject && `${storageKey}.${JSON.stringify(subject)}`;
     if (scope !== key) {
       scope = key;
       navigation?.abort();
       stored = [];
       try {
-        const previous = JSON.parse(window.localStorage.getItem(key) ?? '[]');
+        const previous = key && JSON.parse(window.localStorage.getItem(key) ?? '[]');
         if (Array.isArray(previous)) stored = previous.filter((item) => typeof item.session === 'string' && typeof item.turn === 'string');
       } catch {}
     }
@@ -99,6 +100,7 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
 
   function toggle(session, turn) {
     const bookmarks = load();
+    if (!scope) return;
     const next = bookmarks.some((item) => item.session === session && item.turn === turn) ?
       bookmarks.filter((item) => item.session !== session || item.turn !== turn) :
       [{ session, turn, title: titleFor(session), at: Date.now() }, ...bookmarks];
@@ -108,7 +110,7 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
   }
 
   async function open(bookmark) {
-    if (!canOpen(bookmark.session)) return;
+    if (!load().includes(bookmark) || !canOpen(bookmark.session)) return;
     navigation?.abort();
     const controller = new AbortController();
     navigation = controller;
@@ -116,7 +118,7 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
     notice = undefined;
     openSession(bookmark.session, { replace: activeSession() === bookmark.session });
     const reached = await revealBookmarkedTurn(window, app, bookmark, { activeSession, signal: stopped });
-    if (navigation !== controller || controller.signal.aborted) return;
+    if (!load().includes(bookmark) || navigation !== controller || controller.signal.aborted) return;
     if (!reached) toast(strings().unavailable);
   }
 

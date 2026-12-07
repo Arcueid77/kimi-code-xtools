@@ -1,29 +1,8 @@
 import { remoteHostOrigin, remoteId, remoteIdOrigin } from './remote-identity.mjs';
+import { stepMetrics, timestamp as date } from './request-metrics.mjs';
 
 const relevant = /"type"\s*:\s*"(?:turns(?:\.removed)?|turn\.(?:started|updated|ended)|item\.(?:started|ended))"/;
 const outcomes = new Set(['running', 'completed', 'failed', 'interrupted']);
-const usageFields = ['input_other', 'input_cache_creation', 'input_cache_read', 'output'];
-const number = (value) => Number.isFinite(value) && value >= 0 ? value : undefined;
-const date = (value) => number(Date.parse(value));
-
-function metrics(item, step, firstOutput) {
-  const debug = item?.debug;
-  const timing = debug?.timing;
-  const start = date(step?.started_at);
-  const end = date(step?.ended_at);
-  const exactFirst = number(timing?.first_token_ms ?? timing?.server_first_token_ms);
-  const exactStream = number(timing?.stream_ms);
-  const first = exactFirst ?? number(firstOutput - start);
-  const stream = exactStream ?? number(end - firstOutput);
-  return {
-    first: first === undefined ? undefined : { value: first, estimated: exactFirst === undefined },
-    stream: stream === undefined ? undefined : { value: stream, estimated: exactStream === undefined },
-    usage: Object.fromEntries(usageFields.flatMap((key) => {
-      const value = number(debug?.usage?.[key]) ?? number(step?.usage?.[key]);
-      return value === undefined ? [] : [[key, value]];
-    })),
-  };
-}
 
 function outputAt(item) {
   return item?.type === 'assistant_message' || item?.type === 'reasoning' ? date(item.created_at) : undefined;
@@ -34,7 +13,7 @@ function problem(error) {
   return { code: error.provider_error_code ?? error.code, http: error.status_code };
 }
 
-export function createRequestObserver(emit, describe) {
+export function createRequestObserver(emit, describe, { lateAttach = false } = {}) {
   const firstByStep = new Map();
 
   function descriptor(sessionId, agent) {
@@ -45,21 +24,23 @@ export function createRequestObserver(emit, describe) {
     return {
       account: host?.account ?? context.account, space: context.space, device: host?.device ?? null,
       session: scoped?.id ?? sessionId, agent, deviceName: context.deviceName,
-      project: context.project, model: context.model,
+      project: context.project, lateAttach,
     };
   }
 
-  function writeTurn(source, turn, replay = false) {
+  function writeTurn(source, turn, replay = false, observedStart = false) {
     if (typeof turn?.turn_id !== 'string') return;
-    const root = { ...source, turn: turn.turn_id, replay };
+    const root = { ...source, turn: turn.turn_id, replay, observedStart };
     const outcome = outcomes.has(turn.outcome) ? turn.outcome : turn.status === 'ended' ? 'unknown' : 'running';
     const steps = Array.isArray(turn.steps) ? turn.steps : [];
     if (!steps.length || !replay) emit({ ...root, kind: 'turn', at: date(turn.started_at), end: date(turn.ended_at),
       outcome, reason: turn.end_reason, error: problem(turn.error) });
     const content = new Map();
     const debug = new Map();
+    let compacted;
     for (const item of Array.isArray(turn.items) ? turn.items : []) {
-      if (item?.debug) debug.set(item.step_index, item);
+      if (item?.debug) debug.set(item.step_index, item.debug);
+      if (item?.type === 'system' && item.kind === 'compaction') compacted = true;
       const at = outputAt(item);
       if (at !== undefined) content.set(item.step_index, Math.min(at, content.get(item.step_index) ?? at));
     }
@@ -69,8 +50,8 @@ export function createRequestObserver(emit, describe) {
       emit({ ...root, kind: 'step', step: step.index, at: date(step.started_at), end: date(step.ended_at),
         outcome: final ? outcome : outcomes.has(step.outcome) ? step.outcome : outcome,
         reason: final ? turn.end_reason : step.finish_reason, error: final ? problem(turn.error) : undefined,
-        model: typeof step.model === 'string' ? step.model : source.model,
-        ...metrics(debug.get(step.index), step, content.get(step.index)),
+        model: typeof step.model === 'string' ? step.model : undefined, compacted,
+        ...stepMetrics(debug.get(step.index), step, content.get(step.index)),
       });
     }
   }
@@ -91,7 +72,7 @@ export function createRequestObserver(emit, describe) {
         return;
       }
       if (event.type === 'turn.started' || event.type === 'turn.ended') {
-        writeTurn(source, event.turn);
+        writeTurn(source, event.turn, false, event.type === 'turn.started');
         return;
       }
       if (event.type === 'turns.removed' && Array.isArray(event.turn_ids)) {
@@ -107,9 +88,9 @@ export function createRequestObserver(emit, describe) {
       if (event.type === 'turn.updated' && event.step) {
         emit({ ...source, turn: event.turn_id, kind: 'step', step, at: date(event.step.started_at),
           end: date(event.step.ended_at), outcome: outcomes.has(event.step.outcome) ? event.step.outcome : 'running',
-          reason: event.step.finish_reason, ...metrics(undefined, event.step, firstByStep.get(key)) });
+          reason: event.step.finish_reason, model: event.step.model, ...stepMetrics(undefined, event.step, firstByStep.get(key)) });
       } else if (event.type === 'item.ended' && event.item?.debug) {
-        emit({ ...source, turn: event.turn_id, kind: 'step', step, ...metrics(event.item) });
+        emit({ ...source, turn: event.turn_id, kind: 'step', step, ...stepMetrics(event.item.debug) });
       }
     },
     delivery(sessionId, id, detail) {

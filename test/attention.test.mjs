@@ -112,7 +112,50 @@ test('lists a selected online device before and after an empty read and follows 
     assert.equal(selected().rows[0].kind, 'running');
     host.status = 'offline';
     assert.equal(selected().status, 'offline');
-    assert.deepEqual(selected().rows, []);
+    assert.equal(selected().rows[0].kind, 'running');
+    assert.equal(selected().rows[0].stale, true);
     assert.equal(tracker.describe().groups.length, 2);
+  } finally { await scope.dispose(); }
+});
+
+test('deduplicates live and verified completions, delegates covered events, and releases unused polling', async () => {
+  const announced = [];
+  const timers = new Map();
+  const memory = new Map();
+  let serial = 0;
+  let subject = { account: 'owner', space: 'one' };
+  const window = {
+    Notification: class { static permission = 'granted'; constructor(title) { announced.push(title); } close() {} },
+    localStorage: { getItem: (key) => memory.get(key), setItem: (key, value) => memory.set(key, value) },
+    setInterval: (fn) => { timers.set(++serial, fn); return serial; }, clearInterval: (key) => timers.delete(key),
+  };
+  const scope = createScope();
+  const end = new Date(now + 2000).toISOString();
+  let groups = [group('host', [session('x', { activity: 'turn' })])];
+  const turn = { turn_id: 'short', ended_at: end, outcome: 'completed', kind: 'agent' };
+  const tracker = createAttention(window, { identity: () => subject, hostOf: () => 'host',
+    load: async () => groups, verify: async () => ({ turns: [turn] }), lookup: () => ({ title: 'Fixture' }),
+    nativeCovers: (row) => row.turn === 'native', onChange() {}, openSession: assert.fail, language: () => 'en' });
+  tracker.start(scope);
+  try {
+    assert.equal(timers.size, 0);
+    tracker.projectsVisible(true);
+    await tracker.refresh();
+    await tracker.completionNotifications(true);
+    const emit = (value) => tracker.observe(JSON.stringify({ type: 'turn.ended', session_id: 'x', agent_id: 'main', turn: value }));
+    emit(turn);
+    emit(turn);
+    groups = [group('host', [session('x', { activity: 'background', last_turn_outcome: 'completed', updated_at: end })])];
+    await tracker.refresh();
+    assert.deepEqual(announced, ['XTools · Conversation completed']);
+    assert.deepEqual(tracker.describe().groups[0].rows.map(({ kind }) => kind), ['completed', 'background']);
+    emit({ ...turn, turn_id: 'native', ended_at: new Date(now + 3000).toISOString() });
+    assert.equal(announced.length, 1);
+    tracker.enable(false);
+    assert.equal(timers.size, 1);
+    tracker.projectsVisible(false);
+    assert.equal(timers.size, 0);
+    subject = { account: 'owner', space: 'two' };
+    assert.deepEqual(tracker.describe().groups, []);
   } finally { await scope.dispose(); }
 });

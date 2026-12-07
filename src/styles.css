@@ -216,6 +216,10 @@
 .xtools-request-table th, .xtools-request-table small { color: var(--color-text-muted); }
 .xtools-request-table small { display: block; }
 .xtools-request-table button { cursor: pointer; padding: var(--space-1); color: var(--color-accent); white-space: nowrap; }
+.xtools-request-trends, .xtools-request-detail { padding: var(--space-3); margin-block: var(--space-2); }
+.xtools-request-detail dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-2); }
+.xtools-request-detail dd { margin: 0; overflow-wrap: anywhere; }
+.xtools-request-table td small { display: block; color: var(--color-text-muted); }
 .xtools-request-table button:disabled { cursor: default; color: var(--color-text-muted); }
 .xtools-request-footer { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; }
 .xtools-request-filters input { min-width: 0; border-radius: var(--radius-md); padding: var(--space-2); color: var(--color-text); background: var(--color-surface); border: var(--p-hairline) solid var(--color-line); }

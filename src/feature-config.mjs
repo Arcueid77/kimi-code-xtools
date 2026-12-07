@@ -5,7 +5,9 @@ export const profiles = ['standard', 'compatible', 'full', 'custom'];
 export const featureDefinitions = [
   { id: 'metrics.generation', title: ['生成指标', 'Generation metrics'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'metrics.requests', title: ['请求记录', 'Request history'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'metrics.quota', title: ['账号额度与提醒', 'Account quota and reminders'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.standalone', title: ['无项目会话', 'Standalone chats'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.session-tools', title: ['会话工具与书签', 'Conversation tools and bookmarks'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.file-references', title: ['文件名行号跳转', 'File name and line links'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.preview-tools', title: ['文件预览增强', 'File preview tools'], risk: 'low', restartPolicy: 'hot', dependencies: [] },

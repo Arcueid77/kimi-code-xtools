@@ -1,43 +1,71 @@
 import { join } from 'node:path';
 import { readJson, writeJson } from './update-state.mjs';
+import { measuredFields, measurement, timingFields, usageFields } from '../src/request-metrics.mjs';
 
 const retention = 30 * 24 * 60 * 60_000;
 const maximum = 5000;
 const outcomes = new Set(['running', 'completed', 'failed', 'interrupted', 'unknown']);
 const kinds = new Set(['turn', 'step', 'delivery', 'revert']);
-const fields = ['input_other', 'input_cache_creation', 'input_cache_read', 'output'];
 const id = (value) => typeof value === 'string' && /^[\w.@:+/-]{1,200}$/.test(value);
 const label = (value) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 100) || undefined : undefined;
-const number = (value) => Number.isFinite(value) && value >= 0 ? value : undefined;
-const timing = (value) => number(value?.value) === undefined ? undefined : { value: value.value, estimated: value.estimated === true };
+const timingKinds = new Set(['attempt-first', 'sent-first', 'observed-first', 'attempt-stream', 'observed-stream', 'attempt-total', 'legacy']);
+
+function timing(value) {
+  if (measurement(value?.value) === undefined) return undefined;
+  const kind = timingKinds.has(value.kind) ? value.kind : 'legacy';
+  return { value: value.value, kind, estimated: kind.startsWith('observed-') || value.estimated === true };
+}
 
 function normalize(value) {
   if (!value || !kinds.has(value.kind) || ![value.account, value.session, value.agent, value.turn].every(id) ||
       (value.space !== undefined && !id(value.space)) || (value.device !== null && !id(value.device)) ||
       (value.kind === 'step' && (!Number.isSafeInteger(value.step) || value.step < 0))) return undefined;
   const { account, space, device, session, agent, kind, turn } = value;
+  const usage = measuredFields(value.usage, usageFields);
   return {
     account, space, device, session, agent, kind, turn, step: kind === 'step' ? value.step : undefined,
     deviceName: label(value.deviceName), project: label(value.project), model: label(value.model),
-    at: number(value.at), end: number(value.end), outcome: outcomes.has(value.outcome) ? value.outcome : undefined,
+    at: measurement(value.at), end: measurement(value.end), outcome: outcomes.has(value.outcome) ? value.outcome : undefined,
     reason: id(value.reason) ? value.reason : undefined,
     errorCode: id(value.error?.code) ? value.error.code : undefined, http: Number.isInteger(value.error?.http) ? value.error.http : undefined,
-    first: timing(value.first), stream: timing(value.stream),
-    usage: Object.fromEntries(fields.flatMap((key) => number(value.usage?.[key]) === undefined ? [] : [[key, value.usage[key]]])),
+    first: timing(value.first), sentFirst: timing(value.sentFirst), stream: timing(value.stream), attempt: timing(value.attempt),
+    timings: measuredFields(value.timings, timingFields), usage,
+    usageSources: Object.fromEntries(Object.keys(usage).flatMap((key) => ['debug', 'step'].includes(value.usageSources?.[key])
+      ? [[key, value.usageSources[key]]] : [])),
+    observedStart: value.observedStart === true || undefined, lateAttach: value.lateAttach === true || undefined,
+    compacted: value.compacted === true || undefined,
   };
 }
 
+const scopeKey = ({ account, space }) => JSON.stringify([account, space ?? null]);
 const turnKey = ({ account, space, device, session, agent, turn }) => JSON.stringify([account, space, device, session, agent, turn]);
 const recordKey = (row) => JSON.stringify([turnKey(row), row.kind, row.step]);
 const defined = (object) => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
-const better = (left, right) => left && !left.estimated && right?.estimated ? left : right ?? left;
+const better = (left, right) => {
+  if (!right) return left;
+  if (left && ((!left.estimated && (left.kind === right.kind || left.kind !== 'legacy') && right.estimated) ||
+      (left.kind !== 'legacy' && right.kind === 'legacy'))) return left;
+  return right;
+};
 
-function merge(previous, next, now) {
+function merge(previous, next, now, replay) {
   const hasResult = previous?.outcome && !['running', 'unknown'].includes(previous.outcome);
   const outcome = hasResult && ['running', 'unknown'].includes(next.outcome) ? previous.outcome : next.outcome ?? previous?.outcome;
   const usage = { ...previous?.usage, ...next.usage };
-  return { ...previous, ...defined(next), outcome, usage, recordedAt: previous?.recordedAt ?? now,
-    first: better(previous?.first, next.first), stream: better(previous?.stream, next.stream) };
+  const usageSources = { ...previous?.usageSources, ...next.usageSources };
+  for (const key of Object.keys(next.usage)) {
+    if (previous?.usageSources?.[key] === 'debug' && next.usageSources[key] !== 'debug') {
+      usage[key] = previous.usage[key];
+      usageSources[key] = 'debug';
+    }
+  }
+  const record = { ...previous, ...defined(next), outcome, usage, usageSources,
+    provenance: previous?.provenance === 'live' || !replay ? 'live' : 'replay', recordedAt: previous?.recordedAt ?? now,
+    timings: { ...previous?.timings, ...next.timings }, first: better(previous?.first, next.first),
+    sentFirst: better(previous?.sentFirst, next.sentFirst), stream: better(previous?.stream, next.stream),
+    attempt: better(previous?.attempt, next.attempt),
+  };
+  return JSON.stringify(record) === JSON.stringify(previous) ? previous : { ...record, updatedAt: now };
 }
 
 export function createRequestHistory(base, now = Date.now) {
@@ -45,11 +73,14 @@ export function createRequestHistory(base, now = Date.now) {
   let queue = Promise.resolve();
   let rows;
   let loading;
+  let scopes;
+  const writeErrors = new Set();
 
   async function load() {
     if (rows) return rows;
     loading ??= readJson(path).then((saved) => {
       if (saved && (saved.version !== 1 || !Array.isArray(saved.rows))) throw new Error('request-history-unavailable');
+      scopes = new Map(Array.isArray(saved?.scopes) ? saved.scopes : []);
       return (rows = new Map((saved?.rows ?? []).map((row) => [recordKey(row), row])));
     }).finally(() => { loading = undefined; });
     return loading;
@@ -57,42 +88,79 @@ export function createRequestHistory(base, now = Date.now) {
 
   function append(values) {
     if (!Array.isArray(values) || values.length > 100) throw new Error('invalid-request-records');
+    const batch = values.flatMap((input) => {
+      const row = normalize(input);
+      return row ? [{ row, replay: input.replay === true }] : [];
+    });
+    const touched = new Set(batch.map(({ row }) => scopeKey(row)));
     const task = queue.then(async () => {
       const current = await load();
       const next = new Map(current);
+      const metadata = new Map(scopes);
       const turns = new Set([...next.values()].filter((row) => row.kind !== 'delivery').map(turnKey));
       const time = now();
-      for (const input of values) {
-        const row = normalize(input);
-        if (!row) continue;
+      for (const { row, replay } of batch) {
         const key = turnKey(row);
         if (row.kind === 'revert') {
           for (const [entry, value] of next) if (turnKey(value) === key && value.kind !== 'delivery') next.set(entry, { ...value, reverted: true });
           continue;
         }
-        if (input.replay === true && !turns.has(key)) continue;
+        if (replay && !turns.has(key)) continue;
         if (row.kind !== 'delivery') turns.add(key);
         const entry = recordKey(row);
-        next.set(entry, merge(next.get(entry), row, time));
+        const parent = next.get(recordKey({ ...row, kind: 'turn', step: undefined }));
+        if (parent?.reverted) row.reverted = true;
+        if (parent?.observedStart) row.observedStart = true;
+        const identity = scopeKey(row);
+        if (!metadata.has(identity) && !replay) metadata.set(identity, { startedAt: time });
+        next.set(entry, merge(next.get(entry), row, time, replay));
       }
-      const retained = [...next.values()].filter((row) => (row.at ?? row.recordedAt) >= time - retention)
-        .sort((a, b) => (b.at ?? b.recordedAt) - (a.at ?? a.recordedAt)).slice(0, maximum);
-      if (JSON.stringify(retained) === JSON.stringify([...current.values()])) return;
-      await writeJson(path, { version: 1, rows: retained });
-      rows = new Map(retained.map((row) => [recordKey(row), row]));
+      const sorted = [...next.values()].sort((a, b) => (b.at ?? b.recordedAt) - (a.at ?? a.recordedAt));
+      const retained = [];
+      for (const row of sorted) {
+        const expired = (row.at ?? row.recordedAt) < time - retention;
+        if (!expired && retained.length < maximum) { retained.push(row); continue; }
+        const key = scopeKey(row);
+        const info = metadata.get(key) ?? {};
+        const reason = expired ? 'expired' : 'evicted';
+        metadata.set(key, { ...info, [reason]: (info[reason] ?? 0) + 1 });
+      }
+      if (JSON.stringify(retained) !== JSON.stringify([...current.values()]) ||
+          JSON.stringify([...metadata]) !== JSON.stringify([...scopes])) {
+        await writeJson(path, { version: 1, rows: retained, scopes: [...metadata] });
+        rows = new Map(retained.map((row) => [recordKey(row), row]));
+        scopes = metadata;
+      }
+      for (const key of touched) writeErrors.delete(key);
+    }).catch((error) => {
+      for (const key of touched) writeErrors.add(key);
+      throw error;
     });
     queue = task.catch(() => {});
     return task;
   }
 
+  async function readDetails(account, space) {
+    const saved = await load();
+    const cutoff = now() - retention;
+    const scope = [...saved.values()].filter((row) => row.account === account && row.space === space && (row.at ?? row.recordedAt) >= cutoff);
+    const key = scopeKey({ account, space });
+    const steps = new Set(scope.filter((row) => row.kind === 'step').map(turnKey));
+    const parents = new Map(scope.filter((row) => row.kind === 'turn').map((row) => [turnKey(row), row]));
+    return {
+      rows: scope.filter((row) => row.kind !== 'turn' || (!steps.has(turnKey(row)) && row.outcome !== 'completed')).map((row) => ({
+        ...row, first: timing(row.first), sentFirst: timing(row.sentFirst), stream: timing(row.stream), attempt: timing(row.attempt),
+        provenance: row.provenance ?? 'legacy', observedStart: row.observedStart ?? parents.get(turnKey(row))?.observedStart,
+      })),
+      coverage: {
+        ...scopes.get(key), oldestAt: scope.length ? Math.min(...scope.map((row) => row.at ?? row.recordedAt)) : undefined,
+        cutoff, maximum, writeFailed: writeErrors.has(key),
+      },
+    };
+  }
+
   return {
-    append, pending: () => queue,
-    async read(account, space) {
-      const saved = await load();
-      const scope = [...saved.values()].filter((row) => row.account === account && row.space === space &&
-        (row.at ?? row.recordedAt) >= now() - retention);
-      const steps = new Set(scope.filter((row) => row.kind === 'step').map(turnKey));
-      return scope.filter((row) => row.kind !== 'turn' || (!steps.has(turnKey(row)) && row.outcome !== 'completed'));
-    },
+    append, pending: () => queue, readDetails,
+    read: async (account, space) => (await readDetails(account, space)).rows,
   };
 }

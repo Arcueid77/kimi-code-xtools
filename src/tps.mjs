@@ -1,41 +1,38 @@
 import { createPatchManager } from './patch-manager.mjs';
+import { firstResponse, inputTokens, outputSpeed, stepMetrics } from './request-metrics.mjs';
 
 const meterEvents = new Set(['turns', 'item.started', 'item.ended', 'turn.updated', 'turns.removed']);
 const typeHint = /"type"\s*:\s*"(?:turns|item\.(?:started|ended)|turn\.updated|turns\.removed)"/;
-const minStreamMs = 50;
 const maxSessions = 64;
 const maxTrackedSteps = 128;
 const maxRequests = 24;
 
 function cacheHitRate(usage) {
-  const inputs = [usage?.input_other, usage?.input_cache_creation, usage?.input_cache_read];
-  if (inputs.some((value) => !Number.isFinite(value) || value < 0)) return undefined;
-  const total = inputs.reduce((sum, value) => sum + value, 0);
+  const total = inputTokens(usage);
   return total > 0 ? usage.input_cache_read * 100 / total : undefined;
 }
 
-function makeSample(turnId, stepIndex, at, usage, streamMs, firstTokenMs, estimated) {
+function makeSample(turnId, stepIndex, at, metrics) {
+  const { usage, stream, first, sentFirst } = metrics;
   const tokens = usage?.output;
-  if (!Number.isFinite(tokens) || tokens <= 0 || !Number.isFinite(streamMs) || streamMs < minStreamMs) {
-    return null;
-  }
+  const streamMs = stream?.value;
+  const tps = outputSpeed(tokens, streamMs);
+  if (tps === undefined) return null;
+  const response = firstResponse(metrics);
   return {
-    turnId, stepIndex, at, tokens, streamMs, tps: tokens * 1_000 / streamMs, estimated,
-    firstTokenMs: Number.isFinite(firstTokenMs) && firstTokenMs >= 0 ? firstTokenMs : undefined,
-    firstTokenEstimated: estimated,
+    turnId, stepIndex, at, tokens, streamMs, tps, estimated: stream.estimated,
+    first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated, firstKind: response?.kind,
     cacheHitRate: cacheHitRate(usage),
   };
 }
 
 function exactSample(item, turnId, time) {
-  const debug = item?.debug;
-  return makeSample(turnId, item?.step_index, Date.parse(time ?? item?.created_at) || 0,
-    debug?.usage, debug?.timing?.stream_ms, debug?.timing?.first_token_ms ?? debug?.timing?.server_first_token_ms, false);
+  return makeSample(turnId, item?.step_index, Date.parse(time ?? item?.created_at) || 0, stepMetrics(item?.debug));
 }
 
 function estimateSample(turnId, step, start) {
   const end = Date.parse(step?.ended_at);
-  return makeSample(turnId, step?.index, end, step?.usage, end - start, start - Date.parse(step?.started_at), true);
+  return makeSample(turnId, step?.index, end, stepMetrics(undefined, step, start));
 }
 
 function contentTime(item) {
@@ -74,12 +71,14 @@ export function createTpsMeter(onChange) {
       const previous = history[index];
       const preferred = previous.estimated && !sample.estimated ? sample : previous;
       const other = preferred === previous ? sample : previous;
-      const first = other.firstTokenMs !== undefined &&
-        (preferred.firstTokenMs === undefined || (preferred.firstTokenEstimated && !other.firstTokenEstimated))
-        ? other : preferred;
+      const first = other.first && (!preferred.first || (preferred.first.estimated && !other.first.estimated))
+        ? other.first : preferred.first;
+      const sentFirst = preferred.sentFirst ?? other.sentFirst;
+      const response = firstResponse({ first, sentFirst });
       const rate = preferred.cacheHitRate ?? other.cacheHitRate;
-      if (preferred === previous && first === previous && rate === previous.cacheHitRate) return;
-      history[index] = { ...preferred, firstTokenMs: first.firstTokenMs, firstTokenEstimated: first.firstTokenEstimated, cacheHitRate: rate };
+      if (preferred === previous && first === previous.first && sentFirst === previous.sentFirst && rate === previous.cacheHitRate) return;
+      history[index] = { ...preferred, first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated,
+        firstKind: response?.kind, cacheHitRate: rate };
     } else {
       if (history.length === maxRequests && sample.at < history[0].at) return;
       history.push(sample);
@@ -101,6 +100,7 @@ export function createTpsMeter(onChange) {
   }
 
   return {
+    clear() { samples.clear(); starts.clear(); },
     sample: (sessionId) => samples.get(sessionId)?.at(-1),
     history: (sessionId) => [...(samples.get(sessionId) ?? [])].reverse(),
     observe(message) {

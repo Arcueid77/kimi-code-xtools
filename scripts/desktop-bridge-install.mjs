@@ -15,6 +15,7 @@ const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
 const name = 'KimiCodeXToolsRemote';
 const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'request-history.mjs'];
+const helperSource = ['feature-config.mjs', 'request-metrics.mjs'];
 
 export function isWindowsDesktop(renderer) {
   return process.platform === 'win32' && existsSync(join(dirname(dirname(renderer)), 'Kimi Code.exe'));
@@ -95,8 +96,8 @@ export async function installBridge({ base = profileDirectory(), startup = windo
   if (realpathSync(base) !== base) throw new Error('XTools 后台目录指向其他位置。');
   const ws = getWs();
   const modules = helperFiles.map((file) => readFileSync(join(project, 'scripts', file)));
-  const featureConfig = readFileSync(join(project, 'src', 'feature-config.mjs'));
-  const revision = createHash('sha256').update(Buffer.concat([...modules, featureConfig, readFileSync(join(ws, 'package.json'))])).digest('hex').slice(0, 16);
+  const sources = helperSource.map((file) => readFileSync(join(project, 'src', file)));
+  const revision = createHash('sha256').update(Buffer.concat([...modules, ...sources, readFileSync(join(ws, 'package.json'))])).digest('hex').slice(0, 16);
   const deployment = join(base, 'versions', revision);
   mkdirSync(deployment, { recursive: true, mode: 0o700 });
   if (realpathSync(deployment) !== deployment) throw new Error('XTools 后台版本路径无效。');
@@ -106,9 +107,11 @@ export async function installBridge({ base = profileDirectory(), startup = windo
     mkdirSync(directory, { recursive: true });
     if (realpathSync(directory) !== directory) throw new Error('XTools 后台版本路径无效。');
   }
-  const configFile = join(config, 'feature-config.mjs');
-  if (!existsSync(configFile)) writeFileSync(configFile, featureConfig, { flag: 'wx', mode: 0o600 });
-  else if (!readFileSync(configFile).equals(featureConfig)) throw new Error('XTools 设置模块内容不匹配。');
+  for (const [index, file] of helperSource.entries()) {
+    const target = join(config, file);
+    if (!existsSync(target)) writeFileSync(target, sources[index], { flag: 'wx', mode: 0o600 });
+    else if (!readFileSync(target).equals(sources[index])) throw new Error(`XTools 后台文件内容不匹配：${file}`);
+  }
   for (const [index, file] of helperFiles.entries()) {
     const target = join(helpers, file);
     if (!existsSync(target)) writeFileSync(target, modules[index], { flag: 'wx', mode: 0o600 });

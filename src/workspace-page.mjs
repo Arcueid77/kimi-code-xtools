@@ -1,5 +1,6 @@
 const viewKey = 'kimi-code-xtools.workspace-view';
 import { createFeaturePage } from './feature-page.mjs';
+import { timingLabel } from './request-page.mjs';
 
 const views = ['overview', 'requests', 'attention', 'sessions', 'remote', 'features', 'diagnostics', 'settings'];
 const viewIcons = { overview: 'list', requests: 'list', attention: 'bell', sessions: 'folder', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
@@ -16,8 +17,9 @@ const labels = {
     approval: '等待审批', question: '等待回复', running: '对话运行中', background: '后台任务运行中', online: '在线', offline: '离线',
     disconnected: '未连接', unknown: '状态未知', attentionEmpty: '暂无待处理或运行中的会话',
     attentionError: '无法获取会话状态', partialAttention: '会话列表未完整读取', partialEmpty: '已读取的会话中暂无待处理',
+    completed: '新完成', lastObserved: '上次观察', observed: '观察时间',
     notificationsDenied: '请在系统或客户端设置中允许通知。', notificationsUnavailable: '当前客户端的桌面通知不可用。',
-    metrics: '当前会话', speed: '生成速度', firstToken: '首字延迟', cacheHit: '缓存命中率',
+    metrics: '当前会话', speed: '生成速度', firstToken: '主机首响应', cacheHit: '缓存命中率',
     metricHistory: '最近生成记录', timestamp: '时间', outputTokens: '输出 Token',
     chat: '会话', standalone: '新建无项目会话', opening: '正在打开…',
     exportMarkdown: '导出会话 Markdown', exporting: '正在导出…', exportFailed: '无法导出会话，请检查会话是否可访问。',
@@ -45,9 +47,10 @@ const labels = {
     approval: 'Needs approval', question: 'Needs an answer', running: 'Conversation running', background: 'Background tasks running', online: 'Online', offline: 'Offline',
     disconnected: 'Disconnected', unknown: 'Status unknown', attentionEmpty: 'No running sessions or items needing attention',
     attentionError: 'Could not read session status', partialAttention: 'Some sessions were not loaded',
+    completed: 'Newly completed', lastObserved: 'Last observed', observed: 'Observed',
     partialEmpty: 'No items needing attention in the sessions checked',
     notificationsDenied: 'Allow notifications in your system or Desktop settings.', notificationsUnavailable: 'Desktop notifications are unavailable.',
-    metrics: 'Current conversation', speed: 'Generation speed', firstToken: 'Time to first token', cacheHit: 'Cache hit rate',
+    metrics: 'Current conversation', speed: 'Generation speed', firstToken: 'Host first response', cacheHit: 'Cache hit rate',
     metricHistory: 'Recent generations', timestamp: 'Time', outputTokens: 'Output tokens',
     chat: 'Conversation', standalone: 'New chat without a project', opening: 'Opening…',
     exportMarkdown: 'Export chat as Markdown', exporting: 'Exporting…', exportFailed: 'Could not export this chat. Check whether the conversation is available.',
@@ -279,7 +282,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     for (const item of main.querySelectorAll('[data-xtools-view]')) {
       const key = item.dataset.xtoolsView;
       register(item, () => select(key), (copy) => ({ label: copy[key], icon: viewIcons[key], selected: key === current,
-        hidden: (key === 'requests' && !requestPage) || (key === 'sessions' && !sessionTools) || (features && ((key === 'remote' && !features.active('remote.sidebar')) ||
+        hidden: (key === 'requests' && !requestPage) || (key === 'sessions' && (!sessionTools || (features && !features.active('chat.session-tools')))) || (features && ((key === 'remote' && !features.active('remote.sidebar')) ||
           (key === 'attention' && !features.active('remote.attention')) || (key === 'requests' && !features.active('metrics.requests')))) }));
     }
     register(main.querySelector('[data-action="standalone"]'), openStandalone, (copy) => ({
@@ -389,7 +392,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     const rows = history.map((sample) => {
       const row = document.createElement('tr');
       const at = sample.at ? new Date(sample.at).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en') : '—';
-      const first = sample.firstTokenMs === undefined ? '—' : `${sample.firstTokenEstimated ? '≈ ' : ''}${Math.round(sample.firstTokenMs)} ms`;
+      const first = sample.firstTokenMs === undefined ? '—' :
+        `${sample.firstTokenEstimated ? '≈ ' : ''}${Math.round(sample.firstTokenMs)} ms · ${timingLabel(sample.firstKind, locale) ?? ''}`;
       const cache = sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`;
       for (const value of [at, `${sample.estimated ? '≈ ' : ''}${sample.tps.toFixed(1)}`, first, cache, String(sample.tokens)]) {
         const cell = document.createElement('td');
@@ -419,6 +423,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     const summary = state.notice ? copy[state.notice] : state.loading ? copy.loading : '';
     setText(node('[data-value="attentionStatus"]'), summary);
 
+    const rowDescription = (row, strings) => [row.project, row.stale ? strings.lastObserved + ' · ' + strings[row.kind] : strings[row.kind],
+      row.observedAt ? strings.observed + ' ' + new Date(row.observedAt).toLocaleString(language()) : ''].filter(Boolean).join(' · ');
     const key = JSON.stringify([language(), state.groups]);
     if (!attentionView && nativeUi.has('MenuItem')) attentionView = nativeUi.mount(list, ({ vnode: h, MenuItem }) => {
       const strings = labels[language()] ?? labels.en;
@@ -427,8 +433,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         return h('section', { key: group.hostId ?? 'local', 'aria-label': name }, [
           h('div', { class: 'xtools-attention-device' }, [h('h3', null, name), status && h('span', null, status)]),
           group.rows.length ? h('div', { class: 'xtools-workspace-group' }, group.rows.map((row) => h(MenuItem, {
-            key: row.id, role: 'button', class: 'xtools-attention-item',
-            description: [row.project, strings[row.kind]].filter(Boolean).join(' · '), onClick: () => openSession(row.id),
+            key: row.id + ':' + row.kind, role: 'button', class: 'xtools-attention-item',
+            description: rowDescription(row, strings), disabled: row.stale, onClick: () => attention.open(row),
           }, { default: () => row.title || strings.unnamedChat }))) : null,
           note && h('p', { class: 'xtools-workspace-note' }, note),
         ]);
@@ -455,8 +461,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         const row = document.createElement('button');
         row.type = 'button';
         row.className = 'xtools-attention-item xtools-project-menu-item';
-        row.textContent = [item.title || copy.unnamedChat, item.project, copy[item.kind]].filter(Boolean).join(' · ');
-        row.addEventListener('click', () => openSession(item.id));
+        row.textContent = [item.title || copy.unnamedChat, rowDescription(item, copy)].filter(Boolean).join(' · ');
+        row.disabled = item.stale;
+        row.addEventListener('click', () => attention.open(item));
         device.append(row);
       }
       if (note) {
@@ -548,11 +555,12 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       const remoteVisible = !features || features.active('remote.sidebar');
       const attentionVisible = !features || features.active('remote.attention');
       const requestsVisible = Boolean(requestPage && (!features || features.active('metrics.requests')));
-      if ((!remoteVisible && current === 'remote') || (!attentionVisible && current === 'attention') || (!requestsVisible && current === 'requests') || (!sessionTools && current === 'sessions')) { current = 'overview'; storeView(); }
+      const toolsVisible = Boolean(sessionTools && (!features || features.active('chat.session-tools')));
+      if ((!remoteVisible && current === 'remote') || (!attentionVisible && current === 'attention') || (!requestsVisible && current === 'requests') || (!toolsVisible && current === 'sessions')) { current = 'overview'; storeView(); }
       attention.visible(current === 'attention');
       requestPage?.visible(current === 'requests');
       sessionTools?.visible(current === 'sessions');
-      quotaCard?.visible(current === 'overview');
+      quotaCard?.visible(current === 'overview' && (!features || features.active('metrics.quota')));
       for (const element of page.querySelectorAll('[data-requires]')) {
         element.hidden = Boolean(features && !features.active(element.dataset.requires));
       }
@@ -564,7 +572,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       paintControls(copy);
       for (const section of page.querySelectorAll('[data-xtools-section]')) section.hidden = section.dataset.xtoolsSection !== current;
       if (current === 'overview') {
-        const { number, detail, firstToken, cacheHit, failed, history } = overview();
+        const { number, detail, firstToken, firstTokenLabel, cacheHit, failed, history } = overview();
+        setText(node('[data-copy="firstToken"]'), firstTokenLabel ?? copy.firstToken);
         setText(node('[data-value="speed"]'), `${number} TPS`);
         setText(node('[data-value="firstToken"]'), firstToken);
         setText(node('[data-value="cacheHit"]'), cacheHit);

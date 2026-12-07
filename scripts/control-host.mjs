@@ -104,7 +104,7 @@ export async function startControlHost({
       }
       if (req.url?.startsWith('/requests?') && req.method === 'GET') {
         const query = new URL(req.url, 'http://localhost').searchParams;
-        return json(res, 200, { rows: await history.read(query.get('account'), query.get('space') ?? undefined) });
+        return json(res, 200, await history.readDetails(query.get('account'), query.get('space') ?? undefined));
       }
       if (req.url === '/requests' && req.method === 'POST' && !closing && preferences.settings.features['metrics.requests'] !== 'off') {
         await history.append(JSON.parse((await bodyOf(req, 96 * 1024)).toString()));

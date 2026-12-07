@@ -5,9 +5,9 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createRequestHistory } from '../scripts/request-history.mjs';
 import { createRequestObserver } from '../src/request-events.mjs';
-import { filterRequests, summarizeRequests } from '../src/request-page.mjs';
+import { exportRequests, filterRequests, requestTrends, summarizeRequests } from '../src/request-page.mjs';
 import { remoteHost, remoteId } from '../src/remote-identity.mjs';
-import { quotaWindows } from '../src/quota-card.mjs';
+import { createQuotaTracker, quotaWindows } from '../src/quota-card.mjs';
 
 test('quota only shows periods returned by the active managed account', () => {
   const quota = quotaWindows({ kind: 'ok', quota: { usages: { limit5h: { usedRatio: 0.25 }, monthTotal: { usedRatio: 1.07 } } } });
@@ -64,10 +64,62 @@ test('keeps exact timing and raw zero values, and excludes delivery failures fro
     ledger.append([{ ...row, kind: 'delivery', turn: 'prompt', usage: undefined, outcome: 'failed', error: { http: 503 } }]),
   ]);
   const rows = await ledger.read('local');
-  assert.deepEqual(rows.find((r) => r.kind === 'step').first, { value: 300, estimated: false });
+  assert.deepEqual(rows.find((r) => r.kind === 'step').first, { value: 300, estimated: false, kind: 'legacy' });
   assert.equal(rows.find((r) => r.kind === 'step').outcome, 'completed');
-  assert.deepEqual(summarizeRequests(rows), { steps: 1, failed: 1, tokens: 120, cache: 40 });
+  assert.deepEqual(summarizeRequests(rows), { steps: 1, failed: 1, tokens: 120, complete: 1, completeInput: 1, cache: 40 });
   assert.equal(filterRequests(rows, { result: 'failed' }, now)[0].kind, 'delivery');
   await ledger.append([{ ...row, kind: 'revert' }]);
   assert.equal((await ledger.read('local')).find((r) => r.kind === 'step').reverted, true);
+});
+
+test('does not mix sent-only timings, observed estimates, or incomplete token sets in aggregates', () => {
+  const rows = [];
+  const observer = createRequestObserver((value) => rows.push(value), () => ({ account: 'local' }));
+  for (const [turn_id, usage, timing] of [
+    ['with-timing', { input_other: 10, output: 20 }, { server_first_token_ms: 200, stream_ms: 500 }],
+    ['no-timing', { input_other: 20, input_cache_read: 10, input_cache_creation: 0 }, undefined],
+  ]) {
+    observer.observe(JSON.stringify({ type: 'item.ended', session_id: 's', agent_id: 'main', turn_id,
+      item: { step_index: 1, debug: { usage, timing } } }));
+  }
+  const [sent, absent] = rows;
+  assert.equal(sent.first, undefined);
+  assert.deepEqual(sent.sentFirst, { value: 200, estimated: false, kind: 'sent-first' });
+  assert.equal(sent.attempt, undefined);
+  assert.equal(absent.stream, undefined);
+  assert.deepEqual(summarizeRequests(rows), { steps: 2, failed: 0, tokens: 60, complete: 0, completeInput: 1, cache: 100 / 3 });
+  assert.equal(requestTrends(rows).first.find((entry) => entry.kind === 'attempt-first').count, 0);
+  assert.equal(requestTrends(rows).streams[0].speed, 40);
+  assert.equal(JSON.parse(exportRequests(rows, 'json')).records[0].usage.input_cache_read, null);
+  assert.match(exportRequests([{ ...sent, project: '=formula()' }], 'csv'), /'\=formula\(\)/);
+});
+
+test('clears quota on space switch, ignores late replies and aborts when hidden', async () => {
+  let space = 'one';
+  let expire = 0;
+  const requests = [];
+  const tracker = createQuotaTracker({ window: { setInterval, clearInterval }, identity: () => ({ account: 'a', space }),
+    read: (signal) => new Promise((resolve) => requests.push({ signal, resolve })), changed() {}, clock: () => expire });
+  const response = (usedRatio) => ({ kind: 'ok', quota: { usages: { limit5h: { usedRatio } } } });
+  tracker.visible(true);
+  await Promise.resolve();
+  space = 'two';
+  assert.equal(tracker.describe().entries, undefined);
+  await Promise.resolve();
+  assert.equal(requests[0].signal.aborted, true);
+  requests[0].resolve(response(0.95));
+  assert.equal(tracker.describe().entries, undefined);
+  const settled = tracker.refresh();
+  requests[1].resolve(response(0.2));
+  await settled;
+  assert.equal(tracker.describe().entries[0].remaining, 0.8);
+  expire += 120_000;
+  assert.equal(tracker.describe().state, 'stale');
+  const pending = tracker.refresh();
+  await Promise.resolve();
+  tracker.visible(false);
+  assert.equal(requests[2].signal.aborted, true);
+  requests[2].resolve(response(0.6));
+  await pending;
+  assert.equal(tracker.describe().entries, undefined);
 });
