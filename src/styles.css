@@ -382,6 +382,7 @@
 }
 [data-xtools-rc-grouped] > [data-xtools-rc-host-collapsed] { display: none !important; }
 [data-xtools-rc-grouped] > [data-xtools-rc-host-row] { margin-inline-start: var(--space-2); }
+[data-xtools-native-ssh] .re-item[data-host-id^="xtools-rc-"] { display: none; }
 .xtools-rc-project-source { display: none !important; }
 .xtools-rc-host-heading.ui-menu-item, .xtools-rc-project-group-button.ui-menu-item {
   min-height: var(--space-8);

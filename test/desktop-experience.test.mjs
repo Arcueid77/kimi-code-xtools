@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { projectActivity } from '../src/attention.mjs';
+import { createScope } from '../src/feature-manager.mjs';
 import { uniqueReferencePath } from '../src/file-references.mjs';
+import { installNativeWorkspaceHosts } from '../src/native-workspace-hosts.mjs';
+import { remoteHost } from '../src/remote-identity.mjs';
 import { moveSession, orderedSessions } from '../src/sidebar-tools.mjs';
 
 test('a bare file reference resolves only a unique file within the session roots', () => {
@@ -22,6 +25,61 @@ test('manual order keeps relative positions through pagination, pinning and rese
   assert.equal(orderedSessions(sessions, undefined), sessions);
   assert.deepEqual(orderedSessions([sessions[1], sessions[2], { id: 'd' }], order).map(({ id }) => id), ['c', 'b', 'd']);
   assert.deepEqual(moveSession(sessions, 'a', 'x', true), ['a', 'b', 'c']);
+});
+
+test('project creation uses native SSH sources when both host types share a name', async () => {
+  const ssh = { id: 'native-ssh', name: 'Laptop' };
+  const device = { id: remoteHost('account', 'device'), name: ssh.name };
+  const merged = [ssh, device];
+  const props = { mode: 'create', hosts: merged };
+  let syncChoices;
+  let onMutation;
+  const dialog = { props, type: { __name: 'WorkspaceEditDialog' }, proxy: {
+    $watch(_sources, callback) { syncChoices = callback; return () => { syncChoices = undefined; }; },
+  } };
+  const app = {};
+  const panel = { matches: (selector) => selector === '.we-panel' };
+  const attributes = new Set();
+  const window = {
+    document: {
+      body: {}, querySelector: () => app._vnode && panel,
+      documentElement: { setAttribute: (name) => attributes.add(name), removeAttribute: (name) => attributes.delete(name) },
+    },
+    MutationObserver: class {
+      constructor(callback) { onMutation = callback; }
+      observe() {}
+      disconnect() {}
+    },
+  };
+  const scope = createScope();
+  const originalDefault = function () { return this.activeHost; };
+  const workspaces = { activeHost: ssh.id, defaultCreateHostId: originalDefault };
+  const updateDefault = installNativeWorkspaceHosts(window, app, { scope, getWorkspaces: () => workspaces });
+  updateDefault();
+  assert.equal(workspaces.defaultCreateHostId(), ssh.id);
+  workspaces.activeHost = device.id;
+  assert.equal(workspaces.defaultCreateHostId(), undefined);
+
+  app._vnode = { component: dialog };
+  onMutation([{ addedNodes: [panel], removedNodes: [] }]);
+  assert.deepEqual(props.hosts, [ssh]);
+  assert.deepEqual(merged, [ssh, device]);
+
+  const refreshed = [device, { ...ssh, name: 'Updated Laptop' }];
+  props.hosts = refreshed;
+  syncChoices();
+  assert.deepEqual(props.hosts, [refreshed[1]]);
+  props.mode = 'edit';
+  syncChoices();
+  assert.equal(props.hosts, refreshed);
+  props.mode = 'create';
+  syncChoices();
+
+  await scope.dispose();
+  assert.equal(props.hosts, refreshed);
+  assert.equal(workspaces.defaultCreateHostId, originalDefault);
+  assert.equal(syncChoices, undefined);
+  assert.equal(attributes.size, 0);
 });
 
 test('project activity merges live and polled sessions without counting offline or archived work', () => {

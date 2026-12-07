@@ -8,6 +8,7 @@ import { createRemoteTerminal } from './remote-terminal.mjs';
 import { watchReleaseReload } from './desktop-update.mjs';
 import { sessionIdAtPath } from './remote-session-url.mjs';
 import { clearProjectGroups, groupRemoteProjects } from './project-groups.mjs';
+import { installNativeWorkspaceHosts } from './native-workspace-hosts.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createFeatureManager, createScope, defineFeature } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
@@ -994,6 +995,9 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
       start({ scope }) {
         remote.startSessions(scope);
+        draw(scope, 'native-workspace-hosts', installNativeWorkspaceHosts(window, app, {
+          scope, getWorkspaces: () => store('kimi.workspaces'),
+        }));
         draw(scope, 'remote-groups', renderRemoteGroups, ['kimi.workspaces', 'kimi.sessions', 'kimi.hosts']);
         draw(scope, 'remote-native-feed', nativeRemoteFeed(scope));
         draw(scope, 'remote-startup-session', restoreStartupSession, ['kimi.sessions']);
