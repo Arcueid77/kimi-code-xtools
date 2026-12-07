@@ -1,8 +1,28 @@
 import assert from 'node:assert/strict';
+import { exportSettings, featurePreset as presetForTransfer, importSettings } from '../src/feature-config.mjs';
+import { featureDefinitions } from '../src/feature-config.mjs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import test from 'node:test';
+
+test('portable settings carry only declared feature modes and language', () => {
+  const current = presetForTransfer('standard');
+  const portable = exportSettings({ ...current, token: 'private', features: { ...current.features, sshAddress: 'private' } }, 'en');
+  assert.doesNotMatch(JSON.stringify(portable), /private|token|sshAddress/);
+  const imported = importSettings({ ...portable, features: { 'chat.reading-width': 'on', credential: 'private' } }, current);
+  assert.equal(imported.settings.features['chat.reading-width'], 'on');
+  assert.equal(imported.settings.features['remote.sessions'], current.features['remote.sessions']);
+  assert.equal(imported.language, 'en');
+  assert.equal(importSettings({ ...portable, features: { 'chat.reading-width': 'unrecognised' } }, current), null);
+});
+
+test('the feature management table lists every supported feature once', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const doc = await readFile(new URL('../docs/feature-management.md', import.meta.url), 'utf8');
+  const ids = [...doc.matchAll(/^\| `([a-z.\-]+)` \|/gm)].map((item) => item[1]);
+  assert.deepEqual(ids.sort(), featureDefinitions.map((item) => item.id).sort());
+});
 import { createFeatureManager, createScope } from '../src/feature-manager.mjs';
 import { featurePreset, setFeatureMode } from '../src/feature-config.mjs';
 import { createPatchManager } from '../src/patch-manager.mjs';

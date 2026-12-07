@@ -1,10 +1,23 @@
 const storageKey = 'kimi-code-xtools.turn-bookmarks.v1';
 const copy = {
   zh: { title: '轮次书签', save: '收藏此轮', remove: '移除书签', empty: '暂无轮次书签。', open: '打开原轮次',
-    unavailable: '无法定位原轮次。请检查会话或主机是否可用。', write: '无法保存书签。' },
+    unavailable: '无法定位原轮次。请检查会话或主机是否可用。', write: '无法保存书签。',
+    filter: '筛选轮次书签', edit: '编辑书签', note: '备注', tags: '标签，用逗号分隔', apply: '保存', cancel: '取消', noMatch: '没有匹配的书签。' },
   en: { title: 'Turn bookmarks', save: 'Bookmark turn', remove: 'Remove bookmark', empty: 'No bookmarked turns.', open: 'Open original turn',
-    unavailable: 'Could not locate the turn. Check the conversation and device.', write: 'Could not save the bookmark.' },
+    unavailable: 'Could not locate the turn. Check the conversation and device.', write: 'Could not save the bookmark.',
+    filter: 'Filter turn bookmarks', edit: 'Edit bookmark', note: 'Note', tags: 'Tags, separated by commas', apply: 'Save', cancel: 'Cancel', noMatch: 'No matching bookmarks.' },
 };
+
+export function bookmarkMetadata(note, tags) {
+  return { note: String(note ?? '').trim().slice(0, 1000),
+    tags: [...new Set(String(tags ?? '').split(/[,，]/).map((tag) => tag.trim().slice(0, 32)).filter(Boolean))].slice(0, 12) };
+}
+
+export function filterBookmarks(bookmarks, query) {
+  const key = query.trim().toLocaleLowerCase();
+  return key ? bookmarks.filter((item) => [item.title, item.note, ...(item.tags ?? [])]
+    .some((value) => typeof value === 'string' && value.toLocaleLowerCase().includes(key))) : bookmarks;
+}
 
 function conversationComponents(app, sessionId) {
   const queue = [app._vnode];
@@ -72,8 +85,11 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
   note.className = 'xtools-workspace-note';
   note.setAttribute('role', 'status');
   const list = document.createElement('div');
+  const filter = document.createElement('input');
+  filter.type = 'search';
+  filter.className = 'xtools-bookmark-filter';
   list.className = 'xtools-workspace-group xtools-bookmarks';
-  root.append(heading, list, note);
+  root.append(heading, filter, list, note);
   let stored;
   let scope;
   let rendered;
@@ -81,6 +97,8 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
   let navigation;
   let decoratedSession;
   let renderedPane;
+  let editing;
+  const toasts = new Map();
   const strings = () => copy[language()] ?? copy.en;
 
   function load() {
@@ -89,10 +107,13 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
     if (scope !== key) {
       scope = key;
       navigation?.abort();
+      editing = undefined;
+      filter.value = '';
       stored = [];
       try {
         const previous = key && JSON.parse(window.localStorage.getItem(key) ?? '[]');
-        if (Array.isArray(previous)) stored = previous.filter((item) => typeof item.session === 'string' && typeof item.turn === 'string');
+        if (Array.isArray(previous)) stored = previous.filter((item) => typeof item?.session === 'string' && typeof item.turn === 'string')
+          .map((item) => ({ ...item, ...bookmarkMetadata(item.note, Array.isArray(item.tags) ? item.tags.join(',') : '') }));
       } catch {}
     }
     return stored;
@@ -104,6 +125,10 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
     const next = bookmarks.some((item) => item.session === session && item.turn === turn) ?
       bookmarks.filter((item) => item.session !== session || item.turn !== turn) :
       [{ session, turn, title: titleFor(session), at: Date.now() }, ...bookmarks];
+    persist(next);
+  }
+
+  function persist(next) {
     try { window.localStorage.setItem(scope, JSON.stringify(next)); stored = next; notice = undefined; }
     catch { notice = 'write'; }
     onChange();
@@ -128,24 +153,31 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
     item.setAttribute('role', 'status');
     item.textContent = text;
     app.append(item);
-    window.setTimeout(() => item.remove(), 4500);
+    toasts.set(item, window.setTimeout(() => { item.remove(); toasts.delete(item); }, 4500));
   }
 
   function render() {
     const bookmarks = load();
     const text = strings();
-    const key = JSON.stringify([language(), bookmarks, notice, bookmarks.map((item) => canOpen(item.session))]);
+    const shown = filterBookmarks(bookmarks, filter.value);
+    const key = JSON.stringify([language(), shown, filter.value, editing, notice, shown.map((item) => canOpen(item.session))]);
     if (key === rendered) return;
     rendered = key;
     heading.textContent = text.title;
-    note.textContent = notice ? text[notice] : bookmarks.length ? '' : text.empty;
-    list.replaceChildren(...bookmarks.map((bookmark) => {
+    filter.placeholder = text.filter;
+    filter.setAttribute('aria-label', text.filter);
+    note.textContent = notice ? text[notice] : shown.length ? '' : bookmarks.length ? text.noMatch : text.empty;
+    list.replaceChildren(...shown.map((bookmark) => {
       const row = document.createElement('div');
       row.className = 'xtools-workspace-row';
-      const title = document.createElement('span');
+      const title = document.createElement('div');
+      const name = document.createElement('span');
+      const details = document.createElement('p');
       const jump = document.createElement('button');
       const remove = document.createElement('button');
-      title.textContent = bookmark.title || bookmark.session;
+      name.textContent = bookmark.title || bookmark.session;
+      details.textContent = [bookmark.note, bookmark.tags?.join(' · ')].filter(Boolean).join(' · ');
+      title.append(name, details);
       jump.type = remove.type = 'button';
       jump.className = remove.className = 'xtools-workspace-button';
       jump.textContent = text.open;
@@ -153,10 +185,47 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
       jump.onclick = () => void open(bookmark).catch(() => toast(text.unavailable));
       remove.textContent = text.remove;
       remove.onclick = () => toggle(bookmark.session, bookmark.turn);
-      row.append(title, jump, remove);
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'xtools-workspace-button';
+      edit.textContent = text.edit;
+      edit.onclick = () => { editing = bookmark; render(); };
+      row.append(title, jump, edit, remove);
+      if (editing === bookmark) {
+        const form = document.createElement('form');
+        form.className = 'xtools-bookmark-edit';
+        const comment = document.createElement('textarea');
+        const tags = document.createElement('input');
+        comment.value = bookmark.note ?? '';
+        comment.maxLength = 1000;
+        tags.value = bookmark.tags?.join(', ') ?? '';
+        tags.maxLength = 450;
+        comment.setAttribute('aria-label', text.note);
+        tags.setAttribute('aria-label', text.tags);
+        comment.placeholder = text.note;
+        tags.placeholder = text.tags;
+        const apply = document.createElement('button');
+        const cancel = document.createElement('button');
+        apply.className = cancel.className = 'xtools-workspace-button';
+        cancel.type = 'button';
+        apply.type = 'submit';
+        apply.textContent = text.apply;
+        cancel.textContent = text.cancel;
+        cancel.onclick = () => { editing = undefined; render(); };
+        form.onsubmit = (event) => {
+          event.preventDefault();
+          const latest = load();
+          if (!latest.includes(bookmark)) return;
+          editing = undefined;
+          persist(latest.map((item) => item === bookmark ? { ...item, ...bookmarkMetadata(comment.value, tags.value) } : item));
+        };
+        form.append(comment, tags, apply, cancel);
+        row.append(form);
+      }
       return row;
     }));
   }
+  filter.oninput = () => { editing = undefined; render(); };
 
   function decorate() {
     const session = activeSession();
@@ -198,6 +267,9 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
 
   return { root, render, decorate, dispose() {
     navigation?.abort();
+    editing = undefined;
+    for (const [toast, timer] of toasts) { window.clearTimeout(timer); toast.remove(); }
+    toasts.clear();
     for (const node of app.querySelectorAll('.xtools-turn-bookmark')) node.remove();
     for (const node of app.querySelectorAll('.xtools-bookmark-owner')) node.classList.remove('xtools-bookmark-owner');
   } };

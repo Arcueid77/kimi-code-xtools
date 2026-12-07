@@ -2,10 +2,12 @@ const copy = {
   zh: { title: '会话工具', export: '批量导出', local: '本机', host: '设备', query: '查找会话', archive: '会话范围', active: '未归档', archived: '已归档',
     next: '加载更多', empty: '没有符合条件的会话。', failed: '无法读取会话。', done: (ok, failed) => `已导出 ${ok} 个会话，失败 ${failed} 个。`,
     download: (count) => `导出 ${count} 个会话`, exporting: '正在导出…', cached: '离线缓存', exportError: '无法生成导出文件。',
+    retry: '重试失败项', exported: '已导出', exportFailed: '导出失败',
   },
   en: { title: 'Conversation tools', export: 'Batch export', local: 'This computer', host: 'Device', query: 'Find chats', archive: 'Conversations', active: 'Active', archived: 'Archived',
     next: 'Load more', empty: 'No matching chats.', failed: 'Could not read chats.', done: (ok, failed) => `Exported ${ok} chats. ${failed} failed.`,
     download: (count) => `Export ${count} chats`, exporting: 'Exporting…', cached: 'Offline cache', exportError: 'Could not build the export file.',
+    retry: 'Retry failed exports', exported: 'Exported', exportFailed: 'Export failed',
   },
 };
 
@@ -23,15 +25,18 @@ export function createSessionTools({ window, language, identity, devices, list, 
     </div>
     <div class="xtools-workspace-group xtools-export-list"></div>
     <p class="xtools-workspace-note" role="status"></p>
+    <ul class="xtools-workspace-note" data-results hidden></ul>
     <div class="xtools-request-footer">
       <button type="button" class="xtools-workspace-button" data-more></button>
       <button type="button" class="xtools-workspace-button xtools-workspace-primary" data-download></button>
+      <button type="button" class="xtools-workspace-button" data-retry hidden></button>
     </div>`;
   const find = (selector) => root.querySelector(selector);
   const host = find('select[name="host"]');
   const archive = find('select[name="archive"]');
   const search = find('input[name="query"]');
   const selected = new Map();
+  const results = new Map();
   let visible = false;
   let knownHosts;
   let rows = [];
@@ -42,6 +47,7 @@ export function createSessionTools({ window, language, identity, devices, list, 
   let scopeKey;
   let status;
   let painted;
+  let paintedResults;
 
   function paint() {
     const locale = language();
@@ -74,6 +80,23 @@ export function createSessionTools({ window, language, identity, devices, list, 
     const download = find('[data-download]');
     download.textContent = exporting ? strings.exporting : strings.download(selected.size);
     download.disabled = !selected.size || Boolean(exporting);
+    const resultList = [...results.values()];
+    const failures = resultList.filter((item) => !item.file);
+    const retry = find('[data-retry]');
+    retry.textContent = strings.retry;
+    retry.hidden = !failures.length;
+    retry.disabled = Boolean(exporting);
+    const signature = JSON.stringify([locale, resultList]);
+    const outcomes = find('[data-results]');
+    if (paintedResults !== signature) {
+      paintedResults = signature;
+      outcomes.hidden = !resultList.length;
+      outcomes.replaceChildren(...resultList.map(({ session, file }) => {
+        const item = document.createElement('li');
+        item.textContent = [session.host, session.title ?? session.id, file ? strings.exported : strings.exportFailed].filter(Boolean).join(' · ');
+        return item;
+      }));
+    }
     const key = JSON.stringify([locale, rows]);
     if (key !== painted) {
       painted = key;
@@ -100,6 +123,9 @@ export function createSessionTools({ window, language, identity, devices, list, 
   }
 
   async function refresh(next) {
+    const account = identity();
+    if (!account) return;
+    const key = JSON.stringify(account);
     reading?.abort();
     const pending = new AbortController();
     reading = pending;
@@ -108,7 +134,7 @@ export function createSessionTools({ window, language, identity, devices, list, 
     paint();
     try {
       const data = await list({ host: host.value, archived: archive.value === 'archived', query: search.value.trim(), cursor: next, signal: pending.signal });
-      if (pending.signal.aborted) return;
+      if (pending.signal.aborted || key !== JSON.stringify(identity())) return;
       rows = [...new Map([...rows, ...data.rows].map((item) => [item.id, item])).values()];
       cursor = data.next;
       if (!rows.length) status = { key: 'empty' };
@@ -116,22 +142,35 @@ export function createSessionTools({ window, language, identity, devices, list, 
     finally { if (pending === reading) { reading = undefined; paint(); } }
   }
 
-  async function download() {
+  async function download(sessions, retrying = false) {
+    const account = identity();
+    if (!account || exporting || !sessions.length) return;
+    const key = JSON.stringify(account);
     const controller = new AbortController();
     exporting = controller;
     status = undefined;
+    if (!retrying) results.clear();
     paint();
     try {
-      const result = await exportBatch([...selected.values()], controller.signal);
-      if (!controller.signal.aborted) status = { results: [result.filter((item) => item.file).length, result.filter((item) => !item.file).length] };
-    } catch { if (!controller.signal.aborted) status = { key: 'exportError' }; }
-    finally { exporting = undefined; paint(); }
+      const result = await exportBatch(sessions, controller.signal);
+      if (!controller.signal.aborted && key === JSON.stringify(identity())) {
+        for (const item of result) results.set(item.session.id, item);
+        const all = [...results.values()];
+        status = { results: [all.filter((item) => item.file).length, all.filter((item) => !item.file).length] };
+      }
+    } catch {
+      if (!controller.signal.aborted && key === JSON.stringify(identity())) {
+        for (const session of sessions) results.set(session.id, { session });
+        status = { key: 'exportError' };
+      }
+    } finally { if (exporting === controller) { exporting = undefined; paint(); } }
   }
 
   host.onchange = archive.onchange = () => void refresh();
   search.oninput = () => { window.clearTimeout(timer); timer = window.setTimeout(() => void refresh(), 250); };
   find('[data-more]').onclick = () => void refresh(cursor);
-  find('[data-download]').onclick = () => void download();
+  find('[data-download]').onclick = () => void download([...selected.values()]);
+  find('[data-retry]').onclick = () => void download([...results.values()].filter((item) => !item.file).map(({ session }) => session), true);
   return { root, visible(open) {
     if (open === visible) return;
     visible = open;
@@ -141,8 +180,11 @@ export function createSessionTools({ window, language, identity, devices, list, 
     const next = JSON.stringify(identity());
     if (scopeKey !== next) {
       scopeKey = next;
-      selected.clear(); rows = []; cursor = undefined; status = undefined;
+      selected.clear(); results.clear(); rows = []; cursor = undefined; status = undefined;
+      host.value = '';
+      search.value = '';
       exporting?.abort();
+      exporting = undefined;
       reading?.abort();
       if (visible) void refresh();
     }
@@ -151,5 +193,6 @@ export function createSessionTools({ window, language, identity, devices, list, 
     window.clearTimeout(timer);
     reading?.abort();
     exporting?.abort();
+    exporting = reading = undefined;
   } };
 }

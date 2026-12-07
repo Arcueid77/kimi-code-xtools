@@ -9,10 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { bridgeRequest, liveBridge, readHelperEndpoint, writeAtomic } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
+import { windowsLoader, windowsStartup } from './windows-startup.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
-const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
-const name = 'KimiCodeXToolsRemote';
 const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'request-history.mjs'];
 const helperSource = ['feature-config.mjs', 'request-metrics.mjs'];
@@ -52,25 +51,12 @@ function getWs() {
   }
 }
 
-function quote(command) { return `"${command}"`; }
-
 function background(file, args) {
   const child = spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: true });
   child.on('error', () => {});
   child.unref();
   return child;
 }
-
-const windowsStartup = {
-  register(loader) {
-    execFileSync('reg.exe', ['add', key, '/v', name, '/t', 'REG_SZ', '/d', `wscript.exe ${quote(loader)}`, '/f'],
-      { windowsHide: true, stdio: 'ignore' });
-  },
-  unregister() {
-    try { execFileSync('reg.exe', ['delete', key, '/v', name, '/f'], { windowsHide: true, stdio: 'ignore' }); } catch {}
-  },
-  restart(loader) { background('wscript.exe', [loader]); },
-};
 
 async function stopBridge(base, endpoint) {
   await bridgeRequest(endpoint, '/shutdown', 'POST').catch(() => {});
@@ -123,13 +109,11 @@ export async function installBridge({ base = profileDirectory(), startup = windo
   cpSync(ws, dependency, { recursive: true, force: false });
 
   const entry = join(helpers, 'control-host.mjs');
-  const loader = join(base, 'run-remote.vbs');
+  const { loader, contents } = windowsLoader(base, entry, revision);
   const oldLoader = await readFile(loader).catch((error) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  const command = [process.execPath, entry, base, revision].map(quote).join(' ');
-  const script = `\uFEFFSet shell = CreateObject("WScript.Shell")\r\nshell.Run "${command.replaceAll('"', '""')}", 0, False\r\n`;
   const prior = await liveBridge(base);
   let child;
   let retired = false;
@@ -164,7 +148,7 @@ export async function installBridge({ base = profileDirectory(), startup = windo
     }
     startup.register(loader);
     registered = true;
-    await writeAtomic(loader, Buffer.from(script, 'utf16le'));
+    await writeAtomic(loader, contents);
     changed = true;
     return { revision, rollback, dependency };
   } catch (error) {

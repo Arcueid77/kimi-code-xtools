@@ -2,9 +2,11 @@
 
 [简体中文](README.md) · English
 
-An enhancement toolkit for Kimi Code Desktop on Windows.
+A multi-host workspace and diagnostic toolkit for Kimi Code Desktop, with a Windows installer and development launchers for macOS and Linux.
 
 **[Download the Windows x64 installer](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**. Extract the ZIP, double-click `Install.cmd`, and reopen Kimi Code Desktop.
+
+[Launcher and installation guide](docs/installation.md) · [Platform support](docs/support.md) · [Changelog](CHANGELOG.md)
 
 ![XTools workspace and remote hosts in the sidebar](docs/images/xtools-overview.png)
 
@@ -14,21 +16,23 @@ An enhancement toolkit for Kimi Code Desktop on Windows.
 | --- | --- |
 | XTools workspace | Open **XTools** below **Search** to view metrics, adjust settings, manage features, and export diagnostics. |
 | Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
-| Cross-device attention | Open **XTools → Attention** for running chats, approval and question requests, and recent failures. Select a chat to reopen it. Desktop reminders are optional. |
+| Cross-device attention | Open **XTools → Attention** for running chats, requests for input, new completions, and recent failures. Disconnected devices show their last observed state. |
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
-| Remote terminal | Bind an SSH address under **Remote hosts → Manage → Terminal**, then open the native terminal panel from a chat on that device. |
+| Remote terminal | With the Windows installer, bind an SSH address under **Remote hosts → Manage → Terminal** and open the native terminal in a remote chat. |
 | Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see time to first token and cache hit rate. |
-| Requests and errors | Filter observed requests by device, project, time, and status, inspect timing and usage, and open the original chat. |
-| Conversation tools | Select multiple chats to export as a Markdown ZIP. Bookmark a turn and reopen it from Conversation tools. |
+| Requests and errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
+| Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. |
 | Current account quota | See the remaining quota and reset times returned for the current account in **XTools → Overview**. |
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 | Wide conversation column | Turn it on in **XTools → Settings**. Content still fits the available space in narrow windows. |
-| File previews | Open file and line references in replies. Use **Ctrl+F** to search the preview. File tabs restore your reading position when you switch back. |
+| File previews | Open file and line references in replies. Use **Ctrl+F / Command+F** to search the preview. Return to your reading position when switching back to a tab. |
 | Projects and sessions | Project headers show counts for running sessions and sessions waiting for input. Drag regular sessions within a project, or use **Alt+↑ / Alt+↓**. The reset button on the project row restores recent-activity order. |
 
 TPS uses the output token count and streaming duration of the latest model request. The `≈` prefix indicates that the duration was estimated from session events. Chats without a sample show `— TPS`.
+
+Request history retains up to 5,000 records from the past 30 days. Totals show known tokens and the number of samples with complete fields. First response from call start, first response from send time, and estimates each have their own timing basis.
 
 Chats without a project appear under **No project** on the host that owns them. Kimi Code Desktop registers `.kimi-code-xtools-standalone` in that host's user directory when it creates a chat. Opening it for the first time may prompt you to trust the working directory.
 

@@ -11,7 +11,7 @@ import { clearProjectGroups, groupRemoteProjects } from './project-groups.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createFeatureManager, createScope, defineFeature } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
-import { featureDefinitions, featurePreset, normalizeFeatures, setFeatureMode } from './feature-config.mjs';
+import { exportSettings, featureDefinitions, featurePreset, importSettings, normalizeFeatures, setFeatureMode } from './feature-config.mjs';
 import { kapOrigin } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
 import { createAttention, projectActivity } from './attention.mjs';
@@ -55,7 +55,18 @@ const copy = {
   },
 };
 
-export function createFeatureRuntime(window, app, boot, initial) {
+export function prepareRemoteStartup(window, initial) {
+  const url = new URL(window.location.href);
+  const id = sessionIdAtPath(url.pathname);
+  const host = remoteIdOrigin(id)?.host;
+  if (!host || ['remote.core', 'remote.sessions'].some((feature) => initial.features[feature] === 'off')) return undefined;
+  // Defer the scoped route until the native startup has a connection to its owner.
+  url.pathname = '/';
+  window.history.replaceState(window.history.state, '', url);
+  return { id, host, deadline: Date.now() + 12_000 };
+}
+
+export function createFeatureRuntime(window, app, boot, initial, preparation = {}) {
   const document = window.document;
   const lifecycle = createScope();
   const renderers = new Map();
@@ -75,17 +86,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
   let entrySizing;
   let languageMode = readLanguageMode();
   let renderedLanguage;
-  const startupUrl = new URL(window.location.href);
-  const startupId = sessionIdAtPath(startupUrl.pathname);
-  const startupHost = remoteIdOrigin(startupId)?.host;
-  let startupSession;
-  if (startupHost && ['remote.core', 'remote.sessions'].every((id) => initial.features[id] !== 'off')) {
-    startupSession = { id: startupId, host: startupHost, deadline: Date.now() + 12_000 };
-    // Defer the scoped route until native startup has a connection to its owner.
-    // An early subscription through the local server can mark the remote chat as deleted in Desktop.
-    startupUrl.pathname = '/';
-    window.history.replaceState(window.history.state, '', startupUrl);
-  }
+  let startupSession = preparation.startupSession ?? prepareRemoteStartup(window, initial);
 
   function readLanguageMode() {
     try {
@@ -130,11 +131,13 @@ export function createFeatureRuntime(window, app, boot, initial) {
   let lastError = false;
   let tooltipId = 0;
   let nativeFeedPending = false;
-  const patches = createPatchManager(window, {
+  const patchEvents = {
     onError: (id, reason) => manager?.runtimeError(id, reason),
     onHealthy: (id) => manager?.healthy(id),
     onConflict: schedule,
-  });
+  };
+  preparation.setEvents?.(patchEvents);
+  const patches = preparation.patches ?? createPatchManager(window, patchEvents);
   let requestCapture;
   let knownIdentity;
   let reload;
@@ -173,6 +176,9 @@ export function createFeatureRuntime(window, app, boot, initial) {
       identityRead = undefined;
       knownIdentity = undefined;
       meter?.clear();
+      nativeCompletions.clear();
+      historyWriteFailed = false;
+      bufferedDrops = 0;
       schedule();
     }
     return stamp;
@@ -231,8 +237,12 @@ export function createFeatureRuntime(window, app, boot, initial) {
         title: item.title, project: projects.get(item.workspace_id), host: page.device, cached: page.cached })) };
     },
     async exportBatch(sessions, signal) {
+      const account = JSON.stringify(requestIdentity());
       const result = await exportConversationBatch(sessions, { language: language(),
         signal: AbortSignal.any([signal, lifecycle.signal]), request: remote.readTurnPage });
+      signal.throwIfAborted();
+      lifecycle.signal.throwIfAborted();
+      if (account !== JSON.stringify(requestIdentity())) throw new Error('account-changed');
       download(result.parts, 'application/zip', 'XTools - conversations.zip');
       return result.results;
     },
@@ -342,10 +352,18 @@ export function createFeatureRuntime(window, app, boot, initial) {
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation'),
       wideReading: manager.active('chat.reading-width') }),
     activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard, openSession: remote.openSession,
+    revision: boot.revision, runtimeMode: boot.runtime,
     updateWaiting: () => updateWaiting, reloadNow: () => reload?.reloadNow(),
     openStandalone: openNewChat,
     toggleTps: (visible) => save(setFeatureMode(settings, 'metrics.generation', visible ? 'on' : 'off')),
     toggleWideReading: (visible) => save(setFeatureMode(settings, 'chat.reading-width', visible ? 'on' : 'off')),
+    exportPreferences: () => download([JSON.stringify(exportSettings(settings, languageMode), null, 2)], 'application/json', 'XTools - settings.json'),
+    importPreferences(text) {
+      const incoming = importSettings(JSON.parse(text), settings);
+      if (!incoming) throw new Error('invalid-settings-import');
+      setLanguageMode(incoming.language);
+      return save(incoming.settings);
+    },
     features: {
       active: (id) => manager.active(id),
       snapshot: () => ({ settings, states: manager.describe(), stored, boot, hookConflicts: patches.conflicts() }),
@@ -1012,6 +1030,7 @@ export function createFeatureRuntime(window, app, boot, initial) {
     },
     'remote.terminal': {
       probe() {
+        if (boot.runtime) return { state: 'unsupported', reason: 'runtime-terminal-unavailable' };
         if (!boot.terminal) return boot.terminalRequested ? { state: 'unsupported', reason: 'terminal-hook-missing' } :
           { state: 'restart-required', reason: 'terminal-apply' };
         if (!terminal.detected && typeof window.kimiDesktop?.createNativeTerminal !== 'function') {

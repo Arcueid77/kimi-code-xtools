@@ -4,7 +4,6 @@ import { timingLabel } from './request-page.mjs';
 
 const views = ['overview', 'requests', 'attention', 'sessions', 'remote', 'features', 'diagnostics', 'settings'];
 const viewIcons = { overview: 'list', requests: 'list', attention: 'bell', sessions: 'folder', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
-const build = new URL(import.meta.url).pathname.match(/\/kimi-code-xtools\/([a-f0-9]{16})\//)?.[1]?.slice(0, 8);
 const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
 
 const labels = {
@@ -27,6 +26,8 @@ const labels = {
     display: '界面', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
     tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
     wideReading: '宽屏阅读列', wideReadingDescription: '宽窗口中让对话内容使用更多空间。',
+    configuration: '配置迁移', exportPreferences: '导出设置', importPreferences: '导入设置',
+    preferencesDescription: '迁移 XTools 界面语言和功能开关。', preferencesImported: '设置已导入。', preferencesInvalid: '无法读取这份 XTools 设置。',
     updates: '更新与修复', check: '检查更新', installUpdate: '立即更新', automatic: '自动检查更新',
     automaticDescription: '每 6 小时检查一次正式 Release。', automaticInstall: '发现后自动安装',
     automaticInstallDescription: '发现新版时自动下载并安装。关闭时可点击「立即更新」。',
@@ -58,6 +59,8 @@ const labels = {
     display: 'Display', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
     tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
     wideReading: 'Wide conversation column', wideReadingDescription: 'Give conversation content more room in wide windows.',
+    configuration: 'Transfer settings', exportPreferences: 'Export settings', importPreferences: 'Import settings',
+    preferencesDescription: 'Transfer the XTools language and feature switches.', preferencesImported: 'Settings imported.', preferencesInvalid: 'Could not read these XTools settings.',
     updates: 'Updates and repair', check: 'Check for updates', installUpdate: 'Update now', automatic: 'Check for updates automatically',
     automaticDescription: 'Check for stable Releases every six hours.', automaticInstall: 'Install updates when found',
     automaticInstallDescription: 'Download and install new versions when found. Use Update now when this is off.',
@@ -78,7 +81,10 @@ const phases = {
 };
 
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
-  activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard, updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading, onChange, features }) {
+  activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard, revision, runtimeMode,
+  updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading,
+  exportPreferences, importPreferences, onChange, features }) {
+  const build = revision?.slice(0, 8);
   let current;
   try {
     const saved = window.sessionStorage.getItem(viewKey);
@@ -102,6 +108,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   let historyKey;
   let exporting = false;
   let exportError;
+  let settingsImport;
+  let importRevision = 0;
   const controls = [];
 
   function storeView() {
@@ -233,8 +241,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                   <button type="button" class="xtools-switch" data-action="wideReading" role="switch" aria-labelledby="xtools-wide-reading-setting"></button>
                 </div>
               </div>
-              <h3 data-copy="updates"></h3>
-              <div class="xtools-workspace-group">
+              <h3 data-copy="updates"${runtimeMode ? ' hidden' : ''}></h3>
+              <div class="xtools-workspace-group"${runtimeMode ? ' hidden' : ''}>
                 <div class="xtools-workspace-row">
                   <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
                   <button type="button" class="xtools-workspace-button" data-action="check"></button>
@@ -252,6 +260,18 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                 </div>
                 <p class="xtools-workspace-notice" data-value="actionError" role="alert" hidden></p>
               </div>
+              <h3 data-copy="configuration"></h3>
+              <div class="xtools-workspace-group">
+                <div class="xtools-workspace-row">
+                  <p data-copy="preferencesDescription"></p>
+                  <span class="xtools-request-footer">
+                    <button type="button" class="xtools-workspace-button" data-action="exportPreferences"></button>
+                    <button type="button" class="xtools-workspace-button" data-action="importPreferences"></button>
+                  </span>
+                  <input type="file" accept="application/json,.json" data-settings-file hidden>
+                </div>
+              </div>
+              <p class="xtools-workspace-note" data-value="settingsImport" role="status"></p>
               <h3 data-copy="about"></h3>
               <div class="xtools-workspace-group">
                 <div class="xtools-workspace-row">
@@ -317,6 +337,23 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     register(main.querySelector('[data-action="wideReading"]'), (value) => {
       toggleWideReading(typeof value === 'boolean' ? value : !overview().wideReading);
     }, (copy) => ({ label: copy.wideReading, modelValue: Boolean(overview().wideReading) }));
+    const picker = main.querySelector('[data-settings-file]');
+    register(main.querySelector('[data-action="exportPreferences"]'), exportPreferences, (copy) => ({ label: copy.exportPreferences }));
+    register(main.querySelector('[data-action="importPreferences"]'), () => picker.click(), (copy) => ({ label: copy.importPreferences }));
+    picker.onchange = async () => {
+      const file = picker.files[0];
+      picker.value = '';
+      if (!file) return;
+      const revision = ++importRevision;
+      try {
+        if (file.size > 64 * 1024) throw new Error('invalid-settings-import');
+        const text = await file.text();
+        if (revision !== importRevision || current !== 'settings') return;
+        await importPreferences(text);
+        if (revision === importRevision) settingsImport = 'preferencesImported';
+      } catch { if (revision === importRevision) settingsImport = 'preferencesInvalid'; }
+      render();
+    };
     register(main.querySelector('[data-action="check"]'), () => updateWaiting() ? reloadNow?.() : void runUpdateAction(canInstallUpdate() ? 'install' : 'check'), (copy) => ({
       label: updateWaiting() ? copy.reloadNow : canInstallUpdate() ? copy.installUpdate : copy.check,
       disabled: !updateWaiting() && (updateUnavailable() || updatePending() || ['checking', 'installing'].includes(status?.phase)),
@@ -478,6 +515,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   }
 
   function paintSettings(copy) {
+    setText(node('[data-value="settingsImport"]'), settingsImport ? copy[settingsImport] : '');
     const releaseText = statusUnavailable ? copy.unavailable : !status ? copy.loading : !status.configured ? copy.sourceMissing
       : updatePending() ? copy[requestedAction === 'install' ? 'installing' : 'checking']
       : [copy[phases[status.phase]] ?? copy.ready, status.tag, status.reason].filter(Boolean).join(' · ');
@@ -621,6 +659,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     close,
     show: select,
     dispose() {
+      importRevision++;
       window.clearInterval(refreshTimer);
       refreshTimer = undefined;
       for (const { view } of controls) view?.dispose();

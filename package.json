@@ -7,6 +7,9 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "runtime:build": "node scripts/build-runtime.mjs",
+    "runtime:launch": "node scripts/runtime-launcher.mjs",
+    "runtime:package": "node scripts/package-runtime.mjs",
     "desktop:install": "node scripts/desktop.mjs install",
     "desktop:status": "node scripts/desktop.mjs status",
     "desktop:uninstall": "node scripts/desktop.mjs uninstall",
@@ -20,5 +23,8 @@
   },
   "dependencies": {
     "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

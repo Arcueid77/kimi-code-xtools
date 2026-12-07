@@ -159,3 +159,36 @@ test('deduplicates live and verified completions, delegates covered events, and 
     assert.deepEqual(tracker.describe().groups, []);
   } finally { await scope.dispose(); }
 });
+
+test('reconciles a short task across a disconnect only from a newer completed turn', async () => {
+  const announced = [];
+  const scope = createScope();
+  const end = new Date(now + 5000).toISOString();
+  const memory = new Map();
+  const device = { hostId: 'host', name: 'Fixture host', selected: true, status: 'online' };
+  let groups = [group('host', [session('chat', { activity: 'idle', last_turn_outcome: 'completed' })])];
+  let verified = [];
+  const tracker = createAttention({
+    Notification: class { static permission = 'granted'; constructor(title) { announced.push(title); } close() {} },
+    setInterval, clearInterval, localStorage: { getItem: (key) => memory.get(key), setItem: (key, value) => memory.set(key, value) },
+  }, {
+    devices: () => [device], load: async () => groups, verify: async () => ({ turns: verified }),
+    openSession: assert.fail, onChange() {}, language: () => 'en',
+  });
+  tracker.start(scope);
+  try {
+    await tracker.completionNotifications(true);
+    await tracker.refresh();
+    device.status = 'offline';
+    groups = [{ hostId: 'host', status: 'disconnected' }];
+    await tracker.refresh();
+    device.status = 'online';
+    groups = [group('host', [session('chat', { activity: 'idle', last_turn_outcome: 'completed', updated_at: end })])];
+    verified = [{ turn_id: 'new', ended_at: end, outcome: 'completed', kind: 'agent' },
+      { turn_id: 'before', ended_at: new Date(now - 100).toISOString(), outcome: 'completed', kind: 'agent' }];
+    await tracker.refresh();
+    await tracker.refresh();
+    assert.deepEqual(announced, ['XTools · Conversation completed']);
+    assert.deepEqual(tracker.describe().groups.find((entry) => entry.hostId === 'host').rows.map(({ turn }) => turn), ['new']);
+  } finally { await scope.dispose(); }
+});

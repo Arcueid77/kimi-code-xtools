@@ -28,6 +28,13 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
     };
   }
 
+  function receipts(source, item, replay) {
+    if (source.agent !== 'main' || item?.type !== 'user_message' || !Array.isArray(item.prompt_ids)) return;
+    for (const promptId of item.prompt_ids) {
+      if (typeof promptId === 'string') emit({ ...source, kind: 'receipt', turn: promptId, at: date(item.created_at), replay });
+    }
+  }
+
   function writeTurn(source, turn, replay = false, observedStart = false) {
     if (typeof turn?.turn_id !== 'string') return;
     const root = { ...source, turn: turn.turn_id, replay, observedStart };
@@ -39,6 +46,7 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
     const debug = new Map();
     let compacted;
     for (const item of Array.isArray(turn.items) ? turn.items : []) {
+      receipts(source, item, replay);
       if (item?.debug) debug.set(item.step_index, item.debug);
       if (item?.type === 'system' && item.kind === 'compaction') compacted = true;
       const at = outputAt(item);
@@ -79,6 +87,7 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
         for (const turn of event.turn_ids) emit({ ...source, turn, kind: 'revert' });
         return;
       }
+      receipts(source, event.item, false);
       const step = event.step?.index ?? event.item?.step_index;
       if (typeof event.turn_id !== 'string' || !Number.isInteger(step)) return;
       const key = JSON.stringify([source.account, source.space, source.device, source.session, agent, event.turn_id, step]);

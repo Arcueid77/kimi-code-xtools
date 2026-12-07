@@ -123,3 +123,26 @@ test('clears quota on space switch, ignores late replies and aborts when hidden'
   await pending;
   assert.equal(tracker.describe().entries, undefined);
 });
+
+test('reconciles an uncertain send only when its prompt ID is observed on the same session and host', async (t) => {
+  const parent = await realpath(tmpdir());
+  const base = await mkdtemp(join(parent, 'xtools-receipt-'));
+  t.after(async () => { if (dirname(base) === parent && await realpath(base) === base) await rm(base, { recursive: true }); });
+  const ledger = createRequestHistory(base, () => 2500);
+  const rows = [];
+  const observer = createRequestObserver((row) => rows.push(row), () => ({ account: 'owner', space: 'one' }));
+  const remote = (host) => remoteId(remoteHost('owner', host), 's');
+  observer.delivery(remote('correct'), 'intent', { uncertain: true, code: 'connection-lost' });
+  const send = (session_id) => observer.observe(JSON.stringify({ type: 'item.started', session_id, agent_id: 'main',
+    item: { type: 'user_message', prompt_ids: ['intent'], text: 'body is not telemetry' } }));
+  send(remote('other'));
+  await ledger.append(rows.splice(0));
+  assert.equal((await ledger.read('owner', 'one'))[0].outcome, 'unknown');
+  send(remote('correct'));
+  await ledger.append(rows.splice(0));
+  const [entry] = await ledger.read('owner', 'one');
+  assert.equal(entry.outcome, 'completed');
+  assert.equal(entry.confirmedAt, 2500);
+  assert.equal(entry.errorCode, 'connection-lost');
+  assert.doesNotMatch(await readFile(join(base, 'requests.json'), 'utf8'), /body is not telemetry/);
+});

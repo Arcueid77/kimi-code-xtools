@@ -55,3 +55,19 @@ export function setFeatureMode(settings, id, mode) {
   if (!Object.hasOwn(settings.features, id) || !modes.includes(mode)) return settings;
   return { ...settings, profile: 'custom', updatedAt: Date.now(), features: { ...settings.features, [id]: mode } };
 }
+
+const portableLanguages = ['follow', 'zh', 'en'];
+
+export function exportSettings(settings, language) {
+  return { format: 'kimi-code-xtools-settings', version: featureVersion,
+    profile: profiles.includes(settings.profile) ? settings.profile : 'custom',
+    language: portableLanguages.includes(language) ? language : 'follow',
+    features: Object.fromEntries(featureDefinitions.flatMap(({ id }) => modes.includes(settings.features[id]) ? [[id, settings.features[id]]] : [])) };
+}
+
+export function importSettings(value, current) {
+  if (value?.format !== 'kimi-code-xtools-settings' || !portableLanguages.includes(value.language) ||
+      featureDefinitions.some(({ id }) => Object.hasOwn(value?.features ?? {}, id) && !modes.includes(value.features[id]))) return null;
+  const settings = normalizeFeatures(value, current);
+  return settings && { settings, language: value.language };
+}

@@ -5,7 +5,7 @@ import { measuredFields, measurement, timingFields, usageFields } from '../src/r
 const retention = 30 * 24 * 60 * 60_000;
 const maximum = 5000;
 const outcomes = new Set(['running', 'completed', 'failed', 'interrupted', 'unknown']);
-const kinds = new Set(['turn', 'step', 'delivery', 'revert']);
+const kinds = new Set(['turn', 'step', 'delivery', 'revert', 'receipt']);
 const id = (value) => typeof value === 'string' && /^[\w.@:+/-]{1,200}$/.test(value);
 const label = (value) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 100) || undefined : undefined;
 const timingKinds = new Set(['attempt-first', 'sent-first', 'observed-first', 'attempt-stream', 'observed-stream', 'attempt-total', 'legacy']);
@@ -75,6 +75,7 @@ export function createRequestHistory(base, now = Date.now) {
   let loading;
   let scopes;
   const writeErrors = new Set();
+  const receipts = new Map();
 
   async function load() {
     if (rows) return rows;
@@ -101,6 +102,14 @@ export function createRequestHistory(base, now = Date.now) {
       const time = now();
       for (const { row, replay } of batch) {
         const key = turnKey(row);
+        if (row.kind === 'receipt') {
+          const entry = recordKey({ ...row, kind: 'delivery' });
+          const existing = next.get(entry);
+          if (existing?.outcome === 'unknown') next.set(entry, { ...existing, outcome: 'completed', confirmedAt: row.at ?? time, updatedAt: time });
+          receipts.set(entry, row.at ?? time);
+          if (receipts.size > 256) receipts.delete(receipts.keys().next().value);
+          continue;
+        }
         if (row.kind === 'revert') {
           for (const [entry, value] of next) if (turnKey(value) === key && value.kind !== 'delivery') next.set(entry, { ...value, reverted: true });
           continue;
@@ -108,6 +117,10 @@ export function createRequestHistory(base, now = Date.now) {
         if (replay && !turns.has(key)) continue;
         if (row.kind !== 'delivery') turns.add(key);
         const entry = recordKey(row);
+        if (row.kind === 'delivery' && row.outcome === 'unknown' && receipts.has(entry)) {
+          row.outcome = 'completed';
+          row.confirmedAt = receipts.get(entry);
+        }
         const parent = next.get(recordKey({ ...row, kind: 'turn', step: undefined }));
         if (parent?.reverted) row.reverted = true;
         if (parent?.observedStart) row.observedStart = true;

@@ -13,11 +13,12 @@ const copy = {
     requests: '已观察模型步骤', errors: '失败记录', tokens: '已知 Token 合计', cache: '加权缓存命中率', complete: 'Token 字段齐全',
     reverted: '已撤回', approximate: '≈ ', timing: '计时口径', details: '详情', close: '关闭详情',
     attempt: '整次模型调用吞吐', streamRate: '流式 TPS', trends: '首响应与流式速度', samples: '样本',
+    bucket: '时间段', trendFirst: '首响应 P50', trendP95: '首响应 P95', exactStream: '流式 TPS', estimatedStream: '估算流式 TPS',
     scope: '会话 / Agent / 轮次 / 步骤', input: '已知输入', updated: '更新时间', source: '来源',
     live: '实时事件', replay: '回放补全', legacy: '旧记录', partial: '未观察到开始', late: '运行时加载',
     compact: '观察到压缩', previousStep: '上一模型步骤', earlier: '此前尚无可比较的同会话步骤',
     cacheDown: '与前一步相比，缓存命中率下降', exportJson: '导出 JSON', exportCsv: '导出 CSV',
-    sendFailed: '发送失败', modelFailed: '模型步骤失败',
+    sendFailed: '发送失败', modelFailed: '模型步骤失败', confirmed: '会话已确认接收',
   },
   en: { title: 'Requests & errors', device: 'Device', project: 'Project', model: 'Model', period: 'Period', result: 'Status', all: 'All',
     today: 'Last 24 hours', week: 'Last 7 days', slow: 'First response ≥ 5 s', time: 'Started', first: 'Host first response', stream: 'Streaming', output: 'Output tokens',
@@ -28,11 +29,12 @@ const copy = {
     requests: 'Observed model steps', errors: 'Failed records', tokens: 'Known tokens', cache: 'Weighted cache hit rate', complete: 'Complete token fields',
     reverted: 'Reverted', approximate: '≈ ', timing: 'Timing basis', details: 'Details', close: 'Close details',
     attempt: 'Whole model call throughput', streamRate: 'Streaming TPS', trends: 'First response and streaming speed', samples: 'samples',
+    bucket: 'Interval', trendFirst: 'First response P50', trendP95: 'First response P95', exactStream: 'Streaming TPS', estimatedStream: 'Estimated streaming TPS',
     scope: 'Session / Agent / Turn / Step', input: 'Known input', updated: 'Updated', source: 'Source',
     live: 'Live event', replay: 'Filled from replay', legacy: 'Legacy record', partial: 'Start unobserved', late: 'Runtime attachment',
     compact: 'Compaction observed', previousStep: 'Previous model step', earlier: 'No earlier comparable step in this chat',
     cacheDown: 'Lower cache hit rate than the previous step', exportJson: 'Export JSON', exportCsv: 'Export CSV',
-    sendFailed: 'Delivery failures', modelFailed: 'Model step failures',
+    sendFailed: 'Delivery failures', modelFailed: 'Model step failures', confirmed: 'Conversation confirmed receipt',
   },
 };
 
@@ -88,7 +90,8 @@ export function requestTrends(rows) {
   const steps = rows.filter((row) => row.kind === 'step');
   const first = firstKinds.map((kind) => {
     const values = steps.flatMap((row) => { const entry = timingFor(row, kind); return entry ? [entry.value] : []; });
-    return { kind, count: values.length, median: quantile(values, 0.5), p95: quantile(values, 0.95) };
+    return { kind, count: values.length, median: kind === 'legacy' ? undefined : quantile(values, 0.5),
+      p95: kind === 'legacy' ? undefined : quantile(values, 0.95) };
   });
   const streams = ['attempt-stream', 'observed-stream'].map((kind) => {
     let count = 0, output = 0, ms = 0;
@@ -101,6 +104,21 @@ export function requestTrends(rows) {
     return { kind, count, speed: outputSpeed(output, ms) };
   });
   return { first, streams };
+}
+
+export function requestTrendBuckets(rows, period = 1, now = Date.now()) {
+  const width = period === 7 ? day : day / 24;
+  const start = now - period * day;
+  const groups = new Map();
+  for (const row of rows) {
+    const at = rowTime(row);
+    if (!(at >= start && at <= now) || row.kind !== 'step') continue;
+    const bucket = Math.floor(at / width) * width;
+    const list = groups.get(bucket) ?? [];
+    list.push(row);
+    groups.set(bucket, list);
+  }
+  return [...groups].sort(([a], [b]) => a - b).map(([at, steps]) => ({ at, ...requestTrends(steps) }));
 }
 
 function column(value) {
@@ -116,14 +134,14 @@ export function exportRequests(rows, format, coverage = {}) {
     startedAt: row.at ?? null, endedAt: row.end ?? null, updatedAt: row.updatedAt ?? row.recordedAt ?? null,
     provenance: row.provenance ?? 'legacy', observedStart: row.observedStart === true, lateAttach: row.lateAttach === true,
     reverted: row.reverted === true, compacted: row.compacted === true, errorCode: row.errorCode ?? null,
-    http: row.http ?? null, reason: row.reason ?? null, first: row.first ?? null, sentFirst: row.sentFirst ?? null,
+    http: row.http ?? null, reason: row.reason ?? null, confirmedAt: row.confirmedAt ?? null, first: row.first ?? null, sentFirst: row.sentFirst ?? null,
     stream: row.stream ?? null, attempt: row.attempt ?? null,
     usage: Object.fromEntries(usageFields.map((field) => [field, row.usage?.[field] ?? null])),
     usageSources: row.usageSources ?? {}, timing: Object.fromEntries(timingFields.map((field) => [field, row.timings?.[field] ?? null])),
   }));
   if (format === 'json') return JSON.stringify({ schema: 1, coverage, records }, null, 2);
   const fields = ['device', 'project', 'session', 'model', 'agent', 'turn', 'step', 'kind', 'outcome', 'startedAt', 'endedAt', 'updatedAt',
-    'provenance', 'observedStart', 'lateAttach', 'reverted', 'compacted', 'errorCode', 'http', 'reason'];
+    'provenance', 'observedStart', 'lateAttach', 'reverted', 'compacted', 'errorCode', 'http', 'reason', 'confirmedAt'];
   const timing = ['first', 'sentFirst', 'stream', 'attempt'];
   const header = [...fields, ...timing.flatMap((key) => [key + '_ms', key + '_basis']), ...usageFields,
     ...usageFields.map((key) => key + '_source'), ...timingFields];
@@ -140,7 +158,8 @@ export function createRequestPage({ window, language, identity, read, describeDe
   root.setAttribute('aria-labelledby', 'xtools-requests-title');
   root.innerHTML = '<h2 id="xtools-requests-title"></h2><p class="xtools-workspace-note" data-coverage></p>' +
     '<div class="xtools-request-filters"></div><dl class="xtools-workspace-metrics xtools-request-totals"></dl>' +
-    '<details class="xtools-workspace-group xtools-request-trends"><summary></summary><ul></ul></details>' +
+    '<details class="xtools-workspace-group xtools-request-trends"><summary></summary><ul></ul>' +
+    '<div class="xtools-request-table"><table><thead><tr></tr></thead><tbody></tbody></table></div></details>' +
     '<p class="xtools-workspace-note" data-status role="status"></p><div class="xtools-workspace-group xtools-request-detail" hidden></div>' +
     '<div class="xtools-workspace-group xtools-request-table"><table><thead><tr></tr></thead><tbody></tbody></table></div>' +
     '<div class="xtools-request-footer"><button type="button" data-previous></button><button type="button" data-next></button>' +
@@ -205,6 +224,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
     ];
     if (cache !== undefined && previousCache !== undefined && cache < previousCache) notes.push([strings.cacheDown, previousCache.toFixed(1) + '% → ' + cache.toFixed(1) + '%']);
     if (row.compacted) notes.push([strings.compact, date(rowTime(row))]);
+    if (row.confirmedAt !== undefined) notes.push([strings.confirmed, date(row.confirmedAt)]);
     const data = document.createElement('dl');
     for (const [label, value] of notes) data.append(element('dt', label), element('dd', value));
     panel.replaceChildren(element('h3', slower || strings.details), button(strings.close, () => { detailKey = undefined; paint(); }), data);
@@ -259,10 +279,21 @@ export function createRequestPage({ window, language, identity, read, describeDe
       ...trends.streams.map((entry) => element('li', timingLabel(entry.kind, locale) + ' · ' + entry.count + ' ' + strings.samples +
         ' · ' + display(entry.speed) + ' TPS')),
     );
+    const basis = filters.timing || 'attempt-first';
+    find('.xtools-request-trends thead tr').replaceChildren(element('th', strings.bucket),
+      element('th', timingLabel(basis, locale)), ...['trendFirst', 'trendP95', 'exactStream', 'estimatedStream'].map((key) => element('th', strings[key])));
+    find('.xtools-request-trends tbody').replaceChildren(...requestTrendBuckets(chosen, Number(filters.period) === 7 ? 7 : 1).map(({ at, first, streams }) => {
+      const latency = first.find((entry) => entry.kind === basis);
+      const row = document.createElement('tr');
+      const speed = (entry) => entry.speed === undefined ? '—' : display(entry.speed) + ' (' + entry.count + ')';
+      row.append(...[date(at), String(latency.count), latency.median === undefined ? '—' : display(latency.median) + ' ms',
+        latency.p95 === undefined ? '—' : display(latency.p95) + ' ms', ...streams.map(speed)].map((value) => element('td', value)));
+      return row;
+    }));
     paintDetail(chosen.find((row) => detailKey === keyOf(row)), strings, locale, display, duration, date);
-    find('thead tr').replaceChildren(...['time', 'device', 'project', 'model', 'result', 'first', 'stream', 'output', 'open'].map((key) => element('th', strings[key])));
+    find(':scope > .xtools-request-table thead tr').replaceChildren(...['time', 'device', 'project', 'model', 'result', 'first', 'stream', 'output', 'open'].map((key) => element('th', strings[key])));
     page = Math.min(page, Math.max(0, Math.ceil(chosen.length / pageSize) - 1));
-    find('tbody').replaceChildren(...chosen.slice(page * pageSize, (page + 1) * pageSize).map((row) => {
+    find(':scope > .xtools-request-table tbody').replaceChildren(...chosen.slice(page * pageSize, (page + 1) * pageSize).map((row) => {
       const tr = document.createElement('tr');
       const device = deviceState.get(row.device ?? '@local');
       const result = [row.kind !== 'step' ? strings[row.kind] : '', strings[row.outcome] ?? strings.unknown,
