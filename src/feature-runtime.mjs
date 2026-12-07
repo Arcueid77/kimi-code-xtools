@@ -22,6 +22,7 @@ import { createRequestPage, timingLabel } from './request-page.mjs';
 import { createQuotaCard } from './quota-card.mjs';
 import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
+import { installForkPosition } from './fork-position.mjs';
 import { installFileReferences } from './file-references.mjs';
 import { installPreviewTools } from './preview-tools.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
@@ -904,6 +905,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       probe: () => storeProbe('kimi.sessions', [], 'native-session-history'),
       start({ scope }) {
         draw(scope, 'bookmarks', bookmarks.decorate, ['kimi.sessions', 'kimi.auth']);
+        if (patches.available('fetch')) installForkPosition(window, app, { patches, scope, origin: () => kapOrigin(window), activeSession });
         scope.own(() => { sessionTools.visible(false); sessionTools.dispose(); bookmarks.dispose(); });
       },
     },
