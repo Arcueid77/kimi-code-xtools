@@ -17,6 +17,7 @@ import { createNativeUi, icon } from './native-ui.mjs';
 import { createAttention, projectActivity } from './attention.mjs';
 import { exportConversationBatch, exportSessionMarkdown } from './session-markdown.mjs';
 import { createRequestObserver, observePromptDelivery } from './request-events.mjs';
+import { formatTps, missingStreamingTiming } from './request-metrics.mjs';
 import { createRequestPage, timingLabel } from './request-page.mjs';
 import { createQuotaCard } from './quota-card.mjs';
 import { createSessionTools } from './session-tools.mjs';
@@ -44,14 +45,14 @@ const copy = {
     standaloneGroup: '无项目会话',
     speed: '生成速度', firstToken: '主机首响应', cacheHit: '缓存命中率', waiting: '当前会话还没有速度样本。',
     measurement: (tokens, ms) => `最近一次模型请求输出 ${tokens} Token，流式生成 ${(ms / 1_000).toFixed(2)} 秒。`,
-    estimated: '耗时由会话事件时间估算。',
+    output: (tokens) => `输出 ${tokens} Token`,
   },
   en: {
     noProject: 'No project', chooseProject: 'Select project', addProject: 'New project',
     standaloneGroup: 'No project',
     speed: 'Generation speed', firstToken: 'Host first response', cacheHit: 'Cache hit rate', waiting: 'No speed sample for this chat yet.',
     measurement: (tokens, ms) => `The last model request generated ${tokens} tokens in ${(ms / 1_000).toFixed(2)} seconds.`,
-    estimated: 'Duration estimated from conversation events.',
+    output: (tokens) => `${tokens} output tokens`,
   },
 };
 
@@ -449,11 +450,15 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     if (!sample) return { number: '—', detail: labels.waiting, firstToken: '—', cacheHit: '—', history };
     const ms = sample.firstTokenMs;
     const latency = ms === undefined ? '—' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(2)} s`;
+    const locale = language();
+    const detail = sample.tps === undefined
+      ? [missingStreamingTiming(locale), sample.tokens === undefined ? undefined : labels.output(sample.tokens)].filter(Boolean).join(' · ')
+      : labels.measurement(sample.tokens, sample.streamMs);
     return {
-      number: `${sample.estimated ? '≈ ' : ''}${sample.tps.toFixed(1)}`,
-      detail: [labels.measurement(sample.tokens, sample.streamMs), sample.estimated ? labels.estimated : ''].filter(Boolean).join(' '),
+      number: formatTps(sample.tps, locale),
+      detail,
       firstToken: ms !== undefined && sample.firstTokenEstimated ? `≈ ${latency}` : latency,
-      firstTokenLabel: timingLabel(sample.firstKind, language()),
+      firstTokenLabel: timingLabel(sample.firstKind, locale),
       cacheHit: sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`,
       history,
     };

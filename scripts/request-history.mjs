@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { readJson, writeJson } from './update-state.mjs';
-import { measuredFields, measurement, timingFields, usageFields } from '../src/request-metrics.mjs';
+import { firstKinds, measuredFields, measurement, requestSpeed, timingFields, usageFields } from '../src/request-metrics.mjs';
 
 const retention = 30 * 24 * 60 * 60_000;
 const maximum = 5000;
@@ -8,12 +8,17 @@ const outcomes = new Set(['running', 'completed', 'failed', 'interrupted', 'unkn
 const kinds = new Set(['turn', 'step', 'delivery', 'revert', 'receipt']);
 const id = (value) => typeof value === 'string' && /^[\w.@:+/-]{1,200}$/.test(value);
 const label = (value) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 100) || undefined : undefined;
-const timingKinds = new Set(['attempt-first', 'sent-first', 'observed-first', 'attempt-stream', 'observed-stream', 'attempt-total', 'legacy']);
+const timingKinds = new Set(firstKinds);
 
 function timing(value) {
   if (measurement(value?.value) === undefined) return undefined;
   const kind = timingKinds.has(value.kind) ? value.kind : 'legacy';
   return { value: value.value, kind, estimated: kind.startsWith('observed-') || value.estimated === true };
+}
+
+function modelTiming(value, kind) {
+  if (requestSpeed(value, kind) === undefined) return undefined;
+  return { value: value.value, kind, estimated: false, output: value.output };
 }
 
 function normalize(value) {
@@ -28,7 +33,8 @@ function normalize(value) {
     at: measurement(value.at), end: measurement(value.end), outcome: outcomes.has(value.outcome) ? value.outcome : undefined,
     reason: id(value.reason) ? value.reason : undefined,
     errorCode: id(value.error?.code) ? value.error.code : undefined, http: Number.isInteger(value.error?.http) ? value.error.http : undefined,
-    first: timing(value.first), sentFirst: timing(value.sentFirst), stream: timing(value.stream), attempt: timing(value.attempt),
+    first: timing(value.first), sentFirst: timing(value.sentFirst),
+    stream: modelTiming(value.stream, 'attempt-stream'), attempt: modelTiming(value.attempt, 'attempt-total'),
     timings: measuredFields(value.timings, timingFields), usage,
     usageSources: Object.fromEntries(Object.keys(usage).flatMap((key) => ['debug', 'step'].includes(value.usageSources?.[key])
       ? [[key, value.usageSources[key]]] : [])),
@@ -62,8 +68,8 @@ function merge(previous, next, now, replay) {
   const record = { ...previous, ...defined(next), outcome, usage, usageSources,
     provenance: previous?.provenance === 'live' || !replay ? 'live' : 'replay', recordedAt: previous?.recordedAt ?? now,
     timings: { ...previous?.timings, ...next.timings }, first: better(previous?.first, next.first),
-    sentFirst: better(previous?.sentFirst, next.sentFirst), stream: better(previous?.stream, next.stream),
-    attempt: better(previous?.attempt, next.attempt),
+    sentFirst: better(previous?.sentFirst, next.sentFirst), stream: next.stream ?? previous?.stream,
+    attempt: next.stream ? next.attempt : previous?.attempt,
   };
   return JSON.stringify(record) === JSON.stringify(previous) ? previous : { ...record, updatedAt: now };
 }
@@ -162,7 +168,8 @@ export function createRequestHistory(base, now = Date.now) {
     const parents = new Map(scope.filter((row) => row.kind === 'turn').map((row) => [turnKey(row), row]));
     return {
       rows: scope.filter((row) => row.kind !== 'turn' || (!steps.has(turnKey(row)) && row.outcome !== 'completed')).map((row) => ({
-        ...row, first: timing(row.first), sentFirst: timing(row.sentFirst), stream: timing(row.stream), attempt: timing(row.attempt),
+        ...row, first: timing(row.first), sentFirst: timing(row.sentFirst),
+        stream: modelTiming(row.stream, 'attempt-stream'), attempt: modelTiming(row.attempt, 'attempt-total'),
         provenance: row.provenance ?? 'legacy', observedStart: row.observedStart ?? parents.get(turnKey(row))?.observedStart,
       })),
       coverage: {

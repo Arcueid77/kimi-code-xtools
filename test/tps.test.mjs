@@ -49,7 +49,7 @@ test('reads completed requests only on the native local WebSocket', () => {
   assert.ok(local instanceof Socket);
 });
 
-test('uses the ordinary KAP feed when no debug timing is available', () => {
+test('retains ordinary KAP metrics and adds TPS only when a measured pair arrives', () => {
   const meter = createTpsMeter(() => {});
   const context = { session_id: 'a', agent_id: 'main', turn_id: 'turn-a' };
   meter.observe(JSON.stringify({ type: 'item.started', ...context,
@@ -57,19 +57,34 @@ test('uses the ordinary KAP feed when no debug timing is available', () => {
   meter.observe(JSON.stringify({ type: 'turn.updated', ...context,
     step: { index: 1, started_at: '2026-12-04T00:00:00.600Z', ended_at: '2026-12-04T00:00:02Z',
       usage: { output: 45, input_other: 50, input_cache_creation: 30, input_cache_read: 120 } } }));
-  assert.equal(meter.sample('a').tps, 45);
-  assert.equal(meter.sample('a').estimated, true);
+  assert.equal(meter.sample('a').tokens, 45);
+  assert.equal(meter.sample('a').tps, undefined);
   assert.equal(meter.sample('a').firstTokenMs, 400);
   assert.equal(meter.sample('a').firstTokenEstimated, true);
   assert.equal(meter.sample('a').cacheHitRate, 60);
   meter.observe(JSON.stringify(completed({ time: '2026-12-04T00:00:02Z' })));
   assert.equal(meter.sample('a').tps, 30);
-  assert.equal(meter.sample('a').estimated, false);
   assert.equal(meter.sample('a').firstTokenMs, 400);
   assert.equal(meter.sample('a').cacheHitRate, 60);
   meter.observe(JSON.stringify(completed({ time: '2026-12-04T00:00:02Z', firstTokenMs: 256 })));
   assert.equal(meter.sample('a').firstTokenMs, 256);
   assert.equal(meter.sample('a').firstTokenEstimated, false);
+});
+
+test('never combines output and timing from separate debug items for the same step', () => {
+  const meter = createTpsMeter(() => {});
+  const output = completed({ output: 1190 });
+  const timing = completed({ itemId: 'other', stream: 92 });
+  delete output.item.debug.timing;
+  delete timing.item.debug.usage;
+  for (const event of [output, timing]) meter.observe(JSON.stringify(event));
+  assert.equal(meter.sample('a').tokens, 1190);
+  assert.equal(meter.sample('a').tps, undefined);
+  meter.clear();
+  meter.observe(JSON.stringify({ type: 'turns', session_id: 'a', agent_id: 'main',
+    turns: [{ turn_id: 'turn-a', items: [output.item, timing.item] }] }));
+  assert.equal(meter.sample('a').tokens, 1190);
+  assert.equal(meter.sample('a').tps, undefined);
 });
 
 test('distinguishes a cache miss from missing input metrics', () => {

@@ -53,6 +53,27 @@ function apiRepository({ repository }) {
 
 const githubHeaders = { accept: 'application/vnd.github+json', 'user-agent': 'kimi-code-xtools-updater' };
 
+class GitHubRateLimitError extends Error {
+  constructor(retryAt) {
+    super('GitHub API 请求已限流。');
+    this.retryAt = retryAt;
+  }
+}
+
+async function githubRequest(url, fetcher, signal) {
+  const response = await fetcher(url, { headers: githubHeaders, redirect: 'error', signal });
+  if (response.status !== 403 && response.status !== 429) return response;
+  const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
+  const retryAfter = response.headers.get('retry-after');
+  if (response.status === 403 && !exhausted && retryAfter === null) return response;
+  const now = Date.now();
+  const reset = exhausted ? Number(response.headers.get('x-ratelimit-reset')) * 1000 : 0;
+  const retry = /^\d+$/.test(retryAfter) ? now + Number(retryAfter) * 1000 : Date.parse(retryAfter ?? '');
+  const future = [reset, retry].filter((time) => time > now && Number.isFinite(new Date(time).getTime()));
+  await response.body?.cancel().catch(() => {});
+  throw new GitHubRateLimitError(future.length ? Math.max(...future) : now + 60_000);
+}
+
 function formalRelease(value, repository) {
   if (value?.draft || value?.prerelease) return null;
   if (!Number.isSafeInteger(value?.id) || value.id < 1 || typeof value.tag_name !== 'string' ||
@@ -70,12 +91,14 @@ function formalRelease(value, repository) {
 
 export async function latestRelease(config, { fetcher = fetch } = {}) {
   const repo = apiRepository(config);
-  const options = { headers: githubHeaders, redirect: 'error', signal: AbortSignal.timeout(15_000) };
+  const signal = AbortSignal.timeout(15_000);
   try {
-    const response = await fetcher(`${repo}/releases/latest`, options);
+    const response = await githubRequest(`${repo}/releases/latest`, fetcher, signal);
     if (response.ok) return formalRelease(await response.json(), config.repository);
-    if (response.status === 404 && (await fetcher(repo, options)).ok) return null;
-  } catch {}
+    if (response.status === 404 && (await githubRequest(repo, fetcher, signal)).ok) return null;
+  } catch (error) {
+    if (error instanceof GitHubRateLimitError) throw error;
+  }
   throw new Error('无法读取公开的 GitHub Release，请检查仓库和网络连接。');
 }
 
@@ -143,7 +166,7 @@ export async function downloadRelease(root, config, release, { fetcher = fetch, 
     const payload = join(directory, 'payload');
     const manifest = await readJson(join(directory, 'release.json'));
     const project = await readJson(join(payload, 'package.json'));
-    const target = await fetcher(`${repo}/commits/${release.tag}`, { headers: githubHeaders, redirect: 'error', signal });
+    const target = await githubRequest(`${repo}/commits/${release.tag}`, fetcher, signal);
     const commit = target.ok ? (await target.json()).sha : null;
     if (!/^[a-f0-9]{40}$/.test(commit) || manifest?.repository !== config.repository || manifest.commit !== commit ||
         manifest.release?.id !== release.id || manifest.release.tag !== release.tag || project?.name !== 'kimi-code-xtools' ||
@@ -214,11 +237,18 @@ export function automaticInstallation(config) {
 }
 
 function installDiscoveredRelease(config, status) {
-  return automaticInstallation(config) && ['available', 'installing'].includes(status?.phase);
+  return automaticInstallation(config) && (['available', 'installing'].includes(status?.phase) ||
+    (status?.phase === 'rate-limited' && Boolean(status.tag)));
+}
+
+function waitingForQuota(status) {
+  return status?.phase === 'rate-limited' && status.retryAt > Date.now();
 }
 
 function isDue(config, status) {
-  return installDiscoveredRelease(config, status) || (config?.enabled && Date.now() - (status?.checkedAt ?? 0) >= checkInterval);
+  if (waitingForQuota(status)) return false;
+  return installDiscoveredRelease(config, status) || (config?.enabled &&
+    (status?.phase === 'rate-limited' || Date.now() - (status?.checkedAt ?? 0) >= checkInterval));
 }
 
 export async function checkForRelease(stateDir, {
@@ -234,7 +264,7 @@ export async function checkForRelease(stateDir, {
     if (!config) return { phase: 'unconfigured' };
     const previous = await readJson(status) ?? {};
     if (!force && !config.enabled && !installDiscoveredRelease(config, previous)) return { phase: 'disabled' };
-    if (!force && !isDue(config, previous)) return previous;
+    if (waitingForQuota(previous) || (!force && !isDue(config, previous))) return previous;
     const checkedAt = Date.now();
     const stable = { installed: previous.installed, checkedAt };
     let release;
@@ -279,6 +309,10 @@ export async function checkForRelease(stateDir, {
     } catch (error) {
       const recovered = await recoverRelease(stateDir, config, installing).catch(() => null);
       if (recovered) return finish({ phase: 'installed', tag: recovered.tag, installed: recovered });
+      if (error instanceof GitHubRateLimitError) {
+        const tag = release?.tag ?? (installDiscoveredRelease(config, previous) ? previous.tag : undefined);
+        return finish({ phase: 'rate-limited', tag, retryAt: error.retryAt });
+      }
       return finish({ phase: 'failed', tag: release?.tag, reason: reasonOf(error) });
     }
   });
@@ -353,7 +387,7 @@ export async function releaseStatus(stateDir, build, loadedRepair) {
     delete check.reason;
   }
   return { configured: Boolean(config), enabled: Boolean(config?.enabled), autoInstall: automaticInstallation(config),
-    manualInstall: true, ...check, installed, readyRelease,
+    manualInstall: true, ...check, installed, installedVersion: entry?.revision && entry.version, readyRelease,
     ...await readRepairStatus(stateDir, build, loadedRepair) };
 }
 
@@ -422,7 +456,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const base = resolve(process.argv[2]);
     const mode = process.argv[3];
     const result = mode === 'repair' ? await checkForRepair(base, process.argv[4]) : await checkForRelease(base, { mode });
-    if (result.phase === 'failed') process.exitCode = 1;
+    if (['failed', 'rate-limited'].includes(result.phase)) process.exitCode = 1;
   } catch {
     process.exitCode = 1;
   }

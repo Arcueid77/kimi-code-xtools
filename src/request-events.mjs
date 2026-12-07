@@ -47,7 +47,10 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
     let compacted;
     for (const item of Array.isArray(turn.items) ? turn.items : []) {
       receipts(source, item, replay);
-      if (item?.debug) debug.set(item.step_index, item.debug);
+      if (item?.debug) {
+        const paired = stepMetrics(item.debug).stream !== undefined;
+        if (paired || !debug.get(item.step_index)?.paired) debug.set(item.step_index, { payload: item.debug, paired });
+      }
       if (item?.type === 'system' && item.kind === 'compaction') compacted = true;
       const at = outputAt(item);
       if (at !== undefined) content.set(item.step_index, Math.min(at, content.get(item.step_index) ?? at));
@@ -59,7 +62,7 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
         outcome: final ? outcome : outcomes.has(step.outcome) ? step.outcome : outcome,
         reason: final ? turn.end_reason : step.finish_reason, error: final ? problem(turn.error) : undefined,
         model: typeof step.model === 'string' ? step.model : undefined, compacted,
-        ...stepMetrics(debug.get(step.index), step, content.get(step.index)),
+        ...stepMetrics(debug.get(step.index)?.payload, step, content.get(step.index)),
       });
     }
   }

@@ -33,7 +33,7 @@ try {
   } else {
     const status = action === 'status' ? await releaseStatus(base) : await checkForRelease(base, { mode: action });
     console.log(JSON.stringify(status, null, 2));
-    if (status.phase === 'failed') process.exitCode = 1;
+    if (['failed', 'rate-limited'].includes(status.phase)) process.exitCode = 1;
   }
 } catch (error) {
   console.error(error.message);

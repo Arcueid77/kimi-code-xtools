@@ -1,8 +1,8 @@
 import { createPatchManager } from './patch-manager.mjs';
-import { firstResponse, inputTokens, outputSpeed, stepMetrics } from './request-metrics.mjs';
+import { firstResponse, inputTokens, requestSpeed, stepMetrics, timestamp } from './request-metrics.mjs';
 
-const meterEvents = new Set(['turns', 'item.started', 'item.ended', 'turn.updated', 'turns.removed']);
-const typeHint = /"type"\s*:\s*"(?:turns|item\.(?:started|ended)|turn\.updated|turns\.removed)"/;
+const meterEvents = new Set(['turns', 'item.started', 'item.ended', 'turn.updated', 'turn.ended', 'turns.removed']);
+const typeHint = /"type"\s*:\s*"(?:turns|item\.(?:started|ended)|turn\.(?:updated|ended)|turns\.removed)"/;
 const maxSessions = 64;
 const maxTrackedSteps = 128;
 const maxRequests = 24;
@@ -13,50 +13,41 @@ function cacheHitRate(usage) {
 }
 
 function makeSample(turnId, stepIndex, at, metrics) {
+  if (typeof turnId !== 'string' || !Number.isInteger(stepIndex)) return null;
   const { usage, stream, first, sentFirst } = metrics;
-  const tokens = usage?.output;
-  const streamMs = stream?.value;
-  const tps = outputSpeed(tokens, streamMs);
-  if (tps === undefined) return null;
+  const tokens = stream?.output ?? usage.output;
   const response = firstResponse(metrics);
+  const cache = cacheHitRate(usage);
+  if (tokens === undefined && !response && cache === undefined) return null;
   return {
-    turnId, stepIndex, at, tokens, streamMs, tps, estimated: stream.estimated,
+    turnId, stepIndex, at, tokens, streamMs: stream?.value, tps: requestSpeed(stream),
     first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated, firstKind: response?.kind,
-    cacheHitRate: cacheHitRate(usage),
+    cacheHitRate: cache,
   };
 }
 
-function exactSample(item, turnId, time) {
-  return makeSample(turnId, item?.step_index, Date.parse(time ?? item?.created_at) || 0, stepMetrics(item?.debug));
-}
-
-function estimateSample(turnId, step, start) {
-  const end = Date.parse(step?.ended_at);
-  return makeSample(turnId, step?.index, end, stepMetrics(undefined, step, start));
+function itemSample(item, turnId, time) {
+  return makeSample(turnId, item.step_index, timestamp(time ?? item.created_at) ?? 0, stepMetrics(item.debug));
 }
 
 function contentTime(item) {
   return item?.type === 'assistant_message' || item?.type === 'reasoning' ? Date.parse(item.created_at) : NaN;
 }
 
-function samplesInTurn(turn) {
+function* samplesInTurn(turn) {
   const items = Array.isArray(turn.items) ? turn.items : [];
   const steps = Array.isArray(turn.steps) ? turn.steps : [];
   const byIndex = new Map(steps.map((step) => [step.index, step]));
-  const samples = new Map();
   const starts = new Map();
   for (const item of items) {
-    const exact = exactSample(item, turn.turn_id, byIndex.get(item.step_index)?.ended_at ?? turn.ended_at);
-    if (exact) samples.set(item.step_index, exact);
+    if (item?.debug) yield itemSample(item, turn.turn_id, byIndex.get(item.step_index)?.ended_at ?? turn.ended_at);
     const start = contentTime(item);
     if (Number.isFinite(start)) starts.set(item.step_index, Math.min(start, starts.get(item.step_index) ?? start));
   }
   for (const step of steps) {
-    if (samples.has(step.index)) continue;
-    const estimate = estimateSample(turn.turn_id, step, starts.get(step.index));
-    if (estimate) samples.set(step.index, estimate);
+    const at = timestamp(step.ended_at ?? turn.ended_at);
+    if (at !== undefined) yield makeSample(turn.turn_id, step.index, at, stepMetrics(undefined, step, starts.get(step.index)));
   }
-  return samples.values();
 }
 
 export function createTpsMeter(onChange) {
@@ -69,16 +60,17 @@ export function createTpsMeter(onChange) {
     const index = history.findIndex((known) => known.turnId === sample.turnId && known.stepIndex === sample.stepIndex);
     if (index !== -1) {
       const previous = history[index];
-      const preferred = previous.estimated && !sample.estimated ? sample : previous;
+      const preferred = sample.tps !== undefined || previous.tps === undefined ? sample : previous;
       const other = preferred === previous ? sample : previous;
       const first = other.first && (!preferred.first || (preferred.first.estimated && !other.first.estimated))
         ? other.first : preferred.first;
       const sentFirst = preferred.sentFirst ?? other.sentFirst;
       const response = firstResponse({ first, sentFirst });
-      const rate = preferred.cacheHitRate ?? other.cacheHitRate;
-      if (preferred === previous && first === previous.first && sentFirst === previous.sentFirst && rate === previous.cacheHitRate) return;
-      history[index] = { ...preferred, first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated,
-        firstKind: response?.kind, cacheHitRate: rate };
+      const merged = { ...preferred, at: Math.max(previous.at, sample.at), tokens: preferred.tokens ?? other.tokens,
+        first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated,
+        firstKind: response?.kind, cacheHitRate: preferred.cacheHitRate ?? other.cacheHitRate };
+      if (JSON.stringify(merged) === JSON.stringify(previous)) return;
+      history[index] = merged;
     } else {
       if (history.length === maxRequests && sample.at < history[0].at) return;
       history.push(sample);
@@ -118,13 +110,15 @@ export function createTpsMeter(onChange) {
 
       if (event.type === 'item.started' || event.type === 'item.ended') {
         noteContent(sessionId, event.turn_id, event.item);
-        if (event.type === 'item.ended') record(sessionId, exactSample(event.item, event.turn_id, event.event_created_at));
+        if (event.type === 'item.ended' && event.item?.debug) record(sessionId, itemSample(event.item, event.turn_id, event.event_created_at));
       } else if (event.type === 'turn.updated' && event.step) {
-        // Normal conversations omit the optional request debug fields. Use the
-        // first visible model output and the engine's step-end timestamp instead.
+        const at = timestamp(event.step.ended_at);
+        if (at === undefined) return;
         const key = `${sessionId}\0${event.turn_id}\0${event.step.index}`;
-        record(sessionId, estimateSample(event.turn_id, event.step, starts.get(key)));
+        record(sessionId, makeSample(event.turn_id, event.step.index, at, stepMetrics(undefined, event.step, starts.get(key))));
         starts.delete(key);
+      } else if (event.type === 'turn.ended' && event.turn) {
+        for (const sample of samplesInTurn(event.turn)) record(sessionId, sample);
       } else if (event.type === 'turns' && Array.isArray(event.turns)) {
         for (const turn of event.turns.slice(-maxRequests)) for (const sample of samplesInTurn(turn)) record(sessionId, sample);
       } else if (event.type === 'turns.removed') {

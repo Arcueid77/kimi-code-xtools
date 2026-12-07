@@ -30,7 +30,7 @@ A multi-host workspace and diagnostic toolkit for Kimi Code Desktop, with a Wind
 | File previews | Open file and line references in replies. Use **Ctrl+F / Command+F** to search the preview. Return to your reading position when switching back to a tab. |
 | Projects and sessions | Project headers show counts for running sessions and sessions waiting for input. Drag regular sessions within a project, or use **Alt+↑ / Alt+↓**. The reset button on the project row restores recent-activity order. |
 
-TPS uses the output token count and streaming duration of the latest model request. The `≈` prefix indicates that the duration was estimated from session events. Chats without a sample show `— TPS`.
+TPS uses the output token count and measured streaming duration reported together for one model request. When measured timing is unavailable, the display shows `— TPS` and retains any recorded token count and first-response time. The `≈` prefix marks first-response estimates from session events. Trends use measured samples only.
 
 Request history retains up to 5,000 records from the past 30 days. Totals show known tokens and the number of samples with complete fields. First response from call start, first response from send time, and estimates each have their own timing basis.
 

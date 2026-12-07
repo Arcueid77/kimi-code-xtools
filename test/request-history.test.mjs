@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createRequestHistory } from '../scripts/request-history.mjs';
 import { createRequestObserver } from '../src/request-events.mjs';
-import { exportRequests, filterRequests, requestTrends, summarizeRequests } from '../src/request-page.mjs';
+import { exportRequests, filterRequests, requestTrendBuckets, requestTrends, summarizeRequests } from '../src/request-page.mjs';
+import { formatTps, requestSpeed } from '../src/request-metrics.mjs';
+import { createTpsMeter } from '../src/tps.mjs';
 import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 import { createQuotaTracker, quotaWindows } from '../src/quota-card.mjs';
 
@@ -92,6 +94,82 @@ test('does not mix sent-only timings, observed estimates, or incomplete token se
   assert.equal(requestTrends(rows).streams[0].speed, 40);
   assert.equal(JSON.parse(exportRequests(rows, 'json')).records[0].usage.input_cache_read, null);
   assert.match(exportRequests([{ ...sent, project: '=formula()' }], 'csv'), /'\=formula\(\)/);
+});
+
+test('shows TPS only for the measured pair in live, replayed and stored records', async (t) => {
+  const parent = await realpath(tmpdir());
+  const base = await mkdtemp(join(parent, 'xtools-streaming-'));
+  t.after(async () => { if (dirname(base) === parent && await realpath(base) === base) await rm(base, { recursive: true }); });
+  const now = Date.parse('2026-12-07T00:00:10Z');
+  const records = [];
+  const observer = createRequestObserver((entry) => records.push(entry), () => ({ account: 'local' }));
+  const meter = createTpsMeter(() => {});
+  const replay = createTpsMeter(() => {});
+  const context = { session_id: 's', agent_id: 'main' };
+  const send = (event) => {
+    const message = JSON.stringify({ ...context, ...event });
+    observer.observe(message);
+    meter.observe(message);
+  };
+  const cases = [[548, 104], [1190, 92], [100, 2000]];
+  for (const [index, [output, interval]] of cases.entries()) {
+    const start = now - 10_000 + index * 3000;
+    const started_at = new Date(start).toISOString();
+    const created_at = new Date(start + 400).toISOString();
+    const ended_at = new Date(start + 400 + interval).toISOString();
+    const turn_id = 'turn-' + index;
+    const item = { type: 'assistant_message', step_index: 1, created_at };
+    const step = { index: 1, started_at, ended_at, outcome: 'completed', usage: { output } };
+    send({ type: 'item.started', turn_id, item });
+    if (index === 2) {
+      item.debug = { usage: { output }, timing: { stream_ms: interval, first_token_ms: 300 } };
+      send({ type: 'item.ended', turn_id, event_created_at: ended_at, item });
+    }
+    send({ type: 'turn.updated', turn_id, step });
+    replay.observe(JSON.stringify({ ...context, type: 'turns', turns: [{ turn_id, items: [item], steps: [step] }] }));
+  }
+  const live = meter.history('s');
+  assert.deepEqual(live.map((row) => [row.tokens, row.tps, row.firstTokenMs, row.firstTokenEstimated]),
+    [[100, 50, 300, false], [1190, undefined, 400, true], [548, undefined, 400, true]]);
+  assert.deepEqual(replay.history('s'), live);
+  assert.deepEqual(live.map((row) => formatTps(row.tps, 'zh')), ['50', '—', '—']);
+
+  const ledger = createRequestHistory(base, () => now);
+  await ledger.append(records);
+  const history = await createRequestHistory(base, () => now).read('local');
+  assert.deepEqual(history.map((row) => [row.usage.output, requestSpeed(row.stream), row.first.value, row.first.estimated]),
+    [[100, 50, 300, false], [1190, undefined, 400, true], [548, undefined, 400, true]]);
+  assert.deepEqual(requestTrends(history).streams, [{ kind: 'attempt-stream', count: 1, speed: 50 }]);
+  assert.deepEqual(requestTrends(history).first.map(({ count }) => count), [1, 0]);
+  assert.deepEqual(requestTrendBuckets(history.slice(1), 1, now), []);
+  assert.equal(JSON.parse(exportRequests(history, 'json')).records[0].stream.output, 100);
+});
+
+test('legacy or separately reported counters and timings do not form a persisted pair', async (t) => {
+  const parent = await realpath(tmpdir());
+  const base = await mkdtemp(join(parent, 'xtools-legacy-streaming-'));
+  t.after(async () => { if (dirname(base) === parent && await realpath(base) === base) await rm(base, { recursive: true }); });
+  const now = 1000;
+  const row = { account: 'local', device: null, kind: 'step', session: 's', agent: 'main', step: 1, at: now };
+  await writeFile(join(base, 'requests.json'), JSON.stringify({ version: 1, rows: [{
+    ...row, turn: 'legacy', usage: { output: 548 }, usageSources: { output: 'debug' }, timings: { stream_ms: 104 },
+    first: { kind: 'observed-first', value: 400, estimated: true },
+    stream: { kind: 'attempt-stream', value: 104, estimated: false },
+  }] }));
+  const ledger = createRequestHistory(base, () => now);
+  const records = [];
+  const observer = createRequestObserver((entry) => records.push(entry), () => ({ account: 'local' }));
+  const items = [
+    { step_index: 1, debug: { usage: { output: 1190 } } },
+    { step_index: 1, debug: { timing: { stream_ms: 92 } } },
+  ];
+  for (const item of items) observer.observe(JSON.stringify({ type: 'item.ended', session_id: 's', agent_id: 'main', turn_id: 'split', item }));
+  await ledger.append(records);
+  const history = await ledger.read('local');
+  assert.deepEqual(history.map((entry) => [entry.usage.output, entry.timings.stream_ms, entry.stream]),
+    [[548, 104, undefined], [1190, 92, undefined]]);
+  assert.equal(history[0].first.estimated, true);
+  assert.equal(requestTrends(history).streams[0].count, 0);
 });
 
 test('clears quota on space switch, ignores late replies and aborts when hidden', async () => {

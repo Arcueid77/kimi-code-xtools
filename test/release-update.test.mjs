@@ -13,7 +13,7 @@ import { downloadRelease, checkForRelease, checkForRepair, githubOrigin, latestR
   startReleaseMonitor } from '../scripts/release-updater.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
-import { bridgeRequest, liveBridge, readJson, updateDirectory, writeJson } from '../scripts/update-state.mjs';
+import { bridgeRequest, liveBridge, readJson, rendererBuild, updateDirectory, writeJson } from '../scripts/update-state.mjs';
 
 const original = '<title>Kimi Code</title><script type="module" src="/assets/main-example.js"></script>';
 const origin = githubOrigin('https://github.com/fixture/kimi-code-xtools.git');
@@ -76,6 +76,81 @@ test('discovers the public Release and Windows package digest over HTTPS', async
   assert.deepEqual(result, { ...release, tag, asset: { url, size: 30, sha256 } });
   assert.deepEqual(lookups, ['https://api.github.com/repos/fixture/kimi-code-xtools/releases/latest']);
   assert.equal(await latestRelease(origin, { fetcher: async () => Response.json({ prerelease: true }) }), null);
+});
+
+test('honors GitHub rate-limit headers and keeps other forbidden responses distinct', async () => {
+  const reset = Math.ceil(Date.now() / 1000) + 300;
+  const rateLimit = { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(reset) };
+  const retryAfter = new Date((reset + 60) * 1000);
+  for (const [status, headers, retryAt] of [
+    [403, rateLimit, reset * 1000],
+    [403, { ...rateLimit, 'Retry-After': retryAfter.toUTCString() }, retryAfter.getTime()],
+    [429, { ...rateLimit, 'Retry-After': '1' }, reset * 1000],
+  ]) {
+    const fetcher = async () => new Response(null, { status, headers });
+    await assert.rejects(latestRelease(origin, { fetcher }), { retryAt });
+  }
+  const before = Date.now();
+  await assert.rejects(latestRelease(origin, { fetcher: async (url) => url.endsWith('/releases/latest')
+    ? new Response(null, { status: 404 })
+    : new Response(null, { status: 429, headers: { 'Retry-After': '75' } }),
+  }), (error) => error.retryAt >= before + 75_000 && error.retryAt <= Date.now() + 75_000);
+  await assert.rejects(latestRelease(origin, {
+    fetcher: async () => new Response(null, { status: 429, headers: { 'Retry-After': 'invalid' } }),
+  }), (error) => error.retryAt >= before + 60_000 && error.retryAt <= Date.now() + 60_000);
+  await assert.rejects(latestRelease(origin, {
+    fetcher: async () => new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '1' } }),
+  }), (error) => !error.retryAt && /网络连接/.test(error.message));
+});
+
+test('retains the installed version and resumes scheduled discovery when GitHub quota resets', async (context) => {
+  const { directory, app, base, updates } = await fixture(context);
+  const statusPath = join(updates, 'status.json');
+  await writeJson(join(updates, 'config.json'), { ...origin, app, enabled: true, autoInstall: false });
+  runDesktop('install', app, { releaseId: '41' });
+  const entry = rendererBuild(await readFile(join(app, 'index.html'), 'utf8'));
+  assert.ok(entry.version);
+  const installed = { app, repository: origin.repository, id: '41', tag: 'v' + entry.version, revision: entry.revision };
+  await writeJson(statusPath, { phase: 'installed', installed });
+  const reset = Math.ceil(Date.now() / 1000) + 120;
+  const limited = await checkForRelease(base, { mode: 'check', checkout: assert.fail, lookup: (config) => latestRelease(config, {
+    fetcher: async () => new Response(null, { status: 403,
+      headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(reset) } }),
+  }) });
+  assert.equal(limited.phase, 'rate-limited');
+  assert.equal(limited.retryAt, reset * 1000);
+  assert.deepEqual(limited.installed, installed);
+  const shown = await releaseStatus(base);
+  assert.equal(shown.installedVersion, entry.version);
+  assert.equal(shown.readyRelease, installed.id);
+  assert.equal(shown.phase, 'rate-limited');
+  assert.equal((await checkForRelease(base, { mode: 'check', lookup: assert.fail })).retryAt, limited.retryAt);
+  assert.equal((await checkForRelease(base, { mode: 'install', lookup: assert.fail })).phase, 'rate-limited');
+
+  const tag = 'v1.2.0';
+  const worker = join(directory, 'quota-reset-worker.mjs');
+  const observed = join(directory, 'worker-started');
+  await writeFile(worker, `import { writeFile } from 'node:fs/promises';
+import { checkForRelease, latestRelease } from ${JSON.stringify(updateModule)};
+await writeFile(${JSON.stringify(observed)}, 'started');
+await checkForRelease(process.argv[2], { lookup: (config) => latestRelease(config, {
+  fetcher: async () => Response.json({ id: 42, tag_name: ${JSON.stringify(tag)}, published_at: ${JSON.stringify(release.publishedAt)} }),
+}) });`);
+  const stop = startReleaseMonitor(base, worker, 50);
+  try {
+    await delay(150);
+    await assert.rejects(readFile(observed), { code: 'ENOENT' });
+    await writeJson(statusPath, { ...limited, retryAt: Date.now() - 1 });
+    const result = await until(async () => {
+      const status = await releaseStatus(base);
+      return status.phase === 'available' && status;
+    });
+    assert.equal(result.tag, tag);
+    assert.equal(result.retryAt, undefined);
+    assert.equal(result.installedVersion, entry.version);
+    assert.deepEqual(result.installed, installed);
+  } finally { stop(); }
+  await until(() => readFile(join(updates, 'check.pid')).then(() => false, (error) => error.code === 'ENOENT'));
 });
 
 test('keeps a newer renderer when an older tag becomes the latest Release', async (context) => {
@@ -185,17 +260,27 @@ test('keeps periodic discovery and installing a discovered release independent',
   assert.equal(manualCheck.reason, 'fixture install attempt');
 });
 
-test('uses a checked package in an isolated directory and rejects a damaged download', async (context) => {
-  const { directory } = await fixture(context);
+test('manual discovery installs a checked package with scheduled checks off and rejects a damaged download', async (context) => {
+  const { directory, app, base, updates } = await fixture(context);
+  const config = { ...origin, app, enabled: false, autoInstall: true };
+  await writeJson(join(updates, 'config.json'), config);
   const tag = 'v1.2.0';
   const bytes = Buffer.from('fixture installer bytes');
   const commit = 'b'.repeat(40);
   const url = `https://github.com/${origin.repository}/releases/download/${tag}/kimi-code-xtools-${tag}-windows-x64.zip`;
-  const published = { ...release, tag, asset: { url, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } };
-  const fetcher = async (address) => address === url ? new Response(bytes) : Response.json({ sha: commit });
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const published = { ...release, tag, asset: { url, size: bytes.length, sha256 } };
+  const target = `https://api.github.com/repos/${origin.repository}/commits/${tag}`;
+  const fetcher = async (address) => {
+    if (address === url) return new Response(bytes);
+    if (address === target) return Response.json({ sha: commit });
+    assert.equal(address, `https://api.github.com/repos/${origin.repository}/releases/latest`);
+    return Response.json({ id: Number(release.id), tag_name: tag, published_at: release.publishedAt,
+      assets: [{ browser_download_url: url, state: 'uploaded', size: bytes.length, digest: `sha256:${sha256}` }] });
+  };
   const names = ['release.json', 'payload/scripts/desktop.mjs'];
   let extracted = false;
-  const checked = await downloadRelease(join(directory, 'candidates'), origin, published, { fetcher, run: async (_program, args, options) => {
+  const run = async (_program, args, options) => {
     if (args[0] === '-tf') return { stdout: names.join('\n') };
     if (args[0] === '-tvf') return { stdout: names.map((name) => `-rw-rw-r-- ${name}`).join('\n') };
     assert.equal(args[0], '-xf');
@@ -205,12 +290,34 @@ test('uses a checked package in an isolated directory and rejects a damaged down
     await writeJson(join(options.cwd, 'release.json'), { repository: origin.repository, commit, release: { id: release.id, tag } });
     await writeJson(join(options.cwd, 'payload', 'package.json'), { name: 'kimi-code-xtools', version: '1.2.0', xtoolsReleaseProtocol: 1 });
     await writeJson(join(options.cwd, 'payload', 'node_modules', 'ws', 'package.json'), { name: 'ws' });
-  } });
-  assert.equal(checked.commit, commit);
+  };
+  assert.equal((await checkForRelease(base, { lookup: assert.fail })).phase, 'disabled');
+  assert.equal((await releaseStatus(base)).readyRelease, undefined);
+  const checked = await checkForRelease(base, {
+    mode: 'check', lookup: (config) => latestRelease(config, { fetcher }),
+    checkout: (root, config, release) => downloadRelease(root, config, release, { fetcher, run }),
+    install: (_base, _config, release, candidate, { manual }) => {
+      assert.equal(manual, false);
+      assert.equal(candidate.commit, commit);
+      return installWindowsDesktop(app, { base, release: 'auto', startup: { register() {} },
+        applyRenderer: (path, info) => runDesktop('install', path, { ...info, releaseId: release.id }),
+      });
+    },
+  });
+  assert.equal(checked.phase, 'installed', checked.reason);
+  assert.equal(checked.installed.commit, commit);
+  assert.equal((await releaseStatus(base)).readyRelease, release.id);
+  assert.deepEqual(await readJson(join(updates, 'config.json')), config);
   assert.ok(extracted);
   await assert.rejects(downloadRelease(join(directory, 'candidates'), origin, published, {
     fetcher: async () => new Response(Buffer.alloc(bytes.length)), run: assert.fail,
   }), /SHA-256/);
+  const reset = Math.ceil(Date.now() / 1000) + 300;
+  await assert.rejects(downloadRelease(join(directory, 'candidates'), origin, published, {
+    run, fetcher: async (address) => address === target
+      ? new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(reset) } })
+      : fetcher(address),
+  }), { retryAt: reset * 1000 });
 });
 
 test('keeps the original entry and restarts the old helper when the installation fails', async (context) => {
