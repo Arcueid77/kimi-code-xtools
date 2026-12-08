@@ -2,6 +2,7 @@ import { featurePreset, normalizeFeatures } from './feature-config.mjs';
 import { createFeatureRuntime, prepareRemoteStartup } from './feature-runtime.mjs';
 import { createPatchManager } from './patch-manager.mjs';
 import { readSafetyMarker } from './local-control.mjs';
+import { readNativeWorkspaceOrder } from './remote-workspace-order.mjs';
 
 const active = Symbol.for('kimi-code-xtools.runtime');
 
@@ -44,7 +45,7 @@ export async function installRuntime(window, boot = {}, css) {
     },
   };
   window[active] = controller;
-  const preparation = {};
+  const preparation = { nativeWorkspaceOrder: readNativeWorkspaceOrder(window) };
   if (boot.runtime) {
     // Track constructors from document start. Frames delivered before the runtime
     // subscribes are outside the observed set.
