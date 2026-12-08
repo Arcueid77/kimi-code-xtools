@@ -1,7 +1,12 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const execute = promisify(execFile);
 
 export function updateDirectory(stateDir) {
   return join(stateDir, 'updates');
@@ -39,37 +44,127 @@ export function writeJson(path, value) {
   return writeAtomic(path, JSON.stringify(value, null, 2) + '\n');
 }
 
-export async function acquireProcessLock(path) {
-  await mkdir(dirname(path), { recursive: true });
-  let handle;
+async function readLock(path) {
+  const file = await open(path, 'r').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!file) return undefined;
   try {
-    handle = await open(path, 'wx', 0o600);
+    const text = await file.readFile('utf8');
+    const value = Number(text);
+    const pid = Number.isSafeInteger(value) && value > 0 ? value : undefined;
+    return { pid, text, stamp: await file.stat({ bigint: true }) };
+  } finally {
+    await file.close();
+  }
+}
+
+async function lockOwnerState({ pid, stamp }) {
+  if (!pid) return Date.now() - Number(stamp.mtimeMs) >= 30_000 ? 'stale' : 'unverified';
+  try {
+    process.kill(pid, 0);
   } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const observed = await readFile(path, 'utf8').catch(() => '');
-    const pid = Number(observed);
-    if (Number.isSafeInteger(pid) && pid > 0) {
+    return error.code === 'ESRCH' ? 'stale' : 'unverified';
+  }
+  if (process.platform !== 'win32' || pid === process.pid) return 'active';
+
+  // Keep the numeric PID format for older installers. A process born after the
+  // record was written cannot be its owner, even when the PID still exists.
+  try {
+    const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '$p = Get-Process -Id ' + pid + ' -ErrorAction Stop; [Console]::Write([DateTimeOffset]::new($p.StartTime).ToUnixTimeMilliseconds())',
+    ], { windowsHide: true, timeout: 4_000, maxBuffer: 4_096 });
+    if (/^\d+$/.test(stdout.trim())) return BigInt(stdout.trim()) * 1_000_000n > stamp.mtimeNs ? 'stale' : 'active';
+  } catch {}
+  return 'unverified';
+}
+
+export async function inspectProcessLock(path) {
+  try {
+    const record = await readLock(path);
+    return record ? { pid: record.pid, state: await lockOwnerState(record) } : { state: 'absent' };
+  } catch {
+    return { state: 'unverified' };
+  }
+}
+
+async function reserveWindowsLock(path) {
+  const hash = createHash('sha256').update(path.toLowerCase()).digest('hex');
+  const address = '\\\\.\\pipe\\kimi-code-xtools-lock-' + hash;
+  const server = createServer((connection) => connection.destroy());
+  try {
+    await new Promise((ready, reject) => {
+      server.once('error', reject);
+      server.listen(address, () => {
+        server.off('error', reject);
+        ready();
+      });
+    });
+  } catch (error) {
+    if (error.code !== 'EADDRINUSE') throw error;
+    return undefined;
+  }
+  server.unref();
+  return () => new Promise((done) => server.close(done));
+}
+
+const sameFile = (left, right) => left.dev === right.dev && left.ino === right.ino;
+
+async function claimLock(path) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const file = await open(path, 'wx', 0o600).catch((error) => {
+      if (error.code !== 'EEXIST') throw error;
+    });
+    if (file) {
       try {
-        process.kill(pid, 0);
-        return undefined;
-      } catch (failure) {
-        if (failure.code !== 'ESRCH') return undefined;
+        try {
+          await file.writeFile(String(process.pid));
+          return await file.stat({ bigint: true });
+        } finally {
+          await file.close();
+        }
+      } catch (error) {
+        await unlink(path).catch(() => {});
+        throw error;
       }
-    } else {
-      const record = await stat(path).catch(() => null);
-      if (!record || Date.now() - record.mtimeMs < 30_000) return undefined;
     }
-    if (await readFile(path, 'utf8').catch(() => null) !== observed) return undefined;
-    await unlink(path);
-    return acquireProcessLock(path);
+    const observed = await readLock(path);
+    if (!observed) continue;
+    if (await lockOwnerState(observed) !== 'stale') return undefined;
+    const current = await readLock(path);
+    if (!current) continue;
+    if (current.text !== observed.text || !sameFile(current.stamp, observed.stamp) ||
+        current.stamp.mtimeNs !== observed.stamp.mtimeNs) return undefined;
+    await unlink(path).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
   }
+  return undefined;
+}
+
+export async function acquireProcessLock(path) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  path = join(await realpath(dirname(path)), basename(path));
+  // A Windows pipe is exclusive and disappears when its owner exits. Hold it
+  // across legacy lock reclamation, creation and release.
+  const releasePipe = process.platform === 'win32' ? await reserveWindowsLock(path) : undefined;
+  if (process.platform === 'win32' && !releasePipe) return undefined;
+  let owner;
   try {
-    try { await handle.writeFile(String(process.pid)); } finally { await handle.close(); }
-    return () => unlink(path).catch(() => {});
-  } catch (error) {
-    await unlink(path).catch(() => {});
-    throw error;
+    owner = await claimLock(path);
+  } finally {
+    if (!owner) await releasePipe?.();
   }
+  if (!owner) return undefined;
+  let released;
+  return () => released ??= (async () => {
+    try {
+      const record = await readLock(path).catch(() => undefined);
+      if (record?.pid === process.pid && sameFile(record.stamp, owner)) await unlink(path).catch(() => {});
+    } finally {
+      await releasePipe?.();
+    }
+  })();
 }
 
 export async function withProcessLock(path, work) {

@@ -1,6 +1,7 @@
 import { icon, nativeInstances } from './native-ui.mjs';
 
-const selectedFileTab = '.ptb-tab-main[aria-selected="true"][data-tab-id]';
+const selectedTab = '.ptb-tab-main[aria-selected="true"][data-tab-id]';
+const diffPanels = '.global-preview.open .pt-body :is(.changes-pane.panel-file-head, .td.panel-file-head)';
 const words = {
   zh: { find: '在文件中查找', previous: '上一处', next: '下一处', close: '关闭查找', empty: '无匹配' },
   en: { find: 'Find in file', previous: 'Previous match', next: 'Next match', close: 'Close find', empty: 'No matches' },
@@ -40,17 +41,22 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
   const positions = new Map();
   const highlights = window.CSS?.highlights;
   let current;
-  let anchor;
   let trigger;
   let bar;
   let triggerView;
   let barView;
-  let opened = false;
-  let pointerInPreview = false;
+  let textObserver;
+  let focusableBody;
+  let openedFor;
+  let pointerPanel;
   let tabRequest;
   let query = '';
   let matches = [];
   let selected = 0;
+
+  function isOpen() {
+    return Boolean(current && openedFor === current.kind);
+  }
 
   function drawControls() {
     triggerView?.update();
@@ -63,10 +69,11 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
     matches = [];
   }
 
-  function revealMatch() {
+  function highlightMatch(scroll) {
     if (!matches.length || !current) return;
     const range = matches[selected];
     highlights?.set('xtools-preview-current', new window.Highlight(range));
+    if (!scroll) return;
     const area = current.body.getBoundingClientRect();
     const match = range.getBoundingClientRect();
     if (match.top < area.top || match.bottom > area.bottom) {
@@ -77,15 +84,16 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
     }
   }
 
-  function search(value, scroll = true) {
+  function search(value, scroll = true, index = 0) {
     query = value;
     clearHighlights();
     selected = 0;
-    if (opened && query && current) {
+    if (isOpen() && query) {
       matches = collectRanges(current.body, query);
       if (matches.length) {
+        selected = Math.min(index, matches.length - 1);
         highlights.set('xtools-preview-matches', new window.Highlight(...matches.slice(0, 5_000)));
-        if (scroll) revealMatch();
+        highlightMatch(scroll);
       }
     }
     drawControls();
@@ -94,17 +102,18 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
   function step(delta) {
     if (!matches.length) return;
     selected = (selected + delta + matches.length) % matches.length;
-    revealMatch();
+    highlightMatch(true);
     drawControls();
   }
 
   function setOpen(value) {
-    opened = value;
+    openedFor = value ? current.kind : undefined;
     if (value) {
       search(query);
+      const openedBar = bar;
       window.requestAnimationFrame(() => {
-        if (!opened || scope.signal.aborted) return;
-        const input = bar?.querySelector('input');
+        if (!isOpen() || bar !== openedBar || scope.signal.aborted) return;
+        const input = openedBar.querySelector('input');
         input?.focus();
         input?.select();
       });
@@ -116,6 +125,10 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
   }
 
   function removeControls() {
+    textObserver?.disconnect();
+    textObserver = undefined;
+    if (focusableBody?.getAttribute('tabindex') === '0') focusableBody.removeAttribute('tabindex');
+    focusableBody = undefined;
     barView?.dispose();
     triggerView?.dispose();
     bar?.remove();
@@ -124,22 +137,21 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
     clearHighlights();
   }
 
-  function mountControls(root) {
+  function mountControls({ root, body, content, kind }) {
     const actions = root.querySelector('.panel-file-head-actions');
-    const content = root.querySelector('.fp-content');
     if (!actions || !content || !highlights || typeof window.Highlight !== 'function') return;
     trigger = document.createElement('span');
     trigger.className = 'xtools-preview-trigger';
     actions.prepend(trigger);
     triggerView = nativeUi.mount(trigger, (api) => api.vnode(api.IconButton ?? api.Button, {
       size: 'xs', variant: 'ghost', label: words[language()].find, 'aria-label': words[language()].find,
-      tooltip: words[language()].find + ' (Ctrl+F)', 'aria-expanded': opened, onClick: () => setOpen(!opened),
+      tooltip: words[language()].find + ' (Ctrl+F)', 'aria-expanded': isOpen(), onClick: () => setOpen(!isOpen()),
     }, { default: () => icon(api, 'search') ?? '⌕' }));
     bar = document.createElement('div');
     bar.className = 'xtools-preview-find';
     content.before(bar);
     barView = nativeUi.mount(bar, (api) => {
-      bar.hidden = !opened;
+      bar.hidden = !isOpen();
       const copy = words[language()];
       const h = api.vnode;
       const button = (name, symbol, action, disabled = false) => h(api.Button, {
@@ -155,18 +167,27 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
         button(copy.close, '×', () => setOpen(false)),
       ]);
     });
+    if (kind !== 'preview' && !body.hasAttribute('tabindex')) {
+      body.setAttribute('tabindex', '0');
+      focusableBody = body;
+    }
+    // Syntax highlighting replaces the text nodes that the CSS ranges point to.
+    textObserver = new window.MutationObserver(scope.guard(() => {
+      if (current?.body === body && body.isConnected && isOpen() && query) search(query, false, selected);
+    }));
+    textObserver.observe(body, { childList: true, characterData: true, subtree: true });
   }
 
   function remember() {
-    if (!current?.body.isConnected || !current.key || activeSession() !== current.session ||
-        app.querySelector(selectedFileTab)?.dataset.tabId !== current.tabId) return;
+    if (current?.kind !== 'preview' || !current.body.isConnected || !current.key || activeSession() !== current.session ||
+        app.querySelector(selectedTab)?.dataset.tabId !== current.tabId) return;
     positions.delete(current.key);
     positions.set(current.key, { top: current.body.scrollTop, left: current.body.scrollLeft });
     if (positions.size > 256) positions.delete(positions.keys().next().value);
   }
 
   scope.listen(app, 'pointerdown', (event) => {
-    pointerInPreview = Boolean(current?.root.contains(event.target));
+    pointerPanel = current?.root.contains(event.target) ? current.root : undefined;
   }, true);
   scope.listen(app, 'click', (event) => {
     const tab = event.target.closest?.('.ptb-tab-main[data-tab-id]');
@@ -179,66 +200,94 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
   }, true);
   scope.listen(app, 'scroll', (event) => { if (current?.body === event.target) remember(); }, true);
   scope.listen(window, 'keydown', (event) => {
-    if (event.isComposing || !current || !barView) return;
+    if (event.isComposing || event.defaultPrevented || !current?.body.isConnected || !barView) return;
     const target = event.target;
-    if (target.matches?.(selectedFileTab) && !event.altKey && !event.ctrlKey && !event.metaKey &&
+    const activeTab = app.querySelector(selectedTab);
+    if (activeTab?.dataset.tabId !== current.tabId) return;
+    if (target === activeTab && !event.altKey && !event.ctrlKey && !event.metaKey &&
         ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       remember();
       tabRequest = { from: target.dataset.tabId, session: activeSession() };
     }
-    const fileFocused = current.root.contains(target) ||
-      (target === document.body && pointerInPreview) || target.matches?.(selectedFileTab);
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f' && fileFocused) {
+    const focused = current.root.contains(target) ||
+      (target === document.body && pointerPanel === current.root) || target === activeTab;
+    if (!focused) return;
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
       event.preventDefault();
       event.stopImmediatePropagation();
       setOpen(true);
-    } else if (opened && bar.contains(target) && ['Enter', 'Escape'].includes(event.key)) {
-      if (event.key === 'Enter' && !target.matches('input')) return;
+    } else if (isOpen() && (event.key === 'Escape' || (event.key === 'Enter' &&
+        ((current.kind !== 'preview' && target === current.body) || (bar.contains(target) && target.matches('input')))))) {
       event.preventDefault();
-      event.stopPropagation();
+      event.stopImmediatePropagation();
       if (event.key === 'Escape') setOpen(false);
       else step(event.shiftKey ? -1 : 1);
     }
   }, true);
   scope.own(removeControls);
 
-  return function render() {
-    const tabId = app.querySelector(selectedFileTab)?.dataset.tabId;
+  function activeFile() {
+    const tabId = app.querySelector(selectedTab)?.dataset.tabId;
     const session = activeSession();
+    const diff = [...app.querySelectorAll(diffPanels)].find((element) => element.getClientRects().length);
+    if (diff) {
+      const git = diff.matches('.changes-pane');
+      const body = diff.querySelector(git ? '.dv-lines-wrap:not(.diff-content-leave-active)' : '.td-body');
+      const content = git ? diff.querySelector('.dv-detail-body') : body;
+      const file = diff.querySelector('[data-file-path]')?.dataset.filePath;
+      if (!file || !body?.querySelector('.hl-text')) return;
+      return {
+        root: diff, body, content, file, session, tabId, kind: git ? 'git-diff' : 'turn-diff',
+        key: JSON.stringify([session, tabId, file]), supportsSearch: true,
+      };
+    }
     const visiblePreview = [...app.querySelectorAll('.file-preview')].find((element) => element.getClientRects().length);
     const view = visiblePreview && [...nativeInstances(app, 'FilePreview', visiblePreview)].find((instance) =>
       instance.subTree.el?.getClientRects?.().length && !instance.props.loading && instance.props.file?.path);
     const root = view?.subTree.el;
-    const body = root?.querySelector('.fp-content > .fp-body');
-    const key = session && tabId && body ? JSON.stringify([session, tabId, view.props.file.path]) : undefined;
-    const file = view?.props.file;
-    if (current?.body === body && current?.key === key && current?.file === file) {
-      drawControls();
-      return;
-    }
-    if (!body) {
+    const content = root?.querySelector('.fp-content');
+    const body = content?.querySelector(':scope > .fp-body');
+    if (!body) return;
+    const file = view.props.file;
+    return {
+      root, body, content, file, session, tabId, kind: 'preview',
+      key: session && tabId ? JSON.stringify([session, tabId, file.path]) : undefined,
+      supportsSearch: body.matches('.fp-code') || Boolean(body.querySelector('.md')),
+    };
+  }
+
+  return function render() {
+    const next = activeFile();
+    if (!next) {
+      if (current) removeControls();
       current = undefined;
-      removeControls();
       return;
     }
     const previous = current;
-    current = { root, body, file, session, key, tabId };
-    const supportsSearch = body.matches('.fp-code') || Boolean(body.querySelector('.md'));
-    if (previous?.root !== root || !trigger?.isConnected || !supportsSearch) {
+    const changed = previous?.body !== next.body || previous?.key !== next.key || previous?.file !== next.file;
+    current = next;
+    let mounted = false;
+    if (previous?.body !== next.body || !trigger?.isConnected || !bar?.isConnected || !next.supportsSearch) {
       removeControls();
-      if (supportsSearch) mountControls(root);
+      if (next.supportsSearch && nativeUi.available) {
+        mountControls(next);
+        mounted = Boolean(barView);
+      }
     }
+    if ((changed || mounted) && barView && isOpen()) search(query, false);
+    else drawControls();
+    if (!changed || next.kind !== 'preview') return;
+    const { session, tabId, body, key } = next;
     const restore = tabRequest && tabRequest.session === session && (tabRequest.id === tabId || (tabRequest.from && tabRequest.from !== tabId));
-    if (restore) tabRequest = undefined;
-    const position = restore && positions.get(key);
+    if (!restore) return;
+    tabRequest = undefined;
+    const position = positions.get(key);
     if (position) {
-      const view = current;
       window.requestAnimationFrame(() => {
-        if (scope.signal.aborted || current !== view) return;
+        if (scope.signal.aborted || current?.body !== body || current.key !== key) return;
         body.scrollTop = position.top;
         body.scrollLeft = position.left;
       });
     }
-    if (opened && barView) search(query, false);
   };
 }

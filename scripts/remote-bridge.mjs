@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { unlink } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { desktopAccount, desktopInstances, kimiDirectory, RelayConnection, relayPath, RemoteError } from './remote-auth.mjs';
 import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, startReleaseMonitor } from './release-updater.mjs';
-import { writeJson } from './update-state.mjs';
+import { acquireProcessLock, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 
 export const bridgeVersion = 1;
@@ -105,27 +105,8 @@ export async function startRemoteBridge({
   allowed = () => true, updates = true,
 } = {}) {
   if (await isSafeMode(stateDir)) return null;
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
-  const lockFile = join(stateDir, 'bridge.pid');
-  try {
-    await writeFile(lockFile, String(process.pid), { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const pid = Number(await readFile(lockFile, 'utf8').catch(() => ''));
-    if (Number.isSafeInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, 0);
-        return null;
-      } catch (failure) {
-        if (failure.code !== 'ESRCH') return null;
-      }
-    } else {
-      const record = await stat(lockFile).catch(() => null);
-      if (!record || Date.now() - record.mtimeMs < 7_000) return null;
-    }
-    await unlink(lockFile).catch(() => {});
-    return startRemoteBridge({ directory, stateDir, loadAccount, relay, Socket, build, monitorUpdates, updateWorker, allowed, updates });
-  }
+  const releaseLock = await acquireProcessLock(join(stateDir, 'bridge.pid'));
+  if (!releaseLock) return null;
   const secret = randomBytes(32).toString('base64url');
   const endpointFile = join(stateDir, 'endpoint.json');
   const browserSockets = new Set();
@@ -135,6 +116,8 @@ export async function startRemoteBridge({
   let lastAccount;
   let rendererAt;
   let closing = false;
+  let stopUpdates;
+  let monitor;
   const lifetime = new AbortController();
 
   function closeStreams() {
@@ -291,34 +274,43 @@ export async function startRemoteBridge({
     })().catch(() => socket.destroy());
   });
 
-  await new Promise((resolveReady, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolveReady);
-  });
-  const endpoint = { version: bridgeVersion, port: server.address().port, secret, pid: process.pid };
-  await writeJson(endpointFile, endpoint);
-  const stopUpdates = monitorUpdates ? startReleaseMonitor(stateDir) : () => {};
-  const monitor = setInterval(() => {
-    if (browserSockets.size) void state().catch(() => closeStreams());
-    else if (cached) void desktopInstances(directory).then((records) => {
-      if (!records.length) { cached = undefined; lastAccount = undefined; relay.clear(); }
-    });
-  }, 5_000).unref();
-
   async function close() {
     if (closing) return;
     closing = true;
-    lifetime.abort();
-    stopUpdates();
-    clearInterval(monitor);
-    for (const socket of browserSockets) socket.terminate();
-    socketServer.close();
-    server.closeAllConnections();
-    await new Promise((resolveClose) => server.close(resolveClose));
-    relay.clear();
-    await Promise.all([endpointFile, lockFile].map((path) => unlink(path).catch(() => {})));
+    try {
+      lifetime.abort();
+      stopUpdates?.();
+      clearInterval(monitor);
+      for (const socket of browserSockets) socket.terminate();
+      socketServer.close();
+      server.closeAllConnections();
+      await new Promise((resolveClose) => server.close(resolveClose));
+      relay.clear();
+      await unlink(endpointFile).catch(() => {});
+    } finally {
+      await releaseLock();
+    }
   }
-  return { endpoint, close, closeStreams };
+
+  try {
+    await new Promise((resolveReady, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolveReady);
+    });
+    const endpoint = { version: bridgeVersion, port: server.address().port, secret, pid: process.pid };
+    await writeJson(endpointFile, endpoint);
+    stopUpdates = monitorUpdates ? startReleaseMonitor(stateDir) : undefined;
+    monitor = setInterval(() => {
+      if (browserSockets.size) void state().catch(() => closeStreams());
+      else if (cached) void desktopInstances(directory).then((records) => {
+        if (!records.length) { cached = undefined; lastAccount = undefined; relay.clear(); }
+      });
+    }, 5_000).unref();
+    return { endpoint, close, closeStreams };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

@@ -36,7 +36,8 @@ const projectMenu = '.ws-panel';
 const nativeAddProject = ':scope > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const localeText = '.sidebar-actions .search-input, .ws-ghost, .ws-panel > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker, projectRow, projectMenu, '.ws-ghost',
-  '.session-list-panel', '.chat-header', '[data-turn-id]', '.ws-dir', '.file-preview', '.fp-body', '.ptb-tab-main'].join(', ');
+  '.session-list-panel', '.chat-header', '[data-turn-id]', '.ws-dir', '.file-preview', '.fp-body', '.ptb-tab-main',
+  '.dv-detail-body', '.dv-lines-wrap', '.td-body', '.td-body .hl-code'].join(', ');
 const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .done-group, .gh';
 const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search'];
 const languageKey = 'kimi-code-xtools.language.v1';
@@ -1156,7 +1157,9 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     }
     attention.start(lifecycle, false);
     bindIdentity();
-    lifecycle.observe(window.MutationObserver, app, { childList: true, characterData: true, subtree: true }, (records) => {
+    lifecycle.observe(window.MutationObserver, app, {
+      childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'data-file-path'],
+    }, (records) => {
       bindIdentity();
       if (app.__vue_app__ && nativeRoot !== app.__vue_app__) {
         nativeRoot = app.__vue_app__;
@@ -1164,6 +1167,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       }
       if (language() !== renderedLanguage || records.some((record) => {
         const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+        if (record.type === 'attributes') return target?.matches('.ptb-tab-main, .global-preview .panel-file-head [data-file-path]');
         if (target?.closest(`${localeText}, .ws-list, .chat-scroll .a-msg .msg, .file-preview .fp-content`)) return true;
         const sidebarChange = record.type === 'childList' && target?.closest('.session-list-panel');
         return [...record.addedNodes, ...record.removedNodes].some((node) =>

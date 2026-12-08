@@ -6,7 +6,7 @@ import { featureDefinitions } from '../src/feature-config.mjs';
 import { inspectDesktop } from './desktop.mjs';
 import { profileDirectory } from './desktop-bridge-install.mjs';
 import { diagnosticsPath, isSafeMode, readFeatures, sanitizeDiagnostics } from './feature-settings.mjs';
-import { liveBridge, readBridgeEndpoint, readJson } from './update-state.mjs';
+import { inspectProcessLock, liveBridge, readBridgeEndpoint, readJson } from './update-state.mjs';
 
 const checksum = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -36,14 +36,9 @@ async function inspectAssets(desktop) {
 }
 
 async function inspectLocks(base) {
-  const locks = await Promise.all(['bridge.pid', 'control.pid'].map(async (name) => {
-    const raw = await readFile(join(base, name), 'utf8').catch(() => null);
-    if (raw === null) return { name, state: 'absent' };
-    const pid = Number(raw);
-    if (!Number.isSafeInteger(pid) || pid <= 0) return { name, state: 'stale' };
-    try { process.kill(pid, 0); return { name, state: 'active', pid }; }
-    catch (error) { return { name, state: error.code === 'ESRCH' ? 'stale' : 'unverified', pid }; }
-  }));
+  const locks = await Promise.all(['bridge.pid', 'control.pid'].map(async (name) => ({
+    name, ...await inspectProcessLock(join(base, name)),
+  })));
   return { duplicateProcesses: new Set(locks.filter((lock) => lock.state === 'active').map((lock) => lock.pid)).size > 1,
     locks: locks.map(({ name, state }) => ({ name, state })) };
 }

@@ -29,6 +29,7 @@ jobs:
     needs: [test, launchers]
     runs-on: windows-latest
     permissions:
+      actions: read
       contents: write
     concurrency:
       group: release-${{ github.ref }}
@@ -45,6 +46,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/xtools-launchers
           pattern: kimi-xtools-*-development
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.run_id }}
       - name: Verify all platform packages before publishing
         shell: pwsh
         run: |
