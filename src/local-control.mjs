@@ -91,11 +91,12 @@ export function createLocalClient(window, fetch, filename) {
 
 export function createControlClient(window, fetch, legacy) {
   const client = createLocalClient(window, fetch, 'control.json');
-  async function query(path, body, fallback = false, signal) {
+  async function query(path, body, fallback = false, signal, timeout = 12_000) {
     const init = body === undefined ? {} : {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     };
-    if (signal) init.signal = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+    if (signal) init.signal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    else if (timeout !== 12_000) init.signal = AbortSignal.timeout(timeout);
     let response;
     try { response = await client.request(path, init); }
     catch (error) {
@@ -114,6 +115,8 @@ export function createControlClient(window, fetch, legacy) {
     requestIdentity: () => query('/request-identity'),
     requestHistory: ({ account, space }, signal) => query(`/requests?${new URLSearchParams({ account, ...(space ? { space } : {}) })}`, undefined, false, signal),
     saveRequests: (records) => query('/requests', records),
+    listCliSessions: (filters, signal) => query('/cli-import/sessions?' + new URLSearchParams(filters), undefined, false, signal, 24_000),
+    prepareCliImport: (selection, signal) => query('/cli-import/prepare', selection, false, signal, 24_000),
     safe: () => query('/features/safe', {}),
     releaseStatus: (repair) => query(repair ? `/updates?${new URLSearchParams({ repair })}` : '/updates', undefined, true),
     checkForUpdate: () => query('/updates/check', {}, true),

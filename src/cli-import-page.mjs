@@ -1,0 +1,283 @@
+import { handoffFileName } from './cli-import-session.mjs';
+
+const labels = {
+  zh: {
+    title: '导入会话', source: '来源', all: '全部来源', query: '搜索标题、摘要或路径', cwd: '筛选原目录',
+    search: '搜索会话', results: '本机会话', empty: '找不到符合条件的会话。', untitled: '未命名会话',
+    loading: '正在读取本机会话…', preparing: '正在生成交接…', opening: '正在打开新会话…',
+    directory: '目标目录', standalone: '不关联项目', tools: '包含工具动作摘要',
+    thinking: '包含源会话中已记录的推理', turns: '最近轮次', mode: '交接方式',
+    auto: '自动选择', draft: '输入框草稿', attachment: 'Markdown 附件', prepare: '生成交接预览',
+    preview: '交接预览', send: '导入并立即发送让 Kimi 总结确认', sendHint: '勾选后，创建会话时会使用当前模型额度。',
+    create: '创建会话并保留草稿', sendNow: '创建会话并发送', copy: '复制交接文本', download: '下载 Markdown',
+    open: '打开新会话', copied: '已复制交接文本。', copyFailed: '已选中交接文本，可按 Ctrl+C 复制。',
+    unavailable: '无法读取本机会话。请确认 XTools 维护后台已更新并运行。',
+    missing: '该会话已移走或不再可读。请重新搜索。', noContent: '该会话没有可交接的对话内容。',
+    invalidDirectory: '目标目录不存在或不可读取。请选择本机目录或不关联项目。',
+    createFailed: 'Kimi 本地服务未能确认会话创建。请先检查会话列表，再重试。',
+    fallback: '新会话已创建，当前客户端未能填入完整交接。可复制文本或下载 Markdown 后手动添加。',
+    drafted: '已填入新会话草稿。', needsSend: '草稿已填入。请在原生输入框中完成确认后发送。',
+    submitted: '已触发原生发送。', truncated: '仅包含可读取的最近内容。',
+    count: (number, estimated) => (estimated ? '约 ' : '') + number + ' 轮',
+    stats: (data, mode) => data.chars.toLocaleString() + ' 字符 · ' + data.bytes.toLocaleString() + ' 字节 · ' + mode,
+  },
+  en: {
+    title: 'Import sessions', source: 'Source', all: 'All sources', query: 'Search titles, summaries or paths', cwd: 'Filter by original directory',
+    search: 'Search sessions', results: 'Local sessions', empty: 'No matching sessions.', untitled: 'Untitled session',
+    loading: 'Reading local sessions…', preparing: 'Preparing handoff…', opening: 'Opening the new session…',
+    directory: 'Destination directory', standalone: 'No project', tools: 'Include tool actions',
+    thinking: 'Include reasoning recorded in the source session', turns: 'Recent turns', mode: 'Delivery',
+    auto: 'Automatic', draft: 'Composer draft', attachment: 'Markdown attachment', prepare: 'Preview handoff',
+    preview: 'Handoff preview', send: 'Import and send immediately for a Kimi summary', sendHint: 'Sending uses your current model allowance.',
+    create: 'Create session with draft', sendNow: 'Create session and send', copy: 'Copy handoff text', download: 'Download Markdown',
+    open: 'Open new session', copied: 'Handoff copied.', copyFailed: 'Handoff selected. Press Ctrl+C to copy.',
+    unavailable: 'Could not read local sessions. Check that the XTools maintenance helper is updated and running.',
+    missing: 'This session was moved or is no longer readable. Search again.', noContent: 'This session has no conversation content to import.',
+    invalidDirectory: 'Choose a readable local directory or select No project.',
+    createFailed: 'The local Kimi service could not confirm creation. Check the session list before retrying.',
+    fallback: 'The new session was created. Copy the handoff or download it as Markdown to add it manually.',
+    drafted: 'Handoff saved as a draft.', needsSend: 'The draft is ready. Finish any confirmation in the native composer before sending.',
+    submitted: 'The native composer started sending.', truncated: 'Only the latest readable content is included.',
+    count: (number, estimated) => (estimated ? 'About ' : '') + number + ' turns',
+    stats: (data, mode) => data.chars.toLocaleString() + ' characters · ' + data.bytes.toLocaleString() + ' bytes · ' + mode,
+  },
+};
+
+const sourceName = { claude: 'Claude Code', codex: 'Codex CLI' };
+
+export function createCliImportPage(window, { language, nativeUi, control, createSession, openSession, download }) {
+  const document = window.document;
+  const root = document.createElement('section');
+  root.dataset.xtoolsSection = 'cli-import';
+  root.setAttribute('aria-labelledby', 'xtools-cli-import-title');
+  root.hidden = true;
+  root.innerHTML =
+    '<h2 id="xtools-cli-import-title" data-label="title"></h2>' +
+    '<form class="xtools-cli-filters">' +
+      '<label><span data-label="source"></span><select data-field="source"><option value="all" data-label="all"></option><option value="claude">Claude Code</option><option value="codex">Codex CLI</option></select></label>' +
+      '<label><span data-label="query"></span><input data-field="query" type="search" maxlength="240"></label>' +
+      '<label><span data-label="cwd"></span><input data-field="cwd" maxlength="2048"></label>' +
+      '<button type="submit" class="xtools-workspace-button" data-action="search"></button>' +
+    '</form>' +
+    '<p class="xtools-workspace-note" data-status role="status" aria-live="polite"></p>' +
+    '<div class="xtools-cli-layout">' +
+      '<div class="xtools-cli-results" role="group" data-results></div>' +
+      '<div class="xtools-cli-detail" data-detail hidden>' +
+        '<label><span data-label="directory"></span><input data-field="directory" maxlength="2048"></label>' +
+        '<label class="xtools-cli-check"><input type="checkbox" data-field="standalone"><span data-label="standalone"></span></label>' +
+        '<div class="xtools-cli-options">' +
+          '<label><span data-label="turns"></span><input data-field="turns" type="number" min="1" max="60" value="12"></label>' +
+          '<label><span data-label="mode"></span><select data-field="mode"><option value="auto" data-label="auto"></option><option value="draft" data-label="draft"></option><option value="attachment" data-label="attachment"></option></select></label>' +
+        '</div>' +
+        '<label class="xtools-cli-check"><input type="checkbox" data-field="tools" checked><span data-label="tools"></span></label>' +
+        '<label class="xtools-cli-check"><input type="checkbox" data-field="thinking"><span data-label="thinking"></span></label>' +
+        '<button type="button" class="xtools-workspace-button" data-action="prepare"></button>' +
+        '<div class="xtools-cli-preview" data-preview hidden>' +
+          '<label><span data-label="preview"></span><textarea data-text readonly wrap="soft"></textarea></label>' +
+          '<p class="xtools-workspace-note" data-stats></p>' +
+          '<label class="xtools-cli-check"><input type="checkbox" data-field="send" aria-describedby="xtools-cli-send-hint"><span data-label="send"></span></label>' +
+          '<p id="xtools-cli-send-hint" class="xtools-workspace-note" data-label="sendHint"></p>' +
+          '<div class="xtools-cli-options">' +
+            '<button type="button" class="xtools-workspace-button xtools-workspace-primary" data-action="create"></button>' +
+            '<button type="button" class="xtools-workspace-button" data-action="copy"></button>' +
+            '<button type="button" class="xtools-workspace-button" data-action="download"></button>' +
+            '<button type="button" class="xtools-workspace-button" data-action="open"></button>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+  const el = (selector) => root.querySelector(selector);
+  const field = (key) => el('[data-field="' + key + '"]');
+  const box = el('[data-results]');
+  const preview = el('[data-text]');
+  const copy = () => labels[language()] ?? labels.en;
+  let scopeSignal, current, prepared, created, pending, list = [], rendered, renderedLocale, status, searched = false;
+
+  function resetPreview() {
+    prepared = created = undefined;
+    field('send').checked = false;
+  }
+
+  function select(entry) {
+    current = entry;
+    field('directory').value = entry?.cwd ?? '';
+    field('standalone').checked = false;
+    resetPreview();
+    status = undefined;
+    render();
+  }
+
+  async function run(kind, work) {
+    if (pending || !scopeSignal || scopeSignal.aborted) return;
+    const owner = scopeSignal;
+    const operation = new AbortController();
+    pending = { kind, operation };
+    status = kind;
+    render();
+    try { await work(AbortSignal.any([owner, operation.signal])); }
+    catch (error) {
+      if (scopeSignal === owner && !owner.aborted && !operation.signal.aborted) {
+        status = {
+          'cli-session-not-found': 'missing', 'empty-cli-session': 'noContent',
+          'invalid-import-directory': 'invalidDirectory', 'import-session-create-failed': 'createFailed',
+        }[error?.message] ?? (kind === 'opening' ? 'createFailed' : 'unavailable');
+      }
+    } finally {
+      if (pending?.operation === operation) { pending = undefined; render(); }
+    }
+  }
+
+  function search() {
+    void run('loading', async (signal) => {
+      const result = await control.listCliSessions({
+        source: field('source').value, query: field('query').value.trim(), cwd: field('cwd').value.trim(), limit: 40,
+      }, signal);
+      signal.throwIfAborted();
+      list = Array.isArray(result?.sessions) ? result.sessions : [];
+      searched = true;
+      select(undefined);
+      status = list.length ? undefined : 'empty';
+    });
+  }
+
+  function prepare() {
+    if (!current || !field('turns').reportValidity()) return;
+    resetPreview();
+    void run('preparing', async (signal) => {
+      const result = await control.prepareCliImport({
+        source: current.source, sessionId: current.sessionId, maxRecentTurns: Number(field('turns').value),
+        includeToolsSummary: field('tools').checked, includeThinking: field('thinking').checked,
+        mode: field('mode').value, language: language(),
+      }, signal);
+      signal.throwIfAborted();
+      if (!result?.text || !['draft', 'attachment'].includes(result.mode)) throw new Error('invalid-cli-import');
+      prepared = result;
+      status = undefined;
+    });
+  }
+
+  function create() {
+    if (!prepared) return;
+    const directory = field('directory').value.trim();
+    const standalone = field('standalone').checked;
+    if (!directory && !standalone) { status = 'invalidDirectory'; field('directory').focus(); render(); return; }
+    const sendImmediately = field('send').checked;
+    field('send').checked = false;
+    void run('opening', async (signal) => {
+      const result = await createSession({ prepared, directory, standalone, sendImmediately, signal });
+      signal.throwIfAborted();
+      created = result.id;
+      status = result.status === 'draft' ? 'drafted' : result.status === 'draft-needs-send' ? 'needsSend' : result.status;
+    });
+  }
+
+  el('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
+  for (const key of ['turns', 'tools', 'thinking', 'mode']) field(key).addEventListener('change', () => { resetPreview(); render(); });
+  for (const key of ['standalone', 'directory', 'send']) field(key).addEventListener('change', () => {
+    if (key !== 'send') field('send').checked = false;
+    render();
+  });
+
+  const actions = {
+    search: [() => {}, (value) => value.search],
+    prepare: [prepare, (value) => value.prepare],
+    create: [create, (value) => field('send').checked ? value.sendNow : value.create],
+    copy: [async () => {
+      if (!prepared) return;
+      try { await window.navigator.clipboard.writeText(prepared.text); status = 'copied'; }
+      catch { preview.focus(); preview.select(); status = 'copyFailed'; }
+      render();
+    }, (value) => value.copy],
+    download: [() => { if (prepared) download(prepared.text, handoffFileName); }, (value) => value.download],
+    open: [() => { if (created) openSession(created); }, (value) => value.open],
+  };
+  const controls = Object.entries(actions).map(([key, [action, label]]) => {
+    const node = el('[data-action="' + key + '"]');
+    if (key !== 'search') node.addEventListener('click', action);
+    return { key, node, action, label };
+  });
+
+  function render() {
+    const words = copy();
+    for (const node of root.querySelectorAll('[data-label]')) {
+      const value = words[node.dataset.label];
+      if (node.textContent !== value) node.textContent = value;
+    }
+    el('[data-status]').textContent = words[status] ?? '';
+    box.setAttribute('aria-label', words.results);
+    el('[data-detail]').hidden = !current;
+    el('[data-preview]').hidden = !prepared;
+    if (preview.value !== (prepared?.text ?? '')) preview.value = prepared?.text ?? '';
+    el('[data-stats]').textContent = prepared ?
+      words.stats(prepared, words[prepared.mode]) + (prepared.truncated ? ' · ' + words.truncated : '') : '';
+    for (const input of root.querySelectorAll('[data-field]')) input.disabled = Boolean(pending) ||
+      (input === field('directory') && field('standalone').checked) || (input === field('send') && !prepared);
+    for (const control of controls) {
+      const { key, node, action, label } = control;
+      const hidden = key === 'open' && !created;
+      const disabled = Boolean(pending) || (key === 'create' && Boolean(created));
+      if (!control.view && nativeUi.available && node.isConnected && key !== 'search') {
+        control.view = nativeUi.replace(node, 'Button', (api) => api.vnode(api.Button, {
+          type: 'button', size: 'sm', variant: key === 'create' ? 'primary' : 'secondary',
+          class: 'xtools-workspace-button', hidden: key === 'open' && !created,
+          disabled: Boolean(pending) || (key === 'create' && Boolean(created)), onClick: action,
+        }, { default: () => label(copy()) }));
+      }
+      if (control.view) control.view.update();
+      else { node.textContent = label(words); node.hidden = hidden; node.disabled = disabled; }
+    }
+    if (rendered !== list || renderedLocale !== language()) {
+      rendered = list;
+      renderedLocale = language();
+      box.replaceChildren(...list.map((entry) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'xtools-cli-session';
+        const title = document.createElement('span');
+        title.textContent = entry.title || words.untitled;
+        const details = document.createElement('small');
+        details.textContent = [sourceName[entry.source], entry.cwd, words.count(entry.turns, entry.estimated),
+          entry.updatedAt ? new Date(entry.updatedAt).toLocaleString(language()) : ''].filter(Boolean).join(' · ');
+        button.append(title, details);
+        button.addEventListener('click', () => select(entry));
+        return button;
+      }));
+    }
+    [...box.children].forEach((node, index) => {
+      node.setAttribute('aria-pressed', String(list[index] === current));
+      node.disabled = Boolean(pending);
+    });
+  }
+
+  return {
+    root,
+    get importing() { return pending?.kind === 'opening'; },
+    enable(signal) { scopeSignal = signal; },
+    disable() {
+      scopeSignal = undefined;
+      pending?.operation.abort();
+      pending = undefined;
+      current = undefined;
+      resetPreview();
+      status = undefined;
+      list = [];
+      searched = false;
+      render();
+    },
+    visible(value) {
+      if (value) {
+        if (!searched && !pending && status !== 'unavailable') search();
+        render();
+      } else if (pending && pending.kind !== 'opening') {
+        pending.operation.abort();
+        pending = undefined;
+        status = undefined;
+      }
+    },
+    dispose() {
+      this.disable();
+      for (const control of controls) control.view?.dispose();
+    },
+  };
+}

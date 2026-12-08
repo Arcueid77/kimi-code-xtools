@@ -3,14 +3,15 @@ import { createFeaturePage } from './feature-page.mjs';
 import { formatTps, missingStreamingTiming } from './request-metrics.mjs';
 import { timingLabel } from './request-page.mjs';
 
-const views = ['overview', 'requests', 'attention', 'sessions', 'remote', 'features', 'diagnostics', 'settings'];
-const viewIcons = { overview: 'list', requests: 'list', attention: 'bell', sessions: 'folder', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
+const views = ['overview', 'requests', 'attention', 'sessions', 'cli-import', 'remote', 'features', 'diagnostics', 'settings'];
+const viewIcons = { overview: 'list', requests: 'list', attention: 'bell', sessions: 'folder', 'cli-import': 'file-plus',
+  remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
 const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
 
 const labels = {
   zh: {
     overview: '概览', remote: '远程主机', features: '功能', diagnostics: '诊断', settings: '设置', back: '返回对话',
-    requests: '请求与错误',
+    requests: '请求与错误', 'cli-import': '导入会话',
     sessions: '会话工具',
     reloadWaiting: '更新已就绪，待刷新', reloadNow: '立即刷新', completionNotifications: '完成提醒',
     attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
@@ -43,7 +44,7 @@ const labels = {
   },
   en: {
     overview: 'Overview', remote: 'Remote hosts', features: 'Features', diagnostics: 'Diagnostics', settings: 'Settings', back: 'Back to chat',
-    requests: 'Requests & errors',
+    requests: 'Requests & errors', 'cli-import': 'Import sessions',
     sessions: 'Conversation tools',
     reloadWaiting: 'Update ready, awaiting reload', reloadNow: 'Reload now', completionNotifications: 'Completion reminders',
     attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
@@ -84,7 +85,7 @@ const phases = {
 };
 
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
-  activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard, revision, runtimeMode,
+  activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, bookmarks, quotaCard, revision, runtimeMode,
   updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading,
   exportPreferences, importPreferences, onChange, features }) {
   const build = revision?.slice(0, 8);
@@ -163,6 +164,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
             <button type="button" data-xtools-view="requests"></button>
             <button type="button" data-xtools-view="attention"></button>
             <button type="button" data-xtools-view="sessions"></button>
+            <button type="button" data-xtools-view="cli-import"></button>
             <button type="button" data-xtools-view="remote"></button>
             <button type="button" data-xtools-view="features"></button>
             <button type="button" data-xtools-view="diagnostics"></button>
@@ -288,6 +290,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       </div>`;
     if (requestPage) main.querySelector('.xtools-workspace-content').append(requestPage.root);
     if (sessionTools) main.querySelector('.xtools-workspace-content').append(sessionTools.root);
+    if (cliImportPage) main.querySelector('.xtools-workspace-content').append(cliImportPage.root);
     if (quotaCard) main.querySelector('[data-xtools-section="overview"]').append(quotaCard.root);
     if (features) {
       featurePage = createFeaturePage(document, features, language, nativeUi);
@@ -305,7 +308,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     for (const item of main.querySelectorAll('[data-xtools-view]')) {
       const key = item.dataset.xtoolsView;
       register(item, () => select(key), (copy) => ({ label: copy[key], icon: viewIcons[key], selected: key === current,
-        hidden: (key === 'requests' && !requestPage) || (key === 'sessions' && (!sessionTools || (features && !features.active('chat.session-tools')))) || (features && ((key === 'remote' && !features.active('remote.sidebar')) ||
+        hidden: (key === 'cli-import' && (!cliImportPage || (features && !features.active('chat.cli-import')))) ||
+          (key === 'requests' && !requestPage) || (key === 'sessions' && (!sessionTools || (features && !features.active('chat.session-tools')))) || (features && ((key === 'remote' && !features.active('remote.sidebar')) ||
           (key === 'attention' && !features.active('remote.attention')) || (key === 'requests' && !features.active('metrics.requests')))) }));
     }
     register(main.querySelector('[data-action="standalone"]'), openStandalone, (copy) => ({
@@ -586,6 +590,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       attention.visible(false);
       requestPage?.visible(false);
       sessionTools?.visible(false);
+      cliImportPage?.visible(false);
       quotaCard?.visible(false);
       host?.classList.remove('xtools-workspace-active');
       host = undefined;
@@ -605,10 +610,14 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       const attentionVisible = !features || features.active('remote.attention');
       const requestsVisible = Boolean(requestPage && (!features || features.active('metrics.requests')));
       const toolsVisible = Boolean(sessionTools && (!features || features.active('chat.session-tools')));
-      if ((!remoteVisible && current === 'remote') || (!attentionVisible && current === 'attention') || (!requestsVisible && current === 'requests') || (!toolsVisible && current === 'sessions')) { current = 'overview'; storeView(); }
+      const importVisible = Boolean(cliImportPage && (!features || features.active('chat.cli-import')));
+      if ((!remoteVisible && current === 'remote') || (!attentionVisible && current === 'attention') ||
+          (!requestsVisible && current === 'requests') || (!toolsVisible && current === 'sessions') ||
+          (!importVisible && current === 'cli-import')) { current = 'overview'; storeView(); }
       attention.visible(current === 'attention');
       requestPage?.visible(current === 'requests');
       sessionTools?.visible(current === 'sessions');
+      cliImportPage?.visible(current === 'cli-import');
       quotaCard?.visible(current === 'overview' && (!features || features.active('metrics.quota')));
       for (const element of page.querySelectorAll('[data-requires]')) {
         element.hidden = Boolean(features && !features.active(element.dataset.requires));
@@ -649,7 +658,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         manager.render();
       } else if (current === 'features' || current === 'diagnostics') {
         featurePage?.render();
-      } else {
+      } else if (current === 'settings') {
         paintSettings(copy);
       }
     }
@@ -677,6 +686,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       attentionView?.dispose();
       requestPage?.visible(false);
       sessionTools?.dispose();
+      cliImportPage?.dispose();
       quotaCard?.visible(false);
       featurePage?.dispose();
       host?.classList.remove('xtools-workspace-active');

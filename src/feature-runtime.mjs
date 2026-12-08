@@ -10,6 +10,8 @@ import { sessionIdAtPath } from './remote-session-url.mjs';
 import { clearProjectGroups, groupRemoteProjects } from './project-groups.mjs';
 import { installNativeWorkspaceHosts } from './native-workspace-hosts.mjs';
 import { installRemoteWorkspaceOrder } from './remote-workspace-order.mjs';
+import { createCliImportPage } from './cli-import-page.mjs';
+import { importCliSession } from './cli-import-session.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createFeatureManager, createScope, defineFeature } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
@@ -350,13 +352,34 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   const nativeUi = createNativeUi(window, app, boot.nativeUi);
   const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule, terminal, nativeUi, store });
   const remoteManager = remoteSidebar.createManager();
+  const cliImportPage = createCliImportPage(window, {
+    language, nativeUi, control,
+    download: (text, name) => download([text], 'text/markdown;charset=utf-8', name),
+    openSession(id) { workspacePage.close(); remote.openSession(id); },
+    async createSession(options) {
+      const result = await importCliSession(window, app, {
+        ...options, language: language(), workspaces: store('kimi.workspaces'), nativeFetch: patches.fetch, activeSession,
+        openSession: remote.openSession, showChat: () => workspacePage.close(),
+      });
+      if (options.signal.aborted) return result;
+      if (result.status === 'fallback') workspacePage.show('cli-import');
+      if (result.status === 'draft-needs-send') {
+        const notice = button('xtools-standalone-opening', language() === 'zh'
+          ? '草稿已填入，请在原生输入框中确认后发送。' : 'Draft ready. Confirm in the native composer to send.', () => notice.remove());
+        app.append(notice);
+        const end = window.setTimeout(() => notice.remove(), 8_000);
+        lifecycle.own(() => { window.clearTimeout(end); notice.remove(); });
+      }
+      return result;
+    },
+  });
   const workspacePage = createWorkspacePage({
     app, language, nativeUi, remote: { ...control, refresh: remote.refresh }, manager: remoteManager,
     onChange: schedule,
     languageMode: () => languageMode, setLanguageMode,
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation'),
       wideReading: manager.active('chat.reading-width') }),
-    activeSession, exportConversation, attention, requestPage, sessionTools, bookmarks, quotaCard, openSession: remote.openSession,
+    activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, bookmarks, quotaCard, openSession: remote.openSession,
     revision: boot.revision, runtimeMode: boot.runtime,
     updateWaiting: () => updateWaiting, reloadNow: () => reload?.reloadNow(),
     openStandalone: openNewChat,
@@ -389,6 +412,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   }
 
   function canReload() {
+    if (cliImportPage.importing) return false;
     const sessions = store('kimi.sessions');
     if (!sessions) return false;
     const chat = sessions.sessions?.find((session) => session.id === sessions.activeSessionId);
@@ -910,6 +934,15 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         draw(scope, 'bookmarks', bookmarks.decorate, ['kimi.sessions', 'kimi.auth']);
         if (patches.available('fetch')) installForkPosition(window, app, { patches, scope, origin: () => kapOrigin(window), activeSession });
         scope.own(() => { sessionTools.visible(false); sessionTools.dispose(); bookmarks.dispose(); });
+      },
+    },
+    'chat.cli-import': {
+      probe: () => kapOrigin(window)
+        ? storeProbe('kimi.sessions', [], 'native-composer')
+        : { state: 'unsupported', reason: 'missing-local-kap' },
+      start({ scope }) {
+        cliImportPage.enable(scope.signal);
+        scope.own(() => cliImportPage.disable());
       },
     },
     'chat.standalone': {

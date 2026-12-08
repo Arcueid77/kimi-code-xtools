@@ -17,7 +17,7 @@ const officialArchives = {
   'linux-x64': '2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369',
   'linux-arm64': '2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b',
 };
-const scripts = ['control-host.mjs', 'feature-settings.mjs', 'native-ui.mjs', 'release-updater.mjs', 'remote-auth.mjs',
+const scripts = ['control-host.mjs', 'cli-import.mjs', 'feature-settings.mjs', 'native-ui.mjs', 'release-updater.mjs', 'remote-auth.mjs',
   'remote-bridge.mjs', 'repair-state.mjs', 'request-history.mjs', 'runtime-cdp.mjs', 'runtime-launcher.mjs', 'runtime-platform.mjs',
   'update-state.mjs'];
 

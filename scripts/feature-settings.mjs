@@ -36,7 +36,7 @@ export async function readFeatures(base, { terminalInstalled = false } = {}) {
 }
 
 export async function saveFeatures(base, value) {
-  const legacy = new Set(['remote.attention', 'metrics.requests'].filter((id) => value?.features && !Object.hasOwn(value.features, id)));
+  const legacy = new Set(['remote.attention', 'metrics.requests', 'chat.cli-import'].filter((id) => value?.features && !Object.hasOwn(value.features, id)));
   const saved = normalizeFeatures(value);
   if (!saved || featureDefinitions.some(({ id }) => !legacy.has(id) && !modes.includes(value.features[id]))) {
     throw new Error('invalid-feature-settings');

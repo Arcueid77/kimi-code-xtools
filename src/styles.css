@@ -248,6 +248,60 @@
 .xtools-workspace-row > div { min-width: 0; overflow-wrap: anywhere; }
 .xtools-workspace-row p { margin: var(--space-05) 0 0; font-weight: normal; }
 .xtools-workspace-row > :is(button, a) { flex: none; }
+
+.xtools-cli-filters, .xtools-cli-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+}
+.xtools-cli-filters label:nth-child(2), .xtools-cli-filters label:nth-child(3) { flex: 1 1 14em; }
+.xtools-cli-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  align-items: start;
+  gap: var(--space-4);
+  margin-top: var(--space-3);
+}
+.xtools-cli-results { display: grid; gap: var(--space-1); max-height: 60vh; overflow: auto; }
+.xtools-cli-session {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: var(--p-hairline) solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.xtools-cli-session:hover, .xtools-cli-session[aria-pressed="true"] { background: var(--color-hover); }
+.xtools-cli-session small { color: var(--color-text-muted); font-size: var(--text-xs); }
+.xtools-cli-detail, .xtools-cli-preview,
+.xtools-cli-filters label, .xtools-cli-detail label:not(.xtools-cli-check) { display: grid; gap: var(--space-2); }
+.xtools-cli-detail input:not([type="checkbox"]), .xtools-cli-filters input,
+.xtools-cli-filters select, .xtools-cli-detail select, .xtools-cli-preview textarea {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: var(--space-2);
+  border: var(--p-hairline) solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-well);
+  color: inherit;
+  font: inherit;
+}
+.xtools-cli-check { display: flex; align-items: center; gap: var(--space-2); }
+.xtools-cli-check input { accent-color: var(--color-accent); }
+.xtools-cli-preview textarea { min-height: 12em; resize: vertical; }
+.xtools-cli-preview [data-stats] { margin: 0; }
+[data-xtools-section="cli-import"] :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+@media (max-width: 900px) {
+  .xtools-cli-layout { grid-template-columns: 1fr; }
+  .xtools-cli-results { max-height: 35vh; }
+}
 .xtools-workspace-link { font-size: var(--text-sm); color: var(--color-accent); text-decoration: none; }
 .xtools-workspace-link:hover { text-decoration: underline; }
 .xtools-workspace-notice { padding: 0 var(--space-4); margin: 0 0 var(--space-3); font-size: var(--text-xs); color: var(--color-danger); }

@@ -11,6 +11,7 @@ import { cacheSource, offlineCachePath } from './repair-state.mjs';
 import { launchUpdateWorker, startReleaseMonitor } from './release-updater.mjs';
 import { desktopAccount, kimiDirectory } from './remote-auth.mjs';
 import { createRequestHistory } from './request-history.mjs';
+import { CliImportError, cliImportFeature, createCliImport } from './cli-import.mjs';
 
 async function applySafetyEntry(stateDir) {
   const cache = await readJson(offlineCachePath(stateDir));
@@ -28,6 +29,7 @@ export async function startControlHost({
   stateDir = bridgeDirectory(), build, monitorUpdates = true, startBridge = startRemoteBridge,
   applySafety = applySafetyEntry, updateWorker = launchUpdateWorker,
   loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true }),
+  cliImportOptions,
 } = {}) {
   if (await isSafeMode(stateDir)) return null;
   const releaseLock = await acquireProcessLock(join(stateDir, 'control.pid'));
@@ -42,6 +44,7 @@ export async function startControlHost({
   let stopUpdates = () => {};
   let guard;
   const history = createRequestHistory(stateDir);
+  const importer = createCliImport(cliImportOptions);
   const allowed = (id) => !closing && preferences.settings.features['remote.core'] !== 'off' &&
     preferences.settings.features[id] !== 'off';
   const preferencesPayload = () => ({ ...preferences, safe: false, remoteActive: Boolean(remote) });
@@ -97,6 +100,30 @@ export async function startControlHost({
       if (req.url === '/features/diagnostics' && req.method === 'POST') {
         await recordDiagnostics(stateDir, JSON.parse((await bodyOf(req, 8192)).toString()));
         return json(res, 202, { accepted: true });
+      }
+      if (req.url?.startsWith('/cli-import/')) {
+        if (closing || preferences.settings.features[cliImportFeature] === 'off') {
+          return json(res, 403, { error: 'feature-disabled' });
+        }
+        const url = new URL(req.url, 'http://localhost');
+        const disconnect = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) disconnect.abort(); });
+        const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(22_000)]);
+        try {
+          if (url.pathname === '/cli-import/sessions' && req.method === 'GET') {
+            return json(res, 200, await importer.list(Object.fromEntries(url.searchParams), signal));
+          }
+          if (url.pathname === '/cli-import/prepare' && req.method === 'POST') {
+            const input = JSON.parse((await bodyOf(req, 8192)).toString());
+            return json(res, 200, await importer.prepare(input, signal));
+          }
+        } catch (error) {
+          if (res.destroyed) return;
+          if (error instanceof CliImportError) return json(res, error.status, { error: error.message });
+          if (error instanceof SyntaxError) return json(res, 400, { error: 'invalid-cli-import' });
+          return json(res, 503, { error: 'cli-import-unavailable' });
+        }
+        return json(res, 404, { error: 'unknown-control-route' });
       }
       if (req.url === '/request-identity' && req.method === 'GET') {
         const known = await loadHistoryIdentity().catch(() => null);
