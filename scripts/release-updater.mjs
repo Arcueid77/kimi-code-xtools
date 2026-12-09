@@ -37,8 +37,11 @@ export function repositoryOrigin(cwd) {
 }
 
 const maxArchiveBytes = 180 * 1024 * 1024;
+const maxManifestBytes = 16 * 1024;
 const versionTag = /^v\d+\.\d+\.\d+$/;
+const commitHash = /^[a-f0-9]{40}$/;
 const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
+const platforms = ['windows-x64.zip', 'macos-arm64.zip', 'macos-x64.zip', 'linux-x64.tar.gz', 'linux-arm64.tar.gz'];
 
 function packageUrl(repository, tag) {
   return `https://github.com/${repository}/releases/download/${tag}/kimi-code-xtools-${tag}-windows-x64.zip`;
@@ -89,12 +92,10 @@ function formalRelease(value, repository) {
   return release;
 }
 
-export async function latestRelease(config, { fetcher = fetch } = {}) {
-  const repo = apiRepository(config);
-  const signal = AbortSignal.timeout(15_000);
+async function legacyRelease(repository, repo, fetcher, signal) {
   try {
     const response = await githubRequest(`${repo}/releases/latest`, fetcher, signal);
-    if (response.ok) return formalRelease(await response.json(), config.repository);
+    if (response.ok) return formalRelease(await response.json(), repository);
     if (response.status === 404 && (await githubRequest(repo, fetcher, signal)).ok) return null;
   } catch (error) {
     if (error instanceof GitHubRateLimitError) throw error;
@@ -102,17 +103,58 @@ export async function latestRelease(config, { fetcher = fetch } = {}) {
   throw new Error('无法读取公开的 GitHub Release，请检查仓库和网络连接。');
 }
 
-async function download(url, fetcher, signal) {
+async function releaseAssetResponse(url, fetcher, signal) {
   for (let hops = 0; hops < 4; hops += 1) {
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !downloadHosts.has(url.hostname)) break;
     const response = await fetcher(url.href, { redirect: 'manual', signal });
-    if (response.ok && response.body) return response.body;
+    if (response.status < 300 || response.status >= 400) return response;
     const location = response.headers.get('location');
     await response.body?.cancel().catch(() => {});
-    if (response.status < 300 || response.status >= 400 || !location) break;
+    if (!location) break;
     url = new URL(location, url);
   }
-  throw new Error('无法从 GitHub 下载 Windows 安装包。');
+}
+
+async function readUpdateManifest(response) {
+  let length = 0;
+  const chunks = [];
+  for await (const chunk of response.body) {
+    length += chunk.byteLength;
+    if (length > maxManifestBytes) throw new Error('GitHub Release 更新清单过大。');
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks, length).toString('utf8')); }
+  catch { throw new Error('GitHub Release 更新清单格式无效。'); }
+}
+
+function manifestRelease(value, repository) {
+  const invalid = () => new Error('GitHub Release 更新清单无效。');
+  const { schema, releaseId, tag, commit, assets } = value ?? {};
+  if (schema !== 1 || value.repository !== repository || typeof releaseId !== 'string' ||
+      !/^[1-9]\d*$/.test(releaseId) || typeof tag !== 'string' || !versionTag.test(tag) ||
+      typeof commit !== 'string' || !commitHash.test(commit) ||
+      !Array.isArray(assets) || assets.length !== platforms.length) throw invalid();
+  const byName = new Map(assets.map((asset) => [asset?.name, asset]));
+  for (const platform of platforms) {
+    const name = `kimi-code-xtools-${tag}-${platform}`;
+    const asset = byName.get(name);
+    if (asset?.url !== `https://github.com/${repository}/releases/download/${tag}/${name}` ||
+        !Number.isSafeInteger(asset.size) || asset.size <= 0 || !/^[a-f0-9]{64}$/.test(asset.sha256)) throw invalid();
+  }
+  const { url, size, sha256 } = byName.get(`kimi-code-xtools-${tag}-windows-x64.zip`);
+  if (size > maxArchiveBytes) throw invalid();
+  return { id: releaseId, tag, commit, asset: { url, size, sha256 } };
+}
+
+export async function latestRelease(config, { fetcher = fetch, retryAt } = {}) {
+  const repo = apiRepository(config);
+  const url = new URL(`https://github.com/${config.repository}/releases/latest/download/update.json`);
+  const response = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000)).catch(() => null);
+  if (response?.ok && response.body) return manifestRelease(await readUpdateManifest(response), config.repository);
+  await response?.body?.cancel().catch(() => {});
+  if (response?.status !== 404) throw new Error('无法从 GitHub 读取更新清单。');
+  if (retryAt > Date.now()) throw new GitHubRateLimitError(retryAt);
+  return legacyRelease(config.repository, repo, fetcher, AbortSignal.timeout(15_000));
 }
 
 function verifyArchiveEntries(list, detailed) {
@@ -144,10 +186,14 @@ export async function downloadRelease(root, config, release, { fetcher = fetch, 
   try {
     const archive = join(directory, 'installer.zip');
     const signal = AbortSignal.timeout(180_000);
-    const body = await download(new URL(asset.url), fetcher, signal);
+    const response = await releaseAssetResponse(new URL(asset.url), fetcher, signal);
+    if (!response?.ok || !response.body) {
+      await response?.body?.cancel().catch(() => {});
+      throw new Error('无法从 GitHub 下载 Windows 安装包。');
+    }
     let size = 0;
     const hash = createHash('sha256');
-    await pipeline(body, async function* (chunks) {
+    await pipeline(response.body, async function* (chunks) {
       for await (const piece of chunks) {
         size += piece.length;
         if (size > asset.size) throw new Error('Windows 安装包大小与 Release 记录不一致。');
@@ -166,9 +212,12 @@ export async function downloadRelease(root, config, release, { fetcher = fetch, 
     const payload = join(directory, 'payload');
     const manifest = await readJson(join(directory, 'release.json'));
     const project = await readJson(join(payload, 'package.json'));
-    const target = await githubRequest(`${repo}/commits/${release.tag}`, fetcher, signal);
-    const commit = target.ok ? (await target.json()).sha : null;
-    if (!/^[a-f0-9]{40}$/.test(commit) || manifest?.repository !== config.repository || manifest.commit !== commit ||
+    let { commit } = release;
+    if (commit === undefined) {
+      const target = await githubRequest(`${repo}/commits/${release.tag}`, fetcher, signal);
+      commit = target.ok ? (await target.json()).sha : null;
+    }
+    if (!commitHash.test(commit) || manifest?.repository !== config.repository || manifest.commit !== commit ||
         manifest.release?.id !== release.id || manifest.release.tag !== release.tag || project?.name !== 'kimi-code-xtools' ||
         `v${project.version}` !== release.tag || project.xtoolsReleaseProtocol !== 1 || await realpath(payload) !== payload ||
         !(await stat(join(payload, 'node_modules', 'ws', 'package.json'))).isFile()) {
@@ -241,14 +290,15 @@ function installDiscoveredRelease(config, status) {
     (status?.phase === 'rate-limited' && Boolean(status.tag)));
 }
 
-function waitingForQuota(status) {
-  return status?.phase === 'rate-limited' && status.retryAt > Date.now();
+function quotaRetryAt(status) {
+  return Number.isSafeInteger(status?.retryAt) && status.retryAt > Date.now() ? status.retryAt : undefined;
 }
 
 function isDue(config, status) {
-  if (waitingForQuota(status)) return false;
-  return installDiscoveredRelease(config, status) || (config?.enabled &&
-    (status?.phase === 'rate-limited' || Date.now() - (status?.checkedAt ?? 0) >= checkInterval));
+  const intervalDue = Date.now() - (status?.checkedAt ?? 0) >= checkInterval;
+  const autoInstall = installDiscoveredRelease(config, status);
+  if (status?.phase === 'rate-limited') return (autoInstall || config?.enabled) && (intervalDue || !quotaRetryAt(status));
+  return autoInstall || (config?.enabled && intervalDue);
 }
 
 export async function checkForRelease(stateDir, {
@@ -264,9 +314,10 @@ export async function checkForRelease(stateDir, {
     if (!config) return { phase: 'unconfigured' };
     const previous = await readJson(status) ?? {};
     if (!force && !config.enabled && !installDiscoveredRelease(config, previous)) return { phase: 'disabled' };
-    if (waitingForQuota(previous) || (!force && !isDue(config, previous))) return previous;
+    if (!force && !isDue(config, previous)) return previous;
     const checkedAt = Date.now();
-    const stable = { installed: previous.installed, checkedAt };
+    const retryAt = quotaRetryAt(previous);
+    const stable = { installed: previous.installed, checkedAt, retryAt };
     let release;
     let installing;
     async function finish(fields) {
@@ -282,7 +333,7 @@ export async function checkForRelease(stateDir, {
       const recovered = await recoverRelease(stateDir, config, previous.pending);
       if (recovered) return await finish({ phase: 'installed', tag: recovered.tag, installed: recovered });
       await finish({ phase: 'checking' });
-      release = await lookup(config);
+      release = await lookup(config, { retryAt });
       if (!release) return await finish({ phase: 'no-release' });
       const current = previous.installed;
       if (entry.releaseId === release.id || versionAtLeast(`v${entry.version}`, release.tag) ||

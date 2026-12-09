@@ -54,9 +54,9 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 
 ## 升级检查与恢复
 
-正式 Release 自带 Windows x64 安装包。自动更新通过 GitHub 读取正式版本，校验安装包的 SHA-256、标签和提交后，用独立进程安装。手动运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。
+正式 Release 自带 Windows x64 安装包。自动更新优先读取 `/releases/latest/download/update.json`，校验包的大小、SHA-256、标签和提交后，用独立进程安装。旧 Release 缺少清单时会使用 GitHub REST API，API 限流期间仍可手动和定时检查静态清单。手动运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。
 
-打正式版本标签后，Windows 工作流从该提交构建安装包。安装、修复、卸载和同版本更新检测通过后，工作流把安装包附到 Release 草稿并回读校验，再公开发布。
+打正式版本标签后，发布工作流从该提交构建各平台包。安装、修复、卸载和同版本更新检测通过后，工作流把安装包和 `update.json` 附到 Release 草稿，回读核对大小和摘要，再公开为最新版。清单记录仓库、Release ID、标签和标签提交，以及各平台包的版本化下载地址、大小和 SHA-256。
 
 1. 运行 `npm run desktop:doctor` 核对启动入口、资源摘要、后台、补丁状态及 Hook 冲突。
 2. 在功能页重新探测，检查受限功能的原因。分别验证本地会话、远端列表、附件、搜索和终端。

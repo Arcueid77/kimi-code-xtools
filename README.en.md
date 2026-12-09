@@ -123,7 +123,7 @@ Run the command below from the source directory to enable both options. For a cu
 npm run desktop:update -- enable
 ```
 
-With scheduled checks enabled, the Windows helper checks the public GitHub API for stable releases every six hours. The installer verifies the download's SHA-256 and tagged commit before applying the update. Windows requests administrator approval when it needs to write to a protected Desktop installation.
+With scheduled checks enabled, the Windows helper reads `update.json` from the latest stable release every six hours. Older releases without a manifest use the GitHub API. The installer verifies the download's SHA-256 and tagged commit before applying the update. Windows requests administrator approval when it needs to write to a protected Desktop installation.
 
 Idle windows reload after installation. Windows that are generating or contain an unsent draft show **Update ready, awaiting reload**. Select **Reload now** to refresh immediately. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
 

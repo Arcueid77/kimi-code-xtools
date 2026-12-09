@@ -38,7 +38,7 @@ const labels = {
     about: '关于', source: '项目仓库', ready: '等待检查', loading: '正在读取…',
     unavailable: '无法连接 XTools 后台。', actionFailed: '操作未完成，请稍后重试。',
     checking: '正在检查…', installing: '正在安装…', current: '已是最新版本', noRelease: '尚无正式 Release',
-    rateLimited: 'GitHub API 已限流', retryAfter: '可重试时间',
+    rateLimited: 'GitHub API 已限流', retryAfter: 'API 重试时间',
     installed: '已安装', available: '有可用更新', failed: '失败', configChanged: '更新设置已变更', repairIdle: '等待客户端升级', pendingReload: '已修复，待刷新',
     repaired: '窗口已加载', pendingHint: '如果窗口没有自动重载，请先进入新建会话，再按 Ctrl+R。',
   },
@@ -72,7 +72,7 @@ const labels = {
     about: 'About', source: 'Project repository', ready: 'Waiting for a check', loading: 'Loading…',
     unavailable: 'Could not connect to the XTools helper.', actionFailed: 'The action could not complete. Try again shortly.',
     checking: 'Checking…', installing: 'Installing…', current: 'Up to date', noRelease: 'No stable Release yet',
-    rateLimited: 'GitHub API rate limit reached', retryAfter: 'Retry after',
+    rateLimited: 'GitHub API rate limit reached', retryAfter: 'API retry after',
     installed: 'Installed', available: 'Update available', failed: 'Failed', configChanged: 'Update settings changed', repairIdle: 'Waiting for a Desktop upgrade',
     pendingReload: 'Repaired, awaiting reload', repaired: 'Window loaded',
     pendingHint: 'If the window stays open, go to New Session and press Ctrl+R.',
@@ -363,7 +363,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     };
     register(main.querySelector('[data-action="check"]'), () => updateWaiting() ? reloadNow?.() : void runUpdateAction(canInstallUpdate() ? 'install' : 'check'), (copy) => ({
       label: updateWaiting() ? copy.reloadNow : canInstallUpdate() ? copy.installUpdate : copy.check,
-      disabled: !updateWaiting() && (updateUnavailable() || updatePending() || waitingForQuota() ||
+      disabled: !updateWaiting() && (updateUnavailable() || updatePending() ||
         ['checking', 'installing'].includes(status?.phase)),
       variant: 'secondary',
     }));
@@ -414,7 +414,6 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
 
   function updateUnavailable() { return !status?.configured || statusUnavailable || requesting; }
   function updatePending() { return Boolean(requestedAt && Date.now() - requestedAt < 15_000); }
-  function waitingForQuota() { return status?.phase === 'rate-limited' && status.retryAt > Date.now(); }
   function canInstallUpdate() { return Boolean(status?.manualInstall && status.tag && ['available', 'failed', 'rate-limited'].includes(status.phase)); }
 
   async function runExport() {
@@ -554,7 +553,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     try {
       status = await remote.releaseStatus();
       statusUnavailable = false;
-      if (status.checkedAt >= requestedAt || waitingForQuota()) requestedAt = 0;
+      if (status.checkedAt >= requestedAt) requestedAt = 0;
     } catch { statusUnavailable = true; }
     finally {
       loadingStatus = false;

@@ -9,11 +9,12 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { installWindowsDesktop, runDesktop } from '../scripts/desktop.mjs';
-import { downloadRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease, releaseStatus,
+import { checkInterval, downloadRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease, releaseStatus,
   startReleaseMonitor } from '../scripts/release-updater.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
 import { bridgeRequest, liveBridge, readJson, rendererBuild, updateDirectory, writeJson } from '../scripts/update-state.mjs';
+import { watchReleaseReload } from '../src/desktop-update.mjs';
 
 const original = '<title>Kimi Code</title><script type="module" src="/assets/main-example.js"></script>';
 const origin = githubOrigin('https://github.com/fixture/kimi-code-xtools.git');
@@ -22,6 +23,39 @@ const release = { id: '42', tag: 'windows/v1.2.0', publishedAt: '2026-12-02T00:0
 const bridgeModule = new URL('../scripts/remote-bridge.mjs', import.meta.url).href;
 const desktopModule = new URL('../scripts/desktop.mjs', import.meta.url).href;
 const updateModule = new URL('../scripts/release-updater.mjs', import.meta.url).href;
+const manifestUrl = `https://github.com/${origin.repository}/releases/latest/download/update.json`;
+const legacyUrl = `https://api.github.com/repos/${origin.repository}/releases/latest`;
+
+function withoutManifest(fetcher) {
+  return (url, options) => url === manifestUrl ? new Response(null, { status: 404 }) : fetcher(url, options);
+}
+
+function updateManifest(tag, commit, bytes) {
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  return {
+    schema: 1, repository: origin.repository, releaseId: release.id, tag, commit,
+    assets: ['windows-x64.zip', 'macos-arm64.zip', 'macos-x64.zip', 'linux-arm64.tar.gz', 'linux-x64.tar.gz'].map((platform) => {
+      const name = `kimi-code-xtools-${tag}-${platform}`;
+      return { name, url: `https://github.com/${origin.repository}/releases/download/${tag}/${name}`, size: bytes.length, sha256 };
+    }),
+  };
+}
+
+function installerCommands(bytes, { tag, commit, onExtract = () => {} }) {
+  const names = ['release.json', 'payload/scripts/desktop.mjs'];
+  return async (_program, args, options) => {
+    if (args[0] === '-tf') return { stdout: names.join('\n') };
+    if (args[0] === '-tvf') return { stdout: names.map((name) => `-rw-rw-r-- ${name}`).join('\n') };
+    assert.equal(args[0], '-xf');
+    assert.deepEqual(await readFile(args[1]), bytes);
+    onExtract();
+    const payload = join(options.cwd, 'payload');
+    await mkdir(join(payload, 'node_modules', 'ws'), { recursive: true });
+    await writeJson(join(options.cwd, 'release.json'), { repository: origin.repository, commit, release: { id: release.id, tag } });
+    await writeJson(join(payload, 'package.json'), { name: 'kimi-code-xtools', version: tag.slice(1), xtoolsReleaseProtocol: 1 });
+    await writeJson(join(payload, 'node_modules', 'ws', 'package.json'), { name: 'ws' });
+  };
+}
 
 async function until(check) {
   for (let i = 0; i < 110; i += 1) {
@@ -63,19 +97,20 @@ async function fixture(context) {
   return { directory, app, base, updates, launch };
 }
 
-test('discovers the public Release and Windows package digest over HTTPS', async () => {
+test('discovers a legacy Release and Windows package digest when the manifest is missing', async () => {
   const lookups = [];
   const tag = 'v1.2.0';
   const url = `https://github.com/${origin.repository}/releases/download/${tag}/kimi-code-xtools-${tag}-windows-x64.zip`;
   const sha256 = 'c'.repeat(64);
   const result = await latestRelease(origin, { fetcher: async (path) => {
     lookups.push(path);
+    if (path === manifestUrl) return new Response(null, { status: 404 });
     return Response.json({ id: 42, tag_name: tag, published_at: release.publishedAt, draft: false, prerelease: false,
       assets: [{ browser_download_url: url, state: 'uploaded', size: 30, digest: `sha256:${sha256}` }] });
   } });
   assert.deepEqual(result, { ...release, tag, asset: { url, size: 30, sha256 } });
-  assert.deepEqual(lookups, ['https://api.github.com/repos/fixture/kimi-code-xtools/releases/latest']);
-  assert.equal(await latestRelease(origin, { fetcher: async () => Response.json({ prerelease: true }) }), null);
+  assert.deepEqual(lookups, [manifestUrl, legacyUrl]);
+  assert.equal(await latestRelease(origin, { fetcher: withoutManifest(async () => Response.json({ prerelease: true })) }), null);
 });
 
 test('honors GitHub rate-limit headers and keeps other forbidden responses distinct', async () => {
@@ -87,20 +122,35 @@ test('honors GitHub rate-limit headers and keeps other forbidden responses disti
     [403, { ...rateLimit, 'Retry-After': retryAfter.toUTCString() }, retryAfter.getTime()],
     [429, { ...rateLimit, 'Retry-After': '1' }, reset * 1000],
   ]) {
-    const fetcher = async () => new Response(null, { status, headers });
+    const fetcher = withoutManifest(async () => new Response(null, { status, headers }));
     await assert.rejects(latestRelease(origin, { fetcher }), { retryAt });
   }
   const before = Date.now();
-  await assert.rejects(latestRelease(origin, { fetcher: async (url) => url.endsWith('/releases/latest')
+  await assert.rejects(latestRelease(origin, { fetcher: withoutManifest(async (url) => url.endsWith('/releases/latest')
     ? new Response(null, { status: 404 })
-    : new Response(null, { status: 429, headers: { 'Retry-After': '75' } }),
+    : new Response(null, { status: 429, headers: { 'Retry-After': '75' } })),
   }), (error) => error.retryAt >= before + 75_000 && error.retryAt <= Date.now() + 75_000);
   await assert.rejects(latestRelease(origin, {
-    fetcher: async () => new Response(null, { status: 429, headers: { 'Retry-After': 'invalid' } }),
+    fetcher: withoutManifest(async () => new Response(null, { status: 429, headers: { 'Retry-After': 'invalid' } })),
   }), (error) => error.retryAt >= before + 60_000 && error.retryAt <= Date.now() + 60_000);
   await assert.rejects(latestRelease(origin, {
-    fetcher: async () => new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '1' } }),
+    fetcher: withoutManifest(async () => new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '1' } })),
   }), (error) => !error.retryAt && /网络连接/.test(error.message));
+});
+
+test('does not use the legacy API for an invalid static manifest', async () => {
+  const manifest = updateManifest('v1.2.0', 'b'.repeat(40), Buffer.from('fixture installer'));
+  for (const value of [
+    { ...manifest, repository: 'other/kimi-code-xtools' },
+    { ...manifest, commit: 'bad-commit' },
+    { ...manifest, assets: manifest.assets.slice(1) },
+    { ...manifest, assets: [{ ...manifest.assets[0], url: 'https://github.com/other/kimi-code-xtools/releases/download/v1.2.0/package.zip' }, ...manifest.assets.slice(1)] },
+  ]) {
+    await assert.rejects(latestRelease(origin, { fetcher: async (url) => {
+      assert.equal(url, manifestUrl);
+      return Response.json(value);
+    } }), /更新清单无效/);
+  }
 });
 
 test('retains the installed version and resumes scheduled discovery when GitHub quota resets', async (context) => {
@@ -114,8 +164,8 @@ test('retains the installed version and resumes scheduled discovery when GitHub 
   await writeJson(statusPath, { phase: 'installed', installed });
   const reset = Math.ceil(Date.now() / 1000) + 120;
   const limited = await checkForRelease(base, { mode: 'check', checkout: assert.fail, lookup: (config) => latestRelease(config, {
-    fetcher: async () => new Response(null, { status: 403,
-      headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(reset) } }),
+    fetcher: withoutManifest(async () => new Response(null, { status: 403,
+      headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(reset) } })),
   }) });
   assert.equal(limited.phase, 'rate-limited');
   assert.equal(limited.retryAt, reset * 1000);
@@ -124,8 +174,9 @@ test('retains the installed version and resumes scheduled discovery when GitHub 
   assert.equal(shown.installedVersion, entry.version);
   assert.equal(shown.readyRelease, installed.id);
   assert.equal(shown.phase, 'rate-limited');
-  assert.equal((await checkForRelease(base, { mode: 'check', lookup: assert.fail })).retryAt, limited.retryAt);
-  assert.equal((await checkForRelease(base, { mode: 'install', lookup: assert.fail })).phase, 'rate-limited');
+  const duringQuota = (config, options) => latestRelease(config, { ...options, fetcher: withoutManifest(assert.fail) });
+  assert.equal((await checkForRelease(base, { mode: 'check', lookup: duringQuota })).retryAt, limited.retryAt);
+  assert.equal((await checkForRelease(base, { mode: 'install', lookup: duringQuota })).phase, 'rate-limited');
 
   const tag = 'v1.2.0';
   const worker = join(directory, 'quota-reset-worker.mjs');
@@ -133,8 +184,10 @@ test('retains the installed version and resumes scheduled discovery when GitHub 
   await writeFile(worker, `import { writeFile } from 'node:fs/promises';
 import { checkForRelease, latestRelease } from ${JSON.stringify(updateModule)};
 await writeFile(${JSON.stringify(observed)}, 'started');
-await checkForRelease(process.argv[2], { lookup: (config) => latestRelease(config, {
-  fetcher: async () => Response.json({ id: 42, tag_name: ${JSON.stringify(tag)}, published_at: ${JSON.stringify(release.publishedAt)} }),
+await checkForRelease(process.argv[2], { lookup: (config, options) => latestRelease(config, {
+  ...options,
+  fetcher: async (url) => url === ${JSON.stringify(manifestUrl)} ? new Response(null, { status: 404 })
+    : Response.json({ id: 42, tag_name: ${JSON.stringify(tag)}, published_at: ${JSON.stringify(release.publishedAt)} }),
 }) });`);
   const stop = startReleaseMonitor(base, worker, 50);
   try {
@@ -149,6 +202,33 @@ await checkForRelease(process.argv[2], { lookup: (config) => latestRelease(confi
     assert.equal(result.retryAt, undefined);
     assert.equal(result.installedVersion, entry.version);
     assert.deepEqual(result.installed, installed);
+  } finally { stop(); }
+  await until(() => readFile(join(updates, 'check.pid')).then(() => false, (error) => error.code === 'ENOENT'));
+});
+
+test('scheduled discovery uses the static manifest during the REST cooldown', async (context) => {
+  const { directory, app, base, updates } = await fixture(context);
+  const retryAt = Date.now() + checkInterval * 2;
+  const tag = 'v1.2.0';
+  const manifest = updateManifest(tag, 'b'.repeat(40), Buffer.from('fixture installer'));
+  await writeJson(join(updates, 'config.json'), { ...origin, app, enabled: true, autoInstall: false });
+  await writeJson(join(updates, 'status.json'), { phase: 'rate-limited', checkedAt: Date.now() - checkInterval - 1, retryAt });
+  const worker = join(directory, 'static-update-worker.mjs');
+  await writeFile(worker, [
+    'import { checkForRelease, latestRelease } from ' + JSON.stringify(updateModule) + ';',
+    'await checkForRelease(process.argv[2], { lookup: (config, options) => latestRelease(config, {',
+    '  ...options, fetcher: async (url) => url === ' + JSON.stringify(manifestUrl) + ' ? Response.json(' + JSON.stringify(manifest) + ')',
+    '    : new Response(null, { status: 403, headers: { "X-RateLimit-Remaining": "0" } }),',
+    '}) });',
+  ].join('\n'));
+  const stop = startReleaseMonitor(base, worker, 50);
+  try {
+    const result = await until(async () => {
+      const status = await releaseStatus(base);
+      return status.phase === 'available' && status;
+    });
+    assert.equal(result.tag, tag);
+    assert.equal(result.retryAt, retryAt);
   } finally { stop(); }
   await until(() => readFile(join(updates, 'check.pid')).then(() => false, (error) => error.code === 'ENOENT'));
 });
@@ -272,6 +352,7 @@ test('manual discovery installs a checked package with scheduled checks off and 
   const published = { ...release, tag, asset: { url, size: bytes.length, sha256 } };
   const target = `https://api.github.com/repos/${origin.repository}/commits/${tag}`;
   const fetcher = async (address) => {
+    if (address === manifestUrl) return new Response(null, { status: 404 });
     if (address === url) return new Response(bytes);
     if (address === target) return Response.json({ sha: commit });
     assert.equal(address, `https://api.github.com/repos/${origin.repository}/releases/latest`);
@@ -318,6 +399,104 @@ test('manual discovery installs a checked package with scheduled checks off and 
       ? new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(reset) } })
       : fetcher(address),
   }), { retryAt: reset * 1000 });
+});
+
+test('a static update is discovered, verified, installed, and reloaded with REST returning 403', async (context) => {
+  const { app, base, updates } = await fixture(context);
+  const tag = 'v1.2.0';
+  const commit = 'b'.repeat(40);
+  const bytes = Buffer.from('fixture installer bytes');
+  const manifest = updateManifest(tag, commit, bytes);
+  const cdn = 'https://release-assets.githubusercontent.com/fixture/update.json';
+  const requests = [];
+  const fetcher = async (url, options) => {
+    requests.push(url);
+    if (url.startsWith('https://api.github.com/')) {
+      return new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '0' } });
+    }
+    assert.equal(options.redirect, 'manual');
+    if (url === manifestUrl) return new Response(null, { status: 302, headers: { Location: cdn } });
+    if (url === cdn) return Response.json(manifest);
+    assert.equal(url, manifest.assets[0].url);
+    return new Response(bytes);
+  };
+  const lookup = (config, options) => latestRelease(config, { ...options, fetcher });
+  const configPath = join(updates, 'config.json');
+  const config = { ...origin, app, enabled: false, autoInstall: false };
+  const retryAt = Date.now() + checkInterval;
+  runDesktop('install', app, { releaseId: '41' });
+  await writeJson(configPath, config);
+  await writeJson(join(updates, 'status.json'), { phase: 'rate-limited', checkedAt: Date.now(), retryAt });
+
+  const checked = await checkForRelease(base, { mode: 'check', lookup, checkout: assert.fail });
+  assert.equal(checked.phase, 'available', checked.reason);
+  assert.equal(checked.tag, tag);
+  assert.equal(checked.retryAt, retryAt);
+  await writeJson(configPath, { ...config, autoInstall: true });
+  const installed = await checkForRelease(base, {
+    lookup,
+    checkout: (root, settings, release) => downloadRelease(root, settings, release, {
+      fetcher, run: installerCommands(bytes, { tag, commit }),
+    }),
+    install: (_base, _settings, release, candidate, { manual }) => {
+      assert.equal(manual, false);
+      assert.equal(candidate.commit, commit);
+      return installWindowsDesktop(app, { base, release: 'auto', startup: { register() {} },
+        applyRenderer: (path, options) => runDesktop('install', path, { ...options, releaseId: release.id }),
+      });
+    },
+  });
+  assert.equal(installed.phase, 'installed', installed.reason);
+  assert.equal(installed.installed.commit, commit);
+  assert.deepEqual(requests, [manifestUrl, cdn, manifestUrl, cdn, manifest.assets[0].url]);
+
+  const bridge = await liveBridge(base);
+  const window = new EventTarget();
+  let reloads = 0;
+  let poll;
+  window.location = { href: 'app://renderer/', reload: () => reloads++ };
+  window.document = { querySelector: (selector) => selector.includes('repair') ? null : { content: '41' } };
+  const sessionStorage = new Map();
+  window.sessionStorage = { getItem: (key) => sessionStorage.get(key), setItem: (key, value) => sessionStorage.set(key, value) };
+  window.setInterval = (callback) => { poll = callback; return 1; };
+  window.clearInterval = () => {};
+  const stop = watchReleaseReload(window, async () => (await bridgeRequest(bridge.endpoint, '/updates')).json());
+  try {
+    await until(() => reloads === 1);
+    await poll();
+    assert.equal(reloads, 1);
+  } finally { stop(); }
+});
+
+test('a static update with a wrong digest or package commit is rejected before installation', async (context) => {
+  const { app, base } = await fixture(context);
+  const tag = 'v1.2.0';
+  const commit = 'b'.repeat(40);
+  const bytes = Buffer.from('fixture installer bytes');
+  const manifest = updateManifest(tag, commit, bytes);
+  const before = await readFile(join(app, 'index.html'));
+  for (const [archive, run, reason] of [
+    [Buffer.alloc(bytes.length), assert.fail, /SHA-256/],
+    [bytes, installerCommands(bytes, { tag, commit: 'c'.repeat(40) }), /标签不匹配/],
+  ]) {
+    const requests = [];
+    const fetcher = async (url) => {
+      requests.push(url);
+      if (url === manifestUrl) return Response.json(manifest);
+      if (url === manifest.assets[0].url) return new Response(archive);
+      return new Response(null, { status: 403, headers: { 'X-RateLimit-Remaining': '0' } });
+    };
+    const result = await checkForRelease(base, {
+      mode: 'install', lookup: (config, options) => latestRelease(config, { ...options, fetcher }),
+      checkout: (root, config, release) => downloadRelease(root, config, release, { fetcher, run }),
+      install: assert.fail,
+    });
+    assert.equal(result.phase, 'failed');
+    assert.match(result.reason, reason);
+    assert.deepEqual(requests, [manifestUrl, manifest.assets[0].url]);
+    assert.deepEqual(await readFile(join(app, 'index.html')), before);
+    assert.equal((await releaseStatus(base)).readyRelease, undefined);
+  }
 });
 
 test('keeps the original entry and restarts the old helper when the installation fails', async (context) => {
