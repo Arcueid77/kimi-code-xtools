@@ -9,7 +9,7 @@ import { saveFeatures, setSafeMode } from '../scripts/feature-settings.mjs';
 import { readSessionTiming } from '../scripts/session-timing.mjs';
 import { bridgeRequest, readHelperEndpoint } from '../scripts/update-state.mjs';
 
-const selection = { workspace: 'wm_local', session: 'session_fixture',
+const selection = { workspace: 'wm_local.fixture', session: 'session_fixture',
   request: '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea', step: 1 };
 const other = 'ef095139-2be7-449d-be58-3ccc1ee9cb52';
 const measured = { usage: { output: 100 }, timing: { stream_ms: 2_000, first_token_ms: 110 } };
@@ -51,6 +51,7 @@ test('rejects missing pairs and directories outside the selected session', async
   await writeFile(wire, event({ llmStreamDurationMs: undefined }) + event({ uuid: other, usage: undefined }));
   assert.equal(await readSessionTiming(home, selection), null);
   assert.equal(await readSessionTiming(home, { ...selection, workspace: '../other' }), null);
+  assert.equal(await readSessionTiming(home, { ...selection, workspace: selection.workspace + '.' }), null);
   await writeFile(wire, event());
   const alias = join(home, 'sessions', 'wm_link');
   await symlink(join(home, 'sessions', selection.workspace), alias, 'junction');

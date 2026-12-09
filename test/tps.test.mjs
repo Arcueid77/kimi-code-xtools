@@ -49,6 +49,65 @@ test('reads completed requests only on the native local WebSocket', () => {
   assert.ok(local instanceof Socket);
 });
 
+test('updates a live estimate from new text deltas and switches to measured TPS after the request', () => {
+  let elapsed = 0;
+  const meter = createTpsMeter(() => {}, { clock: () => elapsed });
+  const context = { session_id: 'a', agent_id: 'main', turn_id: 'turn-a' };
+  const item = { type: 'reasoning', item_id: 'thought', step_index: 1, created_at: '2026-12-04T00:00:00Z' };
+  const push = (event) => meter.observe(JSON.stringify({ ...context, ...event }));
+  function delta(at, text, fields = {}) {
+    elapsed = at;
+    push({ type: 'item.delta', item_id: item.item_id, field: 'text', delta: text,
+      event_created_at: new Date(Date.parse(item.created_at) + at).toISOString(), ...fields });
+  }
+  push({ type: 'item.started', item });
+  delta(0, 'x'.repeat(2_192)); // A buffered first chunk is excluded from the timing interval.
+  delta(104, '字'.repeat(15));
+  assert.equal(meter.live('a')?.tps, undefined);
+  delta(800, 'text', { agent_id: 'worker' });
+  delta(900, 'x'.repeat(4_000), { field: 'output' });
+  delta(1_000, 'x'.repeat(20));
+  assert.equal(meter.live('a').tps, 20);
+  delta(1_250, 'x'.repeat(80));
+  assert.equal(meter.live('a').tps, 32);
+  assert.equal(meter.live('b'), undefined);
+  assert.deepEqual(meter.history('a'), []);
+  elapsed = 4_250;
+  meter.expireLive();
+  assert.equal(meter.live('a')?.tps, undefined);
+  delta(4_500, 'x'.repeat(80));
+  delta(5_500, 'x'.repeat(120));
+  assert.equal(meter.live('a').tps, 30);
+  push({ type: 'turn.updated', step: { index: 1, ended_at: '2026-12-04T00:00:06Z', usage: { output: 100 } } });
+  assert.equal(meter.live('a'), undefined);
+  assert.equal(meter.sample('a').tps, undefined);
+  push(completed({ output: 100, stream: 2_000, time: '2026-12-04T00:00:06Z' }));
+  assert.equal(meter.sample('a').tps, 50);
+  assert.deepEqual(meter.history('a').map(({ tps }) => tps), [50]);
+});
+
+test('reconnect uses fresh deltas without counting replayed text and retries clear the old estimate', () => {
+  let elapsed = 0;
+  const meter = createTpsMeter(() => {}, { clock: () => elapsed });
+  const item = { type: 'assistant_message', status: 'running', item_id: 'reply', step_index: 1, text: 'x'.repeat(7_200) };
+  const push = (type, fields) => meter.observe(JSON.stringify({ type: 'event', payload: {
+    type, session_id: 'remote-chat', agent_id: 'main', turn_id: 'turn-a', ...fields,
+  } }));
+  push('turns', { turns: [{ turn_id: 'turn-a', status: 'running', items: [item] }] });
+  const delta = (text) => push('item.delta', { item_id: 'reply', field: 'text', delta: text,
+    event_created_at: new Date(Date.parse('2026-12-04T00:00:00Z') + elapsed).toISOString() });
+  delta('abcd');
+  elapsed = 1_000;
+  delta('x'.repeat(40));
+  assert.equal(meter.live('remote-chat')?.tps, 10);
+  push('turn.updated', { retry: { attempt: 1 } });
+  assert.equal(meter.live('remote-chat'), undefined);
+  elapsed = 2_000;
+  delta('x'.repeat(40));
+  assert.equal(meter.live('remote-chat'), undefined);
+  assert.deepEqual(meter.history('remote-chat'), []);
+});
+
 test('retains ordinary KAP metrics and adds TPS only when a measured pair arrives', () => {
   const meter = createTpsMeter(() => {});
   const context = { session_id: 'a', agent_id: 'main', turn_id: 'turn-a' };

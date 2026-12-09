@@ -55,6 +55,8 @@ const copy = {
     noProject: '不关联项目', chooseProject: '选择项目', addProject: '添加项目',
     standaloneGroup: '无项目会话',
     speed: '生成速度', firstToken: '主机首响应', cacheHit: '缓存命中率', waiting: '当前会话还没有速度样本。',
+    liveSpeed: '实时估算', waitingForStream: '正在等待足够的流式输出…',
+    liveDetail: '根据收到的回答和思考文本估算。',
     measurement: (tokens, ms) => `最近一次模型请求输出 ${tokens} Token，流式生成 ${(ms / 1_000).toFixed(2)} 秒。`,
     output: (tokens) => `输出 ${tokens} Token`,
   },
@@ -62,6 +64,8 @@ const copy = {
     noProject: 'No project', chooseProject: 'Select project', addProject: 'New project',
     standaloneGroup: 'No project',
     speed: 'Generation speed', firstToken: 'Host first response', cacheHit: 'Cache hit rate', waiting: 'No speed sample for this chat yet.',
+    liveSpeed: 'Live estimate', waitingForStream: 'Waiting for enough streaming output…',
+    liveDetail: 'Estimated from streamed answers and reasoning text.',
     measurement: (tokens, ms) => `The last model request generated ${tokens} tokens in ${(ms / 1_000).toFixed(2)} seconds.`,
     output: (tokens) => `${tokens} output tokens`,
   },
@@ -541,10 +545,18 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
 
   function readout() {
     const id = activeSession();
-    const sample = meter?.sample(id);
     const history = meter?.history(id) ?? [];
     const locale = language();
     const labels = copy[locale];
+    const live = meter?.live(id);
+    if (live) {
+      const estimated = live.tps !== undefined;
+      const badge = estimated ? `≈ ${formatTps(live.tps, locale)} TPS` : '— TPS';
+      const speed = estimated ? `${badge} · ${labels.liveSpeed}` : labels.waitingForStream;
+      const detail = estimated ? labels.liveDetail : labels.waitingForStream;
+      return { badge, speed, detail, sampleDetail: estimated ? detail : undefined, firstToken: '—', cacheHit: '—', history };
+    }
+    const sample = meter?.sample(id);
     const badge = `${formatTps(sample?.tps, locale)} TPS`;
     const missing = missingStreamingTiming(locale);
     if (!sample) return { badge, speed: `— · ${missing}`, detail: labels.waiting, firstToken: '—', cacheHit: '—', history };
@@ -976,6 +988,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         let pending;
         meter = generation;
         observeLocalMetrics();
+        scope.interval(window, generation.expireLive, 500);
         draw(scope, 'metrics', () => {
           refreshSpeedBadges();
           const session = activeSession();
@@ -990,9 +1003,15 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           pending = new AbortController();
           const signal = AbortSignal.any([scope.signal, pending.signal]);
           const request = sample.requestId;
-          void control.sessionTiming({ session, workspace, request, step: sample.stepIndex }, signal).then((value) => {
+          const query = { session, workspace, request, step: sample.stepIndex };
+          void (async () => {
+            let value = await control.sessionTiming(query, signal);
+            if (!value && !signal.aborted) {
+              await new Promise((resolve) => window.setTimeout(resolve, 400));
+              if (!signal.aborted) value = await control.sessionTiming(query, signal);
+            }
             if (value && !signal.aborted && activeSession() === session) generation.applyTiming(session, request, value);
-          }).catch(() => {});
+          })().catch(() => {});
         }, ['kimi.sessions']);
         scope.own(() => {
           pending?.abort();

@@ -36,7 +36,7 @@ An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtim
 
 Confirm turn rewind in an idle local chat to remove the selected turn and the history after it. Handle file changes separately. Outbound notifications use anonymous status summaries. WebDAV sync includes portable settings, simple SSH aliases, and bookmark anchors. Secure storage for outbound credentials currently requires Windows. [Feature controls and limits](docs/feature-management.md)
 
-TPS uses the output token count and measured streaming duration reported together for one model request. When regular local conversation events omit timing, the helper can use the request ID to read measurements from recent records for the current conversation. Without a matching pair, the badge shows `— TPS` and the tooltip shows “— · Measured streaming time unavailable”. First response and cache hit rate display independently. The `≈` prefix marks first-response estimates.
+During generation, the badge shows a live `≈ TPS` estimate from incoming answer and reasoning text. After a request ends, TPS uses the output token count and measured streaming duration for that request. When regular local conversation events omit timing, the helper can use the request ID to read measurements from recent records for the current conversation. Without a matching pair after completion, the badge shows `— TPS`. First response and cache hit rate display independently. The `≈` prefix also marks first-response estimates.
 
 Request history retains up to 5,000 records from the past 30 days. Totals show known tokens and the number of samples with complete fields. First response from call start, first response from send time, and estimates each have their own timing basis.
 

@@ -3,7 +3,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { measuredFields, outputSpeed } from '../src/request-metrics.mjs';
 
-const segment = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
+const segment = /^[a-z0-9](?:[a-z0-9_-]|\.(?=[a-z0-9_-])){0,127}$/i;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const tailBytes = 512 * 1024;
 
