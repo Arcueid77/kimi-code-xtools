@@ -265,7 +265,22 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
     }
   }
 
-  return { root, render, decorate, dispose() {
+  return { root, render, decorate,
+    exportAnchors: () => load().map(({ session, turn }) => ({ session, turn })).slice(0, 250),
+    mergeAnchors(items) {
+      const current = load();
+      if (!scope || !Array.isArray(items)) return;
+      const seen = new Set(current.map(item => JSON.stringify([item.session, item.turn])));
+      const next = [...current];
+      for (const { session, turn } of items.slice(0, 250)) {
+        const key = JSON.stringify([session, turn]);
+        if (seen.has(key) || typeof session !== 'string' || typeof turn !== 'string') continue;
+        seen.add(key);
+        next.push({ session, turn, title: titleFor(session), at: Date.now() });
+      }
+      if (next.length !== current.length) persist(next);
+    },
+    dispose() {
     navigation?.abort();
     editing = undefined;
     for (const [toast, timer] of toasts) { window.clearTimeout(timer); toast.remove(); }

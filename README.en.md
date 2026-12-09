@@ -23,13 +23,18 @@ An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtim
 | Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see time to first token and cache hit rate. |
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Requests & errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
-| Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. When you fork from a reply, the new conversation jumps to that reply after its history loads. |
+| Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. |
 | Import sessions | Open **XTools → Import sessions** to search local CLI sessions and preview a handoff. Create a native session with the handoff in the composer or as a Markdown attachment. The handoff remains a draft by default. |
 | Current account quota | See the remaining quota and reset times returned for the current account in **XTools → Overview**. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 | Wide conversation column | Turn it on in **XTools → Settings**. Content still fits the available space in narrow windows. |
 | File previews | Open file and line references in replies. Search with **Ctrl+F / Command+F** and jump to the next or previous match with **Enter / Shift+Enter**. Search added, deleted, and context lines in both Git diffs and conversation change diffs. Switch back to a file tab to resume reading. |
 | Projects and sessions | Project headers show counts for running sessions and sessions waiting for input. Drag regular sessions within a project or use **Alt+↑ / Alt+↓**. The reset button restores recent-activity order. In manual project sort mode, remote project order is saved per host and restored when its list reloads or the host reconnects. |
+| Diagnostics and usage | Filter cache drops, cold cache writes, and compaction. Overview shows native context estimates, observed compactions, quota curves, and daily activity by model. Observed per-device totals are optional. |
+| Editing and local search | Enable local turn rewind, plain-text and TXT attachment paste, or local history search separately. Search covers messages, code, and terminal tool output retained by KAP. Local previews can open in an external editor. Supported clients handle folder drops natively. |
+| Appearance and integrations | Adjust spacing, user message color, conversation font, and weight. Local CSS, appearance scripts, outbound notifications, and WebDAV have separate switches. Windows updates offer Stable and Beta channels. |
+
+Confirm turn rewind in an idle local chat to remove the selected turn and the history after it. Handle file changes separately. Outbound notifications use anonymous status summaries. WebDAV sync includes portable settings, simple SSH aliases, and bookmark anchors. Secure storage for outbound credentials currently requires Windows. [Feature controls and limits](docs/feature-management.md)
 
 TPS uses the output token count and measured streaming duration reported together for one model request. When measured timing is unavailable, the display shows `— TPS` and retains any recorded token count and first-response time. The `≈` prefix marks first-response estimates from session events. Trends use measured samples only.
 

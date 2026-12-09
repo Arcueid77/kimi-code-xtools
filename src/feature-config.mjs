@@ -6,12 +6,19 @@ export const featureDefinitions = [
   { id: 'metrics.generation', title: ['生成指标', 'Generation metrics'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'metrics.requests', title: ['请求记录', 'Request history'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'metrics.quota', title: ['账号额度与提醒', 'Account quota and reminders'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'metrics.insights', title: ['诊断与用量分析', 'Diagnostics and usage insights'], risk: 'low', restartPolicy: 'hot', dependencies: ['metrics.requests'], added: true },
+  { id: 'metrics.devices', title: ['已观察的多设备统计', 'Observed usage by device'], risk: 'low', restartPolicy: 'hot', dependencies: ['metrics.insights'], optIn: true, added: true },
   { id: 'chat.standalone', title: ['无项目会话', 'Standalone chats'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.session-tools', title: ['会话工具与书签', 'Conversation tools and bookmarks'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.cli-import', title: ['本机 CLI 会话导入', 'Local CLI session import'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.file-references', title: ['文件名行号跳转', 'File name and line links'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.preview-tools', title: ['文件预览增强', 'File preview tools'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.rewind', title: ['回退历史轮次', 'Rewind a conversation turn'], risk: 'high', restartPolicy: 'hot', dependencies: ['chat.session-tools'], optIn: true, added: true },
+  { id: 'chat.paste', title: ['纯文本粘贴与长文本附件', 'Plain paste and long text attachments'], risk: 'medium', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
+  { id: 'chat.editor-actions', title: ['文件预览外部编辑器', 'External editors from file preview'], risk: 'medium', restartPolicy: 'hot', dependencies: ['chat.preview-tools'], added: true },
+  { id: 'chat.folder-drop', title: ['拖入本地项目文件夹', 'Drop a local project folder'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
+  { id: 'chat.full-search', title: ['本机正文与终端搜索', 'Local text and terminal search'], risk: 'medium', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
   { id: 'sidebar.project-activity', title: ['项目任务状态', 'Project activity'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'sidebar.session-order', title: ['同项目会话排序', 'Manual session ordering'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'remote.core', title: ['远控后台', 'Remote Control'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
@@ -21,14 +28,35 @@ export const featureDefinitions = [
   { id: 'remote.attachments', title: ['远端附件', 'Remote attachments'], risk: 'medium', restartPolicy: 'hot', dependencies: ['remote.sessions'] },
   { id: 'remote.search', title: ['跨设备搜索', 'Cross-device search'], risk: 'low', restartPolicy: 'hot', dependencies: ['remote.sessions'] },
   { id: 'remote.terminal', title: ['远端原生终端', 'Remote native terminal'], risk: 'high', restartPolicy: 'install', dependencies: ['remote.sessions'] },
+  { id: 'attention.badge', title: ['任务栏与托盘状态', 'Taskbar and tray activity'], risk: 'low', restartPolicy: 'hot', dependencies: ['remote.attention'], optIn: true, added: true },
+  { id: 'attention.webhook', title: ['出站状态通知', 'Outbound status notifications'], risk: 'high', restartPolicy: 'hot', dependencies: ['remote.attention'], optIn: true, added: true },
+  { id: 'appearance.tuning', title: ['紧凑排版与文字样式', 'Compact layout and typography'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
+  { id: 'appearance.user-css', title: ['本地自定义 CSS', 'Local custom CSS'], risk: 'medium', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
+  { id: 'appearance.user-scripts', title: ['本地外观脚本', 'Local appearance scripts'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
+  { id: 'settings.webdav', title: ['WebDAV 设置同步', 'WebDAV settings sync'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
 ];
+
+export const editorChoices = ['default', 'code', 'cursor'];
+export const appearanceFonts = ['system', 'sans-serif', 'serif', 'monospace'];
+export const appearanceWeights = ['system', 400, 450, 500, 550, 600, 650, 700];
+export function workflowOptions(value) {
+  return {
+    pasteLimit: Number.isInteger(value?.pasteLimit) ? Math.min(100_000, Math.max(500, value.pasteLimit)) : 8_000,
+    editor: editorChoices.includes(value?.editor) ? value.editor : 'default',
+    compact: value?.compact === true,
+    bubble: typeof value?.bubble === 'string' && /^#[0-9a-f]{6}$/i.test(value.bubble) ? value.bubble.toLowerCase() : '',
+    font: appearanceFonts.includes(value?.font) ? value.font : 'system',
+    weight: appearanceWeights.includes(value?.weight) ? value.weight : 'system',
+  };
+}
 
 export function featurePreset(profile = 'standard', { terminalInstalled = false, metricsHidden = false } = {}) {
   return {
     version: featureVersion,
     profile,
     updatedAt: 0,
-    features: Object.fromEntries(featureDefinitions.map(({ id }) => {
+    features: Object.fromEntries(featureDefinitions.map(({ id, optIn }) => {
+      if (optIn) return [id, 'off'];
       if (profile === 'compatible' && id.startsWith('remote.')) return [id, 'off'];
       if (profile === 'full') return [id, 'on'];
       if (id === 'chat.reading-width') return [id, 'off'];
@@ -42,13 +70,14 @@ export function featurePreset(profile = 'standard', { terminalInstalled = false,
 export function normalizeFeatures(value, previous) {
   if (value?.version !== featureVersion || !profiles.includes(value.profile) ||
       !value.features || typeof value.features !== 'object' || Array.isArray(value.features)) return null;
-  const defaults = previous ?? featurePreset(value.profile);
+  const defaults = featurePreset(value.profile);
   return {
     version: featureVersion, profile: value.profile,
     updatedAt: Number.isSafeInteger(value.updatedAt) && value.updatedAt >= 0 ? value.updatedAt : 0,
     features: Object.fromEntries(featureDefinitions.map(({ id }) => [
-      id, modes.includes(value.features[id]) ? value.features[id] : defaults.features[id],
+      id, modes.includes(value.features[id]) ? value.features[id] : previous?.features?.[id] ?? defaults.features[id],
     ])),
+    ...(value.options || previous?.options ? { options: workflowOptions(value.options ?? previous.options) } : {}),
   };
 }
 
@@ -63,7 +92,8 @@ export function exportSettings(settings, language) {
   return { format: 'kimi-code-xtools-settings', version: featureVersion,
     profile: profiles.includes(settings.profile) ? settings.profile : 'custom',
     language: portableLanguages.includes(language) ? language : 'follow',
-    features: Object.fromEntries(featureDefinitions.flatMap(({ id }) => modes.includes(settings.features[id]) ? [[id, settings.features[id]]] : [])) };
+    features: Object.fromEntries(featureDefinitions.flatMap(({ id }) => modes.includes(settings.features[id]) ? [[id, settings.features[id]]] : [])),
+    ...(settings.options ? { options: workflowOptions(settings.options) } : {}) };
 }
 
 export function importSettings(value, current) {

@@ -38,7 +38,9 @@ export function repositoryOrigin(cwd) {
 
 const maxArchiveBytes = 180 * 1024 * 1024;
 const maxManifestBytes = 16 * 1024;
-const versionTag = /^v\d+\.\d+\.\d+$/;
+const versionTag = /^v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/;
+const betaTag = /^v\d+\.\d+\.\d+-beta\.\d+$/;
+const updateChannel = (value) => value === 'beta' ? 'beta' : 'stable';
 const commitHash = /^[a-f0-9]{40}$/;
 const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 const platforms = ['windows-x64.zip', 'macos-arm64.zip', 'macos-x64.zip', 'linux-x64.tar.gz', 'linux-arm64.tar.gz'];
@@ -146,11 +148,38 @@ function manifestRelease(value, repository) {
   return { id: releaseId, tag, commit, asset: { url, size, sha256 } };
 }
 
+async function latestBeta(config, repo, fetcher, retryAt) {
+  if (retryAt > Date.now()) throw new GitHubRateLimitError(retryAt);
+  const signal = AbortSignal.timeout(15_000);
+  const response = await githubRequest(repo + '/releases?per_page=100', fetcher, signal);
+  if (!response.ok) throw new Error('beta-discovery-failed');
+  const releases = await response.json();
+  if (!Array.isArray(releases)) throw new Error('beta-list-invalid');
+  const candidates = releases.filter(value => !value?.draft && value?.prerelease === true && betaTag.test(value.tag_name) &&
+    Number.isSafeInteger(value.id) && value.id > 0);
+  const beta = candidates.reduce((left, right) => !left || !versionAtLeast(left.tag_name, right.tag_name) ? right : left, null);
+  if (!beta) return null;
+  const url = new URL('https://github.com/' + config.repository + '/releases/download/' + beta.tag_name + '/update.json');
+  const manifest = await releaseAssetResponse(url, fetcher, signal);
+  if (!manifest?.ok || !manifest.body) {
+    await manifest?.body?.cancel().catch(() => {});
+    throw new Error('beta-manifest-missing');
+  }
+  const release = manifestRelease(await readUpdateManifest(manifest), config.repository);
+  if (release.tag !== beta.tag_name || release.id !== String(beta.id)) throw new Error('beta-manifest-mismatch');
+  return release;
+}
+
 export async function latestRelease(config, { fetcher = fetch, retryAt } = {}) {
   const repo = apiRepository(config);
+  if (updateChannel(config.channel) === 'beta') return latestBeta(config, repo, fetcher, retryAt);
   const url = new URL(`https://github.com/${config.repository}/releases/latest/download/update.json`);
   const response = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000)).catch(() => null);
-  if (response?.ok && response.body) return manifestRelease(await readUpdateManifest(response), config.repository);
+  if (response?.ok && response.body) {
+    const release = manifestRelease(await readUpdateManifest(response), config.repository);
+    if (betaTag.test(release.tag)) throw new Error('stable-manifest-beta');
+    return release;
+  }
   await response?.body?.cancel().catch(() => {});
   if (response?.status !== 404) throw new Error('无法从 GitHub 读取更新清单。');
   if (retryAt > Date.now()) throw new GitHubRateLimitError(retryAt);
@@ -274,11 +303,13 @@ async function recoverRelease(stateDir, config, pending) {
 }
 
 function versionAtLeast(current, candidate) {
-  if (!versionTag.test(current) || !versionTag.test(candidate)) return false;
-  const left = current.slice(1).split('.').map(BigInt);
-  const right = candidate.slice(1).split('.').map(BigInt);
+  const currentParts = versionTag.exec(current), candidateParts = versionTag.exec(candidate);
+  if (!currentParts || !candidateParts) return false;
+  const left = currentParts.slice(1, 4).map(BigInt);
+  const right = candidateParts.slice(1, 4).map(BigInt);
   const difference = left.findIndex((value, index) => value !== right[index]);
-  return difference === -1 || left[difference] > right[difference];
+  if (difference !== -1) return left[difference] > right[difference];
+  return currentParts[4] === undefined || (candidateParts[4] !== undefined && BigInt(currentParts[4]) >= BigInt(candidateParts[4]));
 }
 
 export function automaticInstallation(config) {
@@ -286,7 +317,7 @@ export function automaticInstallation(config) {
 }
 
 function installDiscoveredRelease(config, status) {
-  return automaticInstallation(config) && (['available', 'installing'].includes(status?.phase) ||
+  return updateChannel(config?.channel) === updateChannel(status?.channel) && automaticInstallation(config) && (['available', 'installing'].includes(status?.phase) ||
     (status?.phase === 'rate-limited' && Boolean(status.tag)));
 }
 
@@ -295,6 +326,7 @@ function quotaRetryAt(status) {
 }
 
 function isDue(config, status) {
+  if (updateChannel(config?.channel) !== updateChannel(status?.channel)) return Boolean(config?.enabled);
   const intervalDue = Date.now() - (status?.checkedAt ?? 0) >= checkInterval;
   const autoInstall = installDiscoveredRelease(config, status);
   if (status?.phase === 'rate-limited') return (autoInstall || config?.enabled) && (intervalDue || !quotaRetryAt(status));
@@ -317,7 +349,8 @@ export async function checkForRelease(stateDir, {
     if (!force && !isDue(config, previous)) return previous;
     const checkedAt = Date.now();
     const retryAt = quotaRetryAt(previous);
-    const stable = { installed: previous.installed, checkedAt, retryAt };
+    const channel = updateChannel(config.channel);
+    const stable = { installed: previous.installed, checkedAt, retryAt, ...(channel === 'beta' ? { channel } : {}) };
     let release;
     let installing;
     async function finish(fields) {
@@ -347,7 +380,8 @@ export async function checkForRelease(stateDir, {
       const candidate = await checkout(join(root, 'releases'), config, release);
       const latestConfig = await readJson(settings);
       if (await isSafeMode(stateDir) || latestConfig?.app !== config.app || latestConfig?.repository !== config.repository ||
-          latestConfig?.remote !== config.remote || (!manual && !automaticInstallation(latestConfig))) {
+          latestConfig?.remote !== config.remote || updateChannel(latestConfig?.channel) !== channel ||
+          (!manual && !automaticInstallation(latestConfig))) {
         return await finish({ phase: 'config-changed' });
       }
       installing = { release, commit: candidate.commit, app: config.app, repository: config.repository };
@@ -426,7 +460,9 @@ export async function releaseStatus(stateDir, build, loadedRepair) {
   const root = updateDirectory(stateDir);
   const config = await readJson(join(root, 'config.json'));
   const status = await readJson(join(root, 'status.json')) ?? {};
-  const { installed, pending: _pending, ...check } = status;
+  const { installed, pending: _pending, ...stored } = status;
+  const channel = updateChannel(config?.channel);
+  const check = updateChannel(stored.channel) === channel ? stored : { phase: 'idle', retryAt: stored.retryAt };
   let readyRelease;
   const entry = config?.app && await installedRenderer(config.app).catch(() => null);
   if (installed && installed.repository === config?.repository && installed.app === config?.app &&
@@ -438,7 +474,7 @@ export async function releaseStatus(stateDir, build, loadedRepair) {
     delete check.reason;
   }
   return { configured: Boolean(config), enabled: Boolean(config?.enabled), autoInstall: automaticInstallation(config),
-    manualInstall: true, ...check, installed, installedVersion: entry?.revision && entry.version, readyRelease,
+    manualInstall: true, ...check, channel, installed, installedVersion: entry?.revision && entry.version, readyRelease,
     ...await readRepairStatus(stateDir, build, loadedRepair) };
 }
 
@@ -451,6 +487,12 @@ export async function setAutomaticUpdates(stateDir, enabled, preference = 'enabl
     await writeJson(path, { ...config, autoInstall: automaticInstallation(config), [preference]: enabled });
     return true;
   });
+}
+
+export function setUpdateChannel(stateDir, channel) {
+  if (!['stable', 'beta'].includes(channel)) return undefined;
+  return withProcessLock(join(updateDirectory(stateDir), 'check.pid'),
+    () => setAutomaticUpdates(stateDir, channel, 'channel'));
 }
 
 export function launchUpdateWorker(stateDir, args = [], worker = fileURLToPath(import.meta.url)) {

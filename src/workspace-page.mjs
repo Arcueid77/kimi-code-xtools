@@ -3,15 +3,15 @@ import { createFeaturePage } from './feature-page.mjs';
 import { formatTps, missingStreamingTiming } from './request-metrics.mjs';
 import { timingLabel } from './request-page.mjs';
 
-const views = ['overview', 'requests', 'attention', 'sessions', 'cli-import', 'remote', 'features', 'diagnostics', 'settings'];
+const views = ['overview', 'requests', 'attention', 'sessions', 'local-search', 'cli-import', 'remote', 'features', 'diagnostics', 'settings'];
 const viewIcons = { overview: 'list', requests: 'list', attention: 'bell', sessions: 'folder', 'cli-import': 'file-plus',
-  remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
+  'local-search': 'search', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
 const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
 
 const labels = {
   zh: {
     overview: '概览', remote: '远程主机', features: '功能', diagnostics: '诊断', settings: '设置', back: '返回对话',
-    requests: '请求与错误', 'cli-import': '导入会话',
+    requests: '请求与错误', 'local-search': '本机正文搜索', 'cli-import': '导入会话',
     sessions: '会话工具',
     reloadWaiting: '更新已就绪，待刷新', reloadNow: '立即刷新', completionNotifications: '完成提醒',
     attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
@@ -31,20 +31,24 @@ const labels = {
     configuration: '配置迁移', exportPreferences: '导出设置', importPreferences: '导入设置',
     preferencesDescription: '迁移 XTools 界面语言和功能开关。', preferencesImported: '设置已导入。', preferencesInvalid: '无法读取这份 XTools 设置。',
     updates: '更新与修复', check: '检查更新', installUpdate: '立即更新', automatic: '自动检查更新',
-    automaticDescription: '每 6 小时检查一次正式 Release。', automaticInstall: '发现后自动安装',
+    automaticDescription: '每 6 小时检查当前频道。', automaticInstall: '发现后自动安装',
+    channel: '更新频道', channelDescription: 'Beta 需要 GitHub API 发现候选版。换频道不会降级。',
+    'beta-discovery-failed': '无法读取 Beta 发布列表。', 'beta-list-invalid': 'Beta 发布列表格式无效。',
+    'beta-manifest-missing': 'Beta 版本缺少有效更新清单。', 'beta-manifest-mismatch': 'Beta 清单与发布记录不匹配。',
+    'stable-manifest-beta': 'Stable 清单包含 Beta 标签。',
     automaticInstallDescription: '发现新版时自动下载并安装。关闭时可点击「立即更新」。',
     sourceMissing: '运行安装脚本关联当前仓库后，即可检查更新。',
     release: 'Release 状态', repair: '客户端升级修复', version: '已安装版本',
     about: '关于', source: '项目仓库', ready: '等待检查', loading: '正在读取…',
     unavailable: '无法连接 XTools 后台。', actionFailed: '操作未完成，请稍后重试。',
-    checking: '正在检查…', installing: '正在安装…', current: '已是最新版本', noRelease: '尚无正式 Release',
+    checking: '正在检查…', installing: '正在安装…', current: '已是最新版本', noRelease: '当前频道暂无 Release',
     rateLimited: 'GitHub API 已限流', retryAfter: 'API 重试时间',
     installed: '已安装', available: '有可用更新', failed: '失败', configChanged: '更新设置已变更', repairIdle: '等待客户端升级', pendingReload: '已修复，待刷新',
     repaired: '窗口已加载', pendingHint: '如果窗口没有自动重载，请先进入新建会话，再按 Ctrl+R。',
   },
   en: {
     overview: 'Overview', remote: 'Remote hosts', features: 'Features', diagnostics: 'Diagnostics', settings: 'Settings', back: 'Back to chat',
-    requests: 'Requests & errors', 'cli-import': 'Import sessions',
+    requests: 'Requests & errors', 'local-search': 'Local text search', 'cli-import': 'Import sessions',
     sessions: 'Conversation tools',
     reloadWaiting: 'Update ready, awaiting reload', reloadNow: 'Reload now', completionNotifications: 'Completion reminders',
     attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
@@ -65,13 +69,17 @@ const labels = {
     configuration: 'Transfer settings', exportPreferences: 'Export settings', importPreferences: 'Import settings',
     preferencesDescription: 'Transfer the XTools language and feature switches.', preferencesImported: 'Settings imported.', preferencesInvalid: 'Could not read these XTools settings.',
     updates: 'Updates and repair', check: 'Check for updates', installUpdate: 'Update now', automatic: 'Check for updates automatically',
-    automaticDescription: 'Check for stable Releases every six hours.', automaticInstall: 'Install updates when found',
+    automaticDescription: 'Check the current channel every six hours.', automaticInstall: 'Install updates when found',
+    channel: 'Update channel', channelDescription: 'Beta discovery uses the GitHub API. Changing channels never downgrades.',
+    'beta-discovery-failed': 'Could not read the Beta release list.', 'beta-list-invalid': 'Invalid Beta release list.',
+    'beta-manifest-missing': 'The Beta release has no valid update manifest.', 'beta-manifest-mismatch': 'The Beta manifest does not match its release.',
+    'stable-manifest-beta': 'The Stable manifest contains a Beta tag.',
     automaticInstallDescription: 'Download and install new versions when found. Use Update now when this is off.',
     sourceMissing: 'Run the installer to connect the current repository before checking for updates.',
     release: 'Release status', repair: 'Desktop upgrade repair', version: 'Installed version',
     about: 'About', source: 'Project repository', ready: 'Waiting for a check', loading: 'Loading…',
     unavailable: 'Could not connect to the XTools helper.', actionFailed: 'The action could not complete. Try again shortly.',
-    checking: 'Checking…', installing: 'Installing…', current: 'Up to date', noRelease: 'No stable Release yet',
+    checking: 'Checking…', installing: 'Installing…', current: 'Up to date', noRelease: 'No release in this channel yet',
     rateLimited: 'GitHub API rate limit reached', retryAfter: 'API retry after',
     installed: 'Installed', available: 'Update available', failed: 'Failed', configChanged: 'Update settings changed', repairIdle: 'Waiting for a Desktop upgrade',
     pendingReload: 'Repaired, awaiting reload', repaired: 'Window loaded',
@@ -85,7 +93,8 @@ const phases = {
 };
 
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
-  activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, bookmarks, quotaCard, revision, runtimeMode,
+  activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, localSearch, bookmarks, quotaCard, insights,
+  workflowPage, revision, runtimeMode,
   updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading,
   exportPreferences, importPreferences, onChange, features }) {
   const build = revision?.slice(0, 8);
@@ -164,6 +173,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
             <button type="button" data-xtools-view="requests"></button>
             <button type="button" data-xtools-view="attention"></button>
             <button type="button" data-xtools-view="sessions"></button>
+            <button type="button" data-xtools-view="local-search" data-requires="chat.full-search"></button>
             <button type="button" data-xtools-view="cli-import"></button>
             <button type="button" data-xtools-view="remote"></button>
             <button type="button" data-xtools-view="features"></button>
@@ -253,6 +263,12 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                   <button type="button" class="xtools-workspace-button" data-action="check"></button>
                 </div>
                 <div class="xtools-workspace-row">
+                  <div><label for="xtools-update-channel" data-copy="channel"></label><p data-copy="channelDescription"></p></div>
+                  <select id="xtools-update-channel" class="xtools-workflow-select" data-action="channel">
+                    <option value="stable">Stable</option><option value="beta">Beta</option>
+                  </select>
+                </div>
+                <div class="xtools-workspace-row">
                   <div><span id="xtools-automatic-setting" data-copy="automatic"></span><p data-copy="automaticDescription"></p></div>
                   <button type="button" class="xtools-switch" data-action="automatic" role="switch" aria-labelledby="xtools-automatic-setting"></button>
                 </div>
@@ -291,7 +307,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     if (requestPage) main.querySelector('.xtools-workspace-content').append(requestPage.root);
     if (sessionTools) main.querySelector('.xtools-workspace-content').append(sessionTools.root);
     if (cliImportPage) main.querySelector('.xtools-workspace-content').append(cliImportPage.root);
+    if (localSearch) main.querySelector('.xtools-workspace-content').append(localSearch.root);
+    if (workflowPage) main.querySelector('[data-xtools-section="settings"]').append(workflowPage.root);
     if (quotaCard) main.querySelector('[data-xtools-section="overview"]').append(quotaCard.root);
+    if (insights) main.querySelector('[data-xtools-section="overview"]').append(insights.root);
     if (features) {
       featurePage = createFeaturePage(document, features, language, nativeUi);
       main.querySelector('[data-xtools-section="features"]').append(featurePage.root);
@@ -525,6 +544,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
 
   function paintSettings(copy) {
     setText(node('[data-value="settingsImport"]'), settingsImport ? copy[settingsImport] : '');
+    const channel = node('[data-action="channel"]');
+    channel.value = status?.channel === 'beta' ? 'beta' : 'stable';
+    channel.disabled = updateUnavailable() || ['checking', 'installing'].includes(status?.phase);
+    channel.onchange = () => void runUpdateAction('channel', channel.value);
     const version = status?.installedVersion ?? document.querySelector('meta[name="kimi-code-xtools-version"]')?.content;
     const installed = (version && `v${version}`) || (status?.readyRelease && status.installed?.tag) || build;
     const retry = status?.phase === 'rate-limited' && Number.isSafeInteger(status.retryAt)
@@ -533,7 +556,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     const checkFailed = statusUnavailable || ['failed', 'rate-limited'].includes(status?.phase);
     const releaseText = statusUnavailable ? copy.unavailable : !status ? copy.loading : !status.configured ? copy.sourceMissing
       : updatePending() ? copy[requestedAction === 'install' ? 'installing' : 'checking']
-      : [copy[phases[status.phase]] ?? copy.ready, status.tag, retry && `${copy.retryAfter} ${retry}`, status.reason].filter(Boolean).join(' · ');
+      : [copy[phases[status.phase]] ?? copy.ready, status.tag, retry && `${copy.retryAfter} ${retry}`, copy[status.reason] ?? status.reason].filter(Boolean).join(' · ');
     setText(node('[data-value="release"]'), updateWaiting() ? copy.reloadWaiting
       : [releaseText, checkFailed && installed && `${copy.version} ${installed}`].filter(Boolean).join(' · '));
     const repair = status?.repair;
@@ -561,7 +584,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     }
   }
 
-  async function runUpdateAction(action) {
+  async function runUpdateAction(action, channel) {
     if (requesting || !status?.configured) return;
     requesting = true;
     actionError = false;
@@ -571,7 +594,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         requestedAt = Date.now();
         requestedAction = action;
         await (action === 'install' ? remote.installUpdate() : remote.checkForUpdate());
-      } else if (action === 'automatic') status = await remote.setAutomaticUpdates(!status.enabled);
+      } else if (action === 'channel') status = await remote.setUpdateChannel(channel);
+      else if (action === 'automatic') status = await remote.setAutomaticUpdates(!status.enabled);
       else status = await remote.setAutomaticInstallation(!status.autoInstall);
     } catch {
       actionError = true;
@@ -591,6 +615,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       sessionTools?.visible(false);
       cliImportPage?.visible(false);
       quotaCard?.visible(false);
+      insights?.visible(false);
+      localSearch?.visible(false);
+      workflowPage?.visible(false);
       host?.classList.remove('xtools-workspace-active');
       host = undefined;
       if (page) page.hidden = true;
@@ -612,12 +639,17 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       const importVisible = Boolean(cliImportPage && (!features || features.active('chat.cli-import')));
       if ((!remoteVisible && current === 'remote') || (!attentionVisible && current === 'attention') ||
           (!requestsVisible && current === 'requests') || (!toolsVisible && current === 'sessions') ||
-          (!importVisible && current === 'cli-import')) { current = 'overview'; storeView(); }
+          (!importVisible && current === 'cli-import') || (current === 'local-search' && !features?.active('chat.full-search'))) {
+        current = 'overview'; storeView();
+      }
       attention.visible(current === 'attention');
       requestPage?.visible(current === 'requests');
       sessionTools?.visible(current === 'sessions');
       cliImportPage?.visible(current === 'cli-import');
       quotaCard?.visible(current === 'overview' && (!features || features.active('metrics.quota')));
+      insights?.visible(current === 'overview' && features?.active('metrics.insights'));
+      localSearch?.visible(current === 'local-search');
+      workflowPage?.visible(current === 'settings');
       for (const element of page.querySelectorAll('[data-requires]')) {
         element.hidden = Boolean(features && !features.active(element.dataset.requires));
       }
@@ -643,8 +675,11 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         setText(exportNotice, exportNotice.hidden ? '' : copy.exportFailed);
         paintHistory(history);
         quotaCard?.render();
+        insights?.render();
       } else if (current === 'requests') {
         requestPage.render();
+      } else if (current === 'local-search') {
+        localSearch?.render();
       } else if (current === 'sessions') {
         sessionTools.render();
         bookmarks?.render();
@@ -659,6 +694,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         featurePage?.render();
       } else if (current === 'settings') {
         paintSettings(copy);
+        workflowPage?.render();
       }
     }
     renderedView = next ? current : undefined;
@@ -687,6 +723,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       sessionTools?.dispose();
       cliImportPage?.dispose();
       quotaCard?.visible(false);
+      insights?.visible(false);
+      localSearch?.visible(false);
+      workflowPage?.visible(false);
       featurePage?.dispose();
       host?.classList.remove('xtools-workspace-active');
       page?.remove();

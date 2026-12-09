@@ -35,7 +35,7 @@ async function verify(archive, root, version) {
 }
 
 async function stageLaunchers(tag, builds, output) {
-  if (!/^v\d+\.\d+\.\d+$/.test(tag) || !builds || !output) throw new Error('Expected a release tag, artifact directory, and staging directory.');
+  if (!/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag) || !builds || !output) throw new Error('Expected a release tag, artifact directory, and staging directory.');
   await mkdir(output, { recursive: true });
   const verified = [];
   for (const launcher of launchers) {

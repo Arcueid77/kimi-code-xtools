@@ -36,15 +36,17 @@ export async function readFeatures(base, { terminalInstalled = false } = {}) {
 }
 
 export async function saveFeatures(base, value) {
-  const legacy = new Set(['remote.attention', 'metrics.requests', 'chat.cli-import'].filter((id) => value?.features && !Object.hasOwn(value.features, id)));
-  const saved = normalizeFeatures(value);
+  const legacy = new Set(['remote.attention', 'metrics.requests', 'chat.cli-import',
+    ...featureDefinitions.filter(({ added }) => added).map(({ id }) => id)]
+    .filter((id) => value?.features && !Object.hasOwn(value.features, id)));
+  const previous = legacy.size || value?.options === undefined ? (await readFeatures(base)).settings : undefined;
+  const saved = normalizeFeatures(value, previous);
   if (!saved || featureDefinitions.some(({ id }) => !legacy.has(id) && !modes.includes(value.features[id]))) {
     throw new Error('invalid-feature-settings');
   }
   // A window opened before the helper updated may still submit the old feature list.
   if (legacy.size && saved.profile === 'custom') {
-    const previous = (await readFeatures(base)).settings.features;
-    for (const id of legacy) saved.features[id] = previous[id];
+    for (const id of legacy) saved.features[id] = previous.features[id];
   }
   const settings = { ...saved, updatedAt: Date.now() };
   await mkdir(base, { recursive: true });

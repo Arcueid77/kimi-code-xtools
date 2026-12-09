@@ -40,28 +40,33 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
     const root = { ...source, turn: turn.turn_id, replay, observedStart };
     const outcome = outcomes.has(turn.outcome) ? turn.outcome : turn.status === 'ended' ? 'unknown' : 'running';
     const steps = Array.isArray(turn.steps) ? turn.steps : [];
-    if (!steps.length || !replay) emit({ ...root, kind: 'turn', at: date(turn.started_at), end: date(turn.ended_at),
-      outcome, reason: turn.end_reason, error: problem(turn.error) });
     const content = new Map();
     const debug = new Map();
-    let compacted;
+    const compactions = new Set();
+    const compactedSteps = new Set();
     for (const item of Array.isArray(turn.items) ? turn.items : []) {
       receipts(source, item, replay);
       if (item?.debug) {
         const paired = stepMetrics(item.debug).stream !== undefined;
         if (paired || !debug.get(item.step_index)?.paired) debug.set(item.step_index, { payload: item.debug, paired });
       }
-      if (item?.type === 'system' && item.kind === 'compaction') compacted = true;
+      if (item?.type === 'system' && item.kind === 'compaction') {
+        if (typeof item.item_id === 'string') compactions.add(item.item_id);
+        if (Number.isSafeInteger(item.step_index)) compactedSteps.add(item.step_index);
+      }
       const at = outputAt(item);
       if (at !== undefined) content.set(item.step_index, Math.min(at, content.get(item.step_index) ?? at));
     }
+    const compactionCount = compactions.size || undefined;
+    if (!steps.length || !replay || compactionCount) emit({ ...root, kind: 'turn', at: date(turn.started_at), end: date(turn.ended_at),
+      outcome, reason: turn.end_reason, error: problem(turn.error), compactionCount });
     for (const step of steps) {
       if (!Number.isInteger(step?.index)) continue;
       const final = step === steps.at(-1) && (outcome === 'failed' || outcome === 'interrupted');
       emit({ ...root, kind: 'step', step: step.index, at: date(step.started_at), end: date(step.ended_at),
         outcome: final ? outcome : outcomes.has(step.outcome) ? step.outcome : outcome,
         reason: final ? turn.end_reason : step.finish_reason, error: final ? problem(turn.error) : undefined,
-        model: typeof step.model === 'string' ? step.model : undefined, compacted,
+        model: typeof step.model === 'string' ? step.model : undefined, compacted: compactedSteps.has(step.index) || undefined,
         ...stepMetrics(debug.get(step.index)?.payload, step, content.get(step.index)),
       });
     }

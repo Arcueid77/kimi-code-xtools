@@ -40,6 +40,8 @@ function normalize(value) {
       ? [[key, value.usageSources[key]]] : [])),
     observedStart: value.observedStart === true || undefined, lateAttach: value.lateAttach === true || undefined,
     compacted: value.compacted === true || undefined,
+    compactionCount: Number.isSafeInteger(value.compactionCount) && value.compactionCount > 0 && value.compactionCount <= 1024
+      ? value.compactionCount : undefined,
   };
 }
 

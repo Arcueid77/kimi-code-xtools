@@ -15,20 +15,24 @@ import { importCliSession } from './cli-import-session.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createFeatureManager, createScope, defineFeature } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
-import { exportSettings, featureDefinitions, featurePreset, importSettings, normalizeFeatures, setFeatureMode } from './feature-config.mjs';
-import { kapOrigin } from './local-control.mjs';
+import { exportSettings, featureDefinitions, featurePreset, importSettings, normalizeFeatures, setFeatureMode, workflowOptions } from './feature-config.mjs';
+import { kapOrigin, localKap, readSafetyMarker } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
-import { createAttention, projectActivity } from './attention.mjs';
+import { createAttention, liveOutboundRows, projectActivity, trayCounts } from './attention.mjs';
 import { exportConversationBatch, exportSessionMarkdown } from './session-markdown.mjs';
 import { createRequestObserver, observePromptDelivery } from './request-events.mjs';
 import { formatTps, missingStreamingTiming } from './request-metrics.mjs';
 import { createRequestPage, timingLabel } from './request-page.mjs';
 import { createQuotaCard } from './quota-card.mjs';
+import { createDiagnosticInsights } from './diagnostic-insights.mjs';
 import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
-import { installForkPosition } from './fork-position.mjs';
 import { installFileReferences } from './file-references.mjs';
 import { installPreviewTools } from './preview-tools.mjs';
+import { installExternalEditor, installPlainPaste, installRewind } from './editor-flow.mjs';
+import { createLocalSearchPage } from './local-search.mjs';
+import { applyTuning, createAppearance } from './appearance.mjs';
+import { createWorkflowPage } from './workflow-page.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
 const composerToolbar = '.toolbar-right';
@@ -42,7 +46,8 @@ const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker,
   '.session-list-panel', '.chat-header', '[data-turn-id]', '.ws-dir', '.file-preview', '.fp-body', '.ptb-tab-main',
   '.dv-detail-body', '.dv-lines-wrap', '.td-body', '.td-body .hl-code'].join(', ');
 const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .done-group, .gh';
-const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search'];
+const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search',
+  'appearance.user-css', 'appearance.user-scripts', 'attention.webhook', 'settings.webdav'];
 const languageKey = 'kimi-code-xtools.language.v1';
 const languageModes = ['follow', 'zh', 'en'];
 const copy = {
@@ -169,6 +174,27 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     onSessionsClosed: clearNativeRemoteState,
   });
   const control = remote.control;
+  const appearance = createAppearance(window, { read: control.appearance, changed: schedule });
+  const kap = (path, options) => localKap(window, patches.fetch, path, options);
+  function isLocal(id) {
+    if (!id || remoteIdOrigin(id)) return false;
+    const session = store('kimi.sessions')?.sessions?.find(entry => entry.id === id);
+    return Boolean(session && !session.hostId);
+  }
+
+  const localSearch = createLocalSearchPage(window, app, {
+    language, turns: remote.readTurnPage, activeSession,
+    async list(options) {
+      const page = await remote.listConversations(options);
+      if (options.archived || options.cursor) return page;
+      const native = (store('kimi.sessions')?.sessions ?? []).filter(item => !item.archived && isLocal(item.id))
+        .slice(0, 50).map(({ id, title }) => ({ id, title, environment_id: 'local' }));
+      const active = store('kimi.sessions')?.sessions?.find(item => item.id === activeSession());
+      if (active && isLocal(active.id) && !active.archived) native.unshift({ id: active.id, title: active.title, environment_id: 'local' });
+      return { ...page, items: [...native, ...page.items] };
+    },
+    openSession(id) { workspacePage.close(); return remote.openSession(id); },
+  });
   let identityStamp;
   let identityRead;
   let historyWriteFailed = false;
@@ -228,6 +254,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   }
 
   const requestPage = createRequestPage({ window, language, identity: requestIdentity, read: control.requestHistory,
+    insights: () => manager?.active('metrics.insights'),
     writeStatus: () => ({ failed: historyWriteFailed, dropped: bufferedDrops }),
     describeDevice(row) {
       if (!row.device) return { online: true };
@@ -262,7 +289,18 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     }, openSession: remote.openSession, onChange: schedule,
   });
   sessionTools.root.append(bookmarks.root);
-  const quotaCard = createQuotaCard(window, { read: remote.readQuota, identity: requestIdentity, language });
+  const diagnostics = createDiagnosticInsights(window, { language, identity: requestIdentity, read: control.requestHistory,
+    deviceSummary: () => manager?.active('metrics.devices'),
+    session() {
+      const id = activeSession();
+      const scoped = remoteIdOrigin(id);
+      return id && { session: scoped?.id ?? id, device: remoteHostOrigin(scoped?.host)?.device ?? null,
+        host: scoped?.host ?? store('kimi.sessions')?.sessions?.find(entry => entry.id === id)?.hostId };
+    },
+    readContext: (target, signal) => target && !target.host && localKap(window, patches.fetch,
+      '/sessions/' + encodeURIComponent(target.session) + '/context/summary', { signal, timeout: 4_000 }),
+  });
+  const quotaCard = createQuotaCard(window, { read: remote.readQuota, identity: requestIdentity, language, capture: diagnostics.capture });
   attention = createAttention(window, { language, onChange: schedule, openSession: remote.openSession,
     identity: requestIdentity, verify: (id, signal) => remote.readTurnPage(id, undefined, signal),
     hostOf: (id) => remoteIdOrigin(id)?.host,
@@ -373,13 +411,44 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       return result;
     },
   });
+  async function aliases() {
+    const devices = remote.describe().devices.filter(({ hostId }) => hostId);
+    return Promise.all(devices.map(async ({ hostId }) => {
+      const bytes = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(hostId));
+      return [hostId, [...new Uint8Array(bytes)].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('')];
+    }));
+  }
+  const workflowPage = createWorkflowPage(window, {
+    language, control, appearance, active: (id) => manager?.active(id),
+    options: () => workflowOptions(settings.options),
+    saveOptions: (options) => save({ ...settings, options: workflowOptions(options) }),
+    async exportPortable() {
+      const ssh = Object.fromEntries((await aliases()).flatMap(([host, key]) => {
+        const destination = terminal.targetFor(host);
+        return destination && /^[a-zA-Z][\w-]{0,63}$/.test(destination) ? [[key, destination]] : [];
+      }));
+      return { ...exportSettings(settings, languageMode), ssh, bookmarks: bookmarks.exportAnchors() };
+    },
+    async importPortable(value) {
+      if (!manager.active('settings.webdav')) throw new Error('feature-disabled');
+      const incoming = importSettings({ ...value, profile: 'custom', features: { ...settings.features, ...value.features } }, settings);
+      if (!incoming) throw new Error('invalid-settings-import');
+      setLanguageMode(incoming.language);
+      await save(incoming.settings);
+      if (!manager.active('settings.webdav')) return;
+      for (const [host, key] of await aliases()) if (value.ssh?.[key]) terminal.importAlias(host, value.ssh[key]);
+      bookmarks.mergeAnchors(value.bookmarks);
+      schedule();
+    },
+  });
   const workspacePage = createWorkspacePage({
     app, language, nativeUi, remote: { ...control, refresh: remote.refresh }, manager: remoteManager,
     onChange: schedule,
     languageMode: () => languageMode, setLanguageMode,
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation'),
       wideReading: manager.active('chat.reading-width') }),
-    activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, bookmarks, quotaCard, openSession: remote.openSession,
+    activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, localSearch, bookmarks, quotaCard,
+    insights: diagnostics, workflowPage, openSession: remote.openSession,
     revision: boot.revision, runtimeMode: boot.runtime,
     updateWaiting: () => updateWaiting, reloadNow: () => reload?.reloadNow(),
     openStandalone: openNewChat,
@@ -880,6 +949,19 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       : { state: 'unsupported', reason: patches.conflicts().includes(kind) ? 'hook-conflict' : 'missing-network-api' };
   }
 
+  async function secureProbe() {
+    const result = await control.workflowStatus().catch(() => null);
+    if (!result) return { state: 'unsupported', reason: 'workflow-helper-unavailable' };
+    return result.secure ? { state: 'supported', reason: 'capabilities-available', evidence: 'os-secure-storage' } :
+      { state: 'unsupported', reason: 'secure-storage-unavailable' };
+  }
+
+  function appearanceProbe(script) {
+    return window.CSSStyleSheet?.prototype?.replaceSync && (!script || window.Worker && window.crypto?.randomUUID)
+      ? { state: 'supported', reason: 'capabilities-available', evidence: 'local-style-sandbox' }
+      : { state: 'unsupported', reason: 'style-sandbox-unavailable' };
+  }
+
   const implementations = {
     'metrics.generation': {
       probe: () => networkProbe('WebSocket'),
@@ -928,11 +1010,19 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         scope.own(() => quotaCard.visible(false));
       },
     },
+    'metrics.insights': {
+      probe: () => kapOrigin(window) ? storeProbe('kimi.sessions', [], 'native-session-history') :
+        { state: 'degraded', reason: 'missing-local-kap' },
+      start: ({ scope }) => diagnostics.start(scope),
+    },
+    'metrics.devices': {
+      probe: () => ({ state: 'supported', reason: 'capabilities-available', evidence: 'observed-request-history' }),
+      start() {},
+    },
     'chat.session-tools': {
       probe: () => storeProbe('kimi.sessions', [], 'native-session-history'),
       start({ scope }) {
         draw(scope, 'bookmarks', bookmarks.decorate, ['kimi.sessions', 'kimi.auth']);
-        if (patches.available('fetch')) installForkPosition(window, app, { patches, scope, origin: () => kapOrigin(window), activeSession });
         scope.own(() => { sessionTools.visible(false); sessionTools.dispose(); bookmarks.dispose(); });
       },
     },
@@ -989,6 +1079,71 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       start({ scope }) {
         draw(scope, 'preview-tools', installPreviewTools(window, app, { scope, nativeUi, activeSession, language }),
           ['kimi.files', 'kimi.sessions']);
+      },
+    },
+    'chat.rewind': {
+      probe: () => kapOrigin(window) && /^1\.6\.[01]$/.test(boot.desktopVersion ?? '')
+        ? storeProbe('kimi.sessions', [], 'native-turn-undo') : { state: 'unsupported', reason: 'undo-unverified' },
+      start({ scope }) {
+        draw(scope, 'rewind', installRewind(app, { scope, language, activeSession, isLocal, kap,
+          readTurns: remote.readTurnPage,
+          pending: (id) => {
+            const value = store('kimi.approvals');
+            return [value?.approvalsBySession?.[id]?.length, value?.questionsBySession?.[id]?.length];
+          },
+        }), ['kimi.sessions', 'kimi.approvals']);
+      },
+    },
+    'chat.paste': {
+      probe: () => window.DataTransfer && window.ClipboardEvent
+        ? storeProbe('kimi.sessions', [], 'native-composer') : { state: 'unsupported', reason: 'missing-native-composer' },
+      start({ scope }) {
+        installPlainPaste(window, app, { scope, language, activeSession, isLocal,
+          limit: () => workflowOptions(settings.options).pasteLimit });
+      },
+    },
+    'chat.folder-drop': {
+      probe: () => typeof window.kimiDesktop?.getPathForFile === 'function' && /^1\.6\.[01]$/.test(boot.desktopVersion ?? '')
+        ? { state: 'superseded', reason: 'native-folder-drop', evidence: 'native-folder-drop' }
+        : { state: 'unsupported', reason: 'missing-native-folder-drop' },
+      start() {},
+    },
+    'chat.editor-actions': {
+      probe: () => kapOrigin(window) ? storeProbe('kimi.files', ['filePreviewTargetOf'], 'native-file-preview')
+        : { state: 'unsupported', reason: 'missing-local-kap' },
+      start({ scope }) {
+        draw(scope, 'open-editor', installExternalEditor(window, app, { scope, language, activeSession, isLocal, kap,
+          editor: () => workflowOptions(settings.options).editor, openEditor: control.openEditor,
+        }), ['kimi.sessions', 'kimi.files']);
+      },
+    },
+    'chat.full-search': {
+      probe: () => kapOrigin(window) ? storeProbe('kimi.sessions', [], 'native-session-history')
+        : { state: 'unsupported', reason: 'missing-local-kap' },
+      start({ scope }) {
+        localSearch.start(scope);
+        let active = activeSession();
+        let identity = JSON.stringify(requestIdentity());
+        let trigger;
+        scope.own(() => trigger?.remove());
+        draw(scope, 'native-local-search', () => {
+          const key = JSON.stringify(requestIdentity());
+          if (identity !== key) { identity = key; localSearch.reset(); }
+          const field = app.querySelector('.sd-search');
+          if (!field) { trigger?.remove(); trigger = undefined; return; }
+          if (!trigger || trigger.parentElement !== field) {
+            trigger?.remove();
+            trigger = button('xtools-workspace-button xtools-local-search-entry', '', () => {
+              field.closest('[role="dialog"]')?.querySelector('.ui-dialog__close')?.click();
+              workspacePage.show('local-search');
+            });
+            field.append(trigger);
+          }
+          trigger.textContent = language() === 'zh' ? '搜索本机正文' : 'Search local history';
+        }, ['kimi.auth', 'kimi.sessions']);
+        scope.subscribe(store('kimi.sessions'), () => {
+          if (active !== activeSession()) { active = activeSession(); localSearch.clear(); }
+        });
       },
     },
     'sidebar.project-activity': {
@@ -1091,6 +1246,56 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
       start({ scope }) { scope.own(() => terminal.dispose()); },
     },
+    'attention.badge': {
+      probe: () => typeof window.kimiDesktop?.setTrayAttention === 'function' && /Windows|Macintosh/i.test(window.navigator.userAgent)
+        ? { state: 'supported', reason: 'capabilities-available', evidence: 'native-tray-attention' }
+        : { state: 'unsupported', reason: 'missing-native-badge' },
+      start({ scope }) {
+        const native = () => trayCounts(store('kimi.sessions')?.sessions ?? [], store('kimi.sessionViews')?.unreadBySession,
+          store('kimi.approvals'));
+        const publish = (value) => window.kimiDesktop.setTrayAttention(value);
+        let previous;
+        scope.own(attention.subscribe('tray-badge'));
+        scope.own(() => { if (previous) publish(native()); });
+        draw(scope, 'tray-badge', () => {
+          const baseline = native();
+          const data = trayCounts(store('kimi.sessions')?.sessions ?? [], store('kimi.sessionViews')?.unreadBySession,
+            store('kimi.approvals'), attention.describe().groups);
+          const next = JSON.stringify(data);
+          if (next === JSON.stringify(baseline) && !previous) return;
+          if (next !== previous) { previous = next; publish(data); }
+        }, ['kimi.sessions', 'kimi.approvals', 'kimi.sessionViews']);
+      },
+    },
+    'attention.webhook': {
+      probe: secureProbe,
+      start({ scope }) {
+        const since = Date.now();
+        let pending;
+        scope.own(attention.subscribe('webhook'));
+        scope.interval(window, async () => {
+          if (pending) return;
+          const rows = liveOutboundRows(attention.describe().groups, since);
+          if (!rows.length) return;
+          pending = true;
+          try {
+            if ((await control.workflowStatus(scope.signal)).webhook && !scope.signal.aborted) {
+              await control.workflowAction('webhook', 'events', { rows, language: language() }, scope.signal);
+            }
+          } finally { pending = false; }
+        }, 15_000);
+      },
+    },
+    'appearance.tuning': {
+      probe: () => ({ state: 'supported', reason: 'capabilities-available', evidence: 'renderer-surface' }),
+      start({ scope }) {
+        draw(scope, 'appearance', () => applyTuning(app, workflowOptions(settings.options)));
+        scope.own(() => applyTuning(app, workflowOptions()));
+      },
+    },
+    'appearance.user-css': { probe: () => appearanceProbe(false), start: ({ scope }) => appearance.start('css', scope) },
+    'appearance.user-scripts': { probe: () => appearanceProbe(true), start: ({ scope }) => appearance.start('script', scope) },
+    'settings.webdav': { probe: secureProbe, start() {} },
   };
   manager = createFeatureManager(featureDefinitions.map((feature) => defineFeature({ ...feature, ...implementations[feature.id] })), initial, { changed: schedule });
 
@@ -1128,7 +1333,9 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         await control.report(diagnostics);
         lastReport = current;
       }
-    } catch {}
+    } catch {
+      if (started && await readSafetyMarker(window, patches.fetch)) await close();
+    }
   }
 
   function save(next) {

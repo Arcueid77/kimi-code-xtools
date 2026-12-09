@@ -94,7 +94,7 @@ export function createQuotaTracker({ window, read, identity, changed, onSnapshot
   };
 }
 
-export function createQuotaCard(window, { read, identity, language }) {
+export function createQuotaCard(window, { read, identity, language, capture = () => {} }) {
   const document = window.document;
   const root = document.createElement('div');
   root.className = 'xtools-quota-card';
@@ -116,6 +116,7 @@ export function createQuotaCard(window, { read, identity, language }) {
   try { enabled = window.localStorage.getItem(preference) === 'true' && window.Notification?.permission === 'granted'; } catch {}
 
   const tracker = createQuotaTracker({ window, read, identity, changed: render, onSnapshot(snapshot, key) {
+    capture(snapshot, key);
     if (!enabled || window.Notification?.permission !== 'granted') return;
     const locale = language();
     const words = copy[locale] ?? copy.en;

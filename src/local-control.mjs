@@ -19,6 +19,20 @@ export function nativeHeaders(window) {
   return {};
 }
 
+export async function localKap(window, fetch, path, { body, signal, timeout = 12_000 } = {}) {
+  const origin = kapOrigin(window);
+  if (!origin || !path.startsWith('/') || path.startsWith('//')) throw new Error('local-kap-unavailable');
+  const deadline = AbortSignal.timeout(timeout);
+  const response = await fetch(origin + '/api/v1' + path, {
+    method: body === undefined ? 'GET' : 'POST', redirect: 'error', cache: 'no-store',
+    headers: { ...nativeHeaders(window), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
+  const envelope = await response.json().catch(() => null);
+  if (!response.ok || envelope?.code !== 0 || envelope.data === undefined) throw new Error('local-kap-unavailable');
+  return envelope.data;
+}
+
 export async function readSafetyMarker(window, fetch) {
   const origin = kapOrigin(window);
   if (!origin) return false;
@@ -117,11 +131,16 @@ export function createControlClient(window, fetch, legacy) {
     saveRequests: (records) => query('/requests', records),
     listCliSessions: (filters, signal) => query('/cli-import/sessions?' + new URLSearchParams(filters), undefined, false, signal, 24_000),
     prepareCliImport: (selection, signal) => query('/cli-import/prepare', selection, false, signal, 24_000),
+    openEditor: (input, signal) => query('/workflow/editor', input, false, signal),
+    workflowStatus: (signal) => query('/workflow/status', undefined, false, signal),
+    appearance: (kind, signal) => query('/workflow/' + kind, undefined, false, signal),
+    workflowAction: (family, action, input, signal) => query('/workflow/' + family + '/' + action, input ?? {}, false, signal, 24_000),
     safe: () => query('/features/safe', {}),
     releaseStatus: (repair) => query(repair ? `/updates?${new URLSearchParams({ repair })}` : '/updates', undefined, true),
     checkForUpdate: () => query('/updates/check', {}, true),
     installUpdate: () => query('/updates/install', {}, true),
     setAutomaticUpdates: (enabled) => query('/updates/automatic', { enabled }, true),
     setAutomaticInstallation: (enabled) => query('/updates/automatic-install', { enabled }, true),
+    setUpdateChannel: (channel) => query('/updates/channel', { channel }, true),
   };
 }

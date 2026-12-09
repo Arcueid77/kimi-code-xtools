@@ -104,6 +104,10 @@ export function createRemoteTerminal({ storage, getHost, getContext, language, o
 
   return {
     integrate, targetFor, bind,
+    importAlias(host, alias) {
+      if (!getHost(host) || !/^[a-zA-Z][\w-]{0,63}$/.test(alias) || targetFor(host)) return false;
+      try { storage.setItem(storagePrefix + host, alias); return true; } catch { return false; }
+    },
     get available() { return available && enabled(); },
     get detected() { return available; },
     dispose() {

@@ -1,4 +1,5 @@
 import { remoteHost, remoteId } from './remote-identity.mjs';
+import { anomalyCoverage, anomalyLabels, requestAnomalies } from './diagnostic-insights.mjs';
 import { firstKinds, firstResponse, inputTokens, measuredFirstKinds, measurement, missingStreamingTiming,
   outputSpeed, requestSpeed, timingFields, usageFields } from './request-metrics.mjs';
 
@@ -49,10 +50,11 @@ export function timingLabel(kind, locale) { return (names[locale] ?? names.en)[k
 
 const rowTime = (row) => row.at ?? row.recordedAt;
 const timingFor = (row, kind) => kind === 'sent-first' ? row.sentFirst : row.first?.kind === kind ? row.first : undefined;
-export function filterRequests(rows, filters, now = Date.now()) {
+export function filterRequests(rows, filters, now = Date.now(), flags = filters.anomaly ? requestAnomalies(rows) : undefined) {
   return rows.filter((row) => (!filters.device || (row.device ?? '@local') === filters.device) &&
     (!filters.project || row.project === filters.project) && (!filters.model || row.model === filters.model) &&
     (!filters.period || rowTime(row) >= now - Number(filters.period) * day) &&
+    (!filters.anomaly || flags?.get(row)?.includes(filters.anomaly)) &&
     (!filters.timing || timingFor(row, filters.timing)) && (!filters.result ||
       (filters.result === 'slow' ? timingFor(row, filters.timing || 'attempt-first')?.value >= 5000 :
         filters.result === 'sendFailed' ? row.kind === 'delivery' && row.outcome === 'failed' :
@@ -153,14 +155,15 @@ export function exportRequests(rows, format, coverage = {}) {
     .map((line) => line.map(column).join(',')).join('\r\n');
 }
 
-export function createRequestPage({ window, language, identity, read, describeDevice, openSession, writeStatus = () => ({}) }) {
+export function createRequestPage({ window, language, identity, read, describeDevice, openSession, writeStatus = () => ({}),
+  insights = () => false }) {
   const document = window.document;
   const root = document.createElement('section');
   root.dataset.xtoolsSection = 'requests';
   root.hidden = true;
   root.setAttribute('aria-labelledby', 'xtools-requests-title');
   root.innerHTML = '<h2 id="xtools-requests-title"></h2><p class="xtools-workspace-note" data-coverage></p>' +
-    '<div class="xtools-request-filters"></div><dl class="xtools-workspace-metrics xtools-request-totals"></dl>' +
+    '<div class="xtools-request-filters"></div><p class="xtools-workspace-note" data-anomaly-coverage hidden></p><dl class="xtools-workspace-metrics xtools-request-totals"></dl>' +
     '<details class="xtools-workspace-group xtools-request-trends"><summary></summary><ul></ul>' +
     '<div class="xtools-request-table"><table><thead><tr></tr></thead><tbody></tbody></table></div></details>' +
     '<p class="xtools-workspace-note" data-status role="status"></p><div class="xtools-workspace-group xtools-request-detail" hidden></div>' +
@@ -178,7 +181,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
   };
   const filters = { period: '1' };
   const selectors = new Map();
-  for (const field of ['device', 'project', 'model', 'period', 'result', 'timing']) {
+  for (const field of ['device', 'project', 'model', 'period', 'result', 'timing', 'anomaly']) {
     const label = document.createElement('label');
     const title = document.createElement('span');
     const select = document.createElement('select');
@@ -200,6 +203,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
   let pending;
   let painted;
   let revision = 0;
+  let flaggedRevision, flagsByRow, hasModelPair;
 
   function paintDetail(row, strings, locale, display, duration, date) {
     const panel = find('.xtools-request-detail');
@@ -240,9 +244,18 @@ export function createRequestPage({ window, language, identity, read, describeDe
     const strings = copy[locale] ?? copy.en;
     const deviceState = new Map([['@local', { name: strings.local, online: true }]]);
     for (const row of rows) if (row.device && !deviceState.has(row.device)) deviceState.set(row.device, describeDevice(row));
-    const chosen = filterRequests(rows, filters);
+    const useAnomalies = insights();
+    if (useAnomalies && flaggedRevision !== revision) {
+      flaggedRevision = revision;
+      flagsByRow = requestAnomalies(rows);
+      hasModelPair = rows.some(row => row.requestedModel && row.returnedModel);
+    }
+    const flags = useAnomalies ? flagsByRow : undefined;
+    if (!useAnomalies) delete filters.anomaly;
+    if (!hasModelPair && filters.anomaly === 'model') delete filters.anomaly;
+    const chosen = filterRequests(rows, filters, Date.now(), flags);
     const writes = writeStatus();
-    const key = JSON.stringify([locale, revision, [...deviceState], chosen.length, page, filters, error, detailKey, writes]);
+    const key = JSON.stringify([locale, revision, [...deviceState], chosen.length, page, filters, error, detailKey, writes, useAnomalies]);
     if (key === painted) return;
     painted = key;
     const fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
@@ -254,8 +267,9 @@ export function createRequestPage({ window, language, identity, read, describeDe
       period: [['1', strings.today], ['7', strings.week]], timing: firstKinds.map((kind) => [kind, timingLabel(kind, locale)]),
       result: ['failed', 'sendFailed', 'modelFailed', 'slow', 'completed', 'running', 'interrupted', 'unknown'].map((key) => [key, strings[key]]) };
     for (const [field, { title, select }] of selectors) {
-      title.textContent = strings[field];
-      const entries = [['', strings.all], ...options[field]];
+      title.parentElement.hidden = field === 'anomaly' && !useAnomalies;
+      title.textContent = field === 'anomaly' ? (locale === 'zh' ? '异常类型' : 'Anomaly type') : strings[field];
+      const entries = [['', strings.all], ...(field === 'anomaly' ? Object.entries(anomalyLabels[locale] ?? anomalyLabels.en) : options[field])];
       if (filters[field] && !entries.some(([value]) => value === filters[field])) entries.push([filters[field], filters[field]]);
       const signature = JSON.stringify(entries);
       if (select.dataset.choices !== signature) {
@@ -263,8 +277,14 @@ export function createRequestPage({ window, language, identity, read, describeDe
         select.replaceChildren(...entries.map(([value, label]) => { const option = element('option', label); option.value = value; return option; }));
       }
       select.value = filters[field] ?? '';
+      if (field === 'anomaly') {
+        const model = [...select.options].find(option => option.value === 'model');
+        if (model) model.disabled = !hasModelPair;
+      }
     }
     find('h2').textContent = strings.title;
+    find('[data-anomaly-coverage]').hidden = !useAnomalies;
+    find('[data-anomaly-coverage]').textContent = useAnomalies ? anomalyCoverage(locale) : '';
     find('[data-coverage]').textContent = [strings.coverage, strings.oldest + ' · ' + date(coverage.oldestAt),
       strings.started + ' · ' + date(coverage.startedAt), coverage.expired && strings.expired + ' ' + coverage.expired,
       coverage.evicted && strings.evicted + ' ' + coverage.evicted].filter(Boolean).join(' · ');
@@ -299,6 +319,8 @@ export function createRequestPage({ window, language, identity, read, describeDe
     page = Math.min(page, Math.max(0, Math.ceil(chosen.length / pageSize) - 1));
     find(':scope > .xtools-request-table tbody').replaceChildren(...chosen.slice(page * pageSize, (page + 1) * pageSize).map((row) => {
       const tr = document.createElement('tr');
+      const anomalous = flags?.get(row);
+      if (anomalous?.length) tr.dataset.xtoolsAnomaly = '';
       const device = deviceState.get(row.device ?? '@local');
       const result = [row.kind !== 'step' ? strings[row.kind] : '', strings[row.outcome] ?? strings.unknown,
         row.errorCode ?? row.reason, row.http ? 'HTTP ' + row.http : '', row.reverted ? strings.reverted : ''].filter(Boolean).join(' · ');
@@ -308,6 +330,8 @@ export function createRequestPage({ window, language, identity, read, describeDe
       for (const value of [date(rowTime(row)), device.name, row.project ?? '—', row.model ?? '—',
         result, duration(first), duration(stream), display(stream?.output ?? row.usage?.output)]) tr.append(element('td', value));
       if (first) tr.children[5].append(element('small', timingLabel(first.kind ?? 'legacy', locale)));
+      if (anomalous?.length) tr.children[4].append(element('small',
+        anomalous.map(flag => (anomalyLabels[locale] ?? anomalyLabels.en)[flag]).join(' · ')));
       if (row.kind === 'step') tr.children[6].append(element('small', speed === undefined ? missingStreamingTiming(locale) : display(speed) + ' TPS'));
       const cell = document.createElement('td');
       const jump = button(strings.open, () => {

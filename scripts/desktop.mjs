@@ -27,10 +27,11 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
   'remote-workspace-order.mjs', 'workspace-page.mjs', 'cli-import-page.mjs', 'cli-import-session.mjs',
   'feature-config.mjs', 'feature-manager.mjs', 'patch-manager.mjs', 'local-control.mjs', 'feature-runtime.mjs', 'feature-page.mjs', 'native-ui.mjs',
   'attention.mjs', 'session-markdown.mjs', 'request-events.mjs', 'request-page.mjs', 'quota-card.mjs', 'session-tools.mjs', 'bookmarks.mjs',
-  'file-references.mjs', 'preview-tools.mjs', 'sidebar-tools.mjs', 'request-metrics.mjs', 'runtime-bootstrap.mjs', 'fork-position.mjs'];
+  'file-references.mjs', 'preview-tools.mjs', 'sidebar-tools.mjs', 'request-metrics.mjs', 'runtime-bootstrap.mjs',
+  'diagnostic-insights.mjs', 'editor-flow.mjs', 'local-search.mjs', 'appearance.mjs', 'workflow-page.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
-  'feature-settings.mjs', 'control-host.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs', 'cli-import.mjs'];
+  'feature-settings.mjs', 'control-host.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs', 'cli-import.mjs', 'workflow-services.mjs'];
 const execute = promisify(execFile);
 
 function hash(data) {
@@ -184,7 +185,7 @@ function prepareRenderer(renderer, { releaseId, repairId, bridgeBuild, sourceDir
   const boot = { settings, revision, terminal, terminalRequested, nativeUi, desktopVersion: desktopVersion(renderer), ...native };
   const version = JSON.parse(readFileSync(join(sourceDir, 'package.json'), 'utf8')).version;
   const block = [start];
-  if (typeof version === 'string' && /^\d+\.\d+\.\d+$/.test(version)) block.push(`<meta name="kimi-code-xtools-version" content="${version}">`);
+  if (typeof version === 'string' && /^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version)) block.push(`<meta name="kimi-code-xtools-version" content="${version}">`);
   if (releaseId) block.push(`<meta name="kimi-code-xtools-release" content="${releaseId}">`);
   if (repairId) block.push(`<meta name="kimi-code-xtools-repair" content="${repairId}">`);
   if (bridgeBuild) block.push(`<meta name="kimi-code-xtools-bridge-build" content="${bridgeBuild}">`);

@@ -13,7 +13,7 @@ import { windowsLoader, windowsStartup } from './windows-startup.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
-  'feature-settings.mjs', 'control-host.mjs', 'request-history.mjs', 'cli-import.mjs'];
+  'feature-settings.mjs', 'control-host.mjs', 'request-history.mjs', 'cli-import.mjs', 'workflow-services.mjs'];
 const helperSource = ['feature-config.mjs', 'request-metrics.mjs'];
 
 export function isWindowsDesktop(renderer) {

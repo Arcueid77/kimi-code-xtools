@@ -177,7 +177,7 @@ export function rendererBuild(html) {
   const document = html.replace(/<!--[\s\S]*?-->/g, '');
   const loaded = document.match(/<script\b[^>]*\bsrc=["']\/kimi-code-xtools\/([a-f0-9]{16})\/xtools\.mjs["']/);
   const release = document.match(/<meta name="kimi-code-xtools-release" content="([0-9]+)">/);
-  const version = document.match(/<meta name="kimi-code-xtools-version" content="(\d+\.\d+\.\d+)">/);
+  const version = document.match(/<meta name="kimi-code-xtools-version" content="(\d+\.\d+\.\d+(?:-beta\.\d+)?)">/);
   const repair = document.match(/<meta name="kimi-code-xtools-repair" content="([a-f0-9-]{36})">/);
   const bridge = document.match(/<meta name="kimi-code-xtools-bridge-build" content="([a-f0-9]{16})">/);
   return { revision: loaded?.[1], version: version?.[1], releaseId: release?.[1], repairId: repair?.[1], bridgeBuild: bridge?.[1] };

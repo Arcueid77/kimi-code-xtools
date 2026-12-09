@@ -41,6 +41,45 @@ function updateManifest(tag, commit, bytes) {
   };
 }
 
+test('Beta uses prerelease discovery and verifies the corresponding static manifest', async () => {
+  const tag = 'v1.2.0-beta.10';
+  const commit = 'a'.repeat(40);
+  const manifest = updateManifest(tag, commit, Buffer.from('installer'));
+  const log = [];
+  const fetcher = async (url) => {
+    log.push(url);
+    if (url === 'https://api.github.com/repos/' + origin.repository + '/releases?per_page=100') {
+      return Response.json([
+        { id: 1, tag_name: 'v1.3.0-beta.1', prerelease: true, draft: true },
+        { id: 2, tag_name: 'v1.2.0', prerelease: false, draft: false },
+        { id: 3, tag_name: 'v1.2.0-beta.2', prerelease: true, draft: false },
+        { id: Number(release.id), tag_name: tag, prerelease: true, draft: false },
+      ]);
+    }
+    return Response.json(manifest);
+  };
+  const result = await latestRelease({ ...origin, channel: 'beta' }, { fetcher });
+  assert.equal(result.tag, tag);
+  assert.equal(result.commit, commit);
+  assert.equal(log.at(-1), 'https://github.com/' + origin.repository + '/releases/download/' + tag + '/update.json');
+  manifest.releaseId = '55';
+  await assert.rejects(latestRelease({ ...origin, channel: 'beta' }, { fetcher }), /beta-manifest-mismatch/);
+  await assert.rejects(latestRelease(origin, { fetcher: async () => Response.json(manifest) }), /stable-manifest-beta/);
+});
+
+test('switching to Stable never downgrades a newer installed Beta', async (context) => {
+  const env = await fixture(context);
+  const index = join(env.app, 'index.html');
+  const html = await readFile(index, 'utf8');
+  await writeFile(index, html.replace(/<meta name="kimi-code-xtools-version" content="[^"]+">/,
+    '<meta name="kimi-code-xtools-version" content="1.2.0-beta.2">'));
+  assert.equal(rendererBuild(await readFile(index, 'utf8')).version, '1.2.0-beta.2');
+  await writeJson(join(env.updates, 'config.json'), { ...origin, enabled: true, app: env.app, channel: 'stable' });
+  const result = await checkForRelease(env.base, { mode: 'install', lookup: async () => ({ id: '44', tag: 'v1.1.9' }),
+    checkout: assert.fail, install: assert.fail });
+  assert.equal(result.phase, 'current');
+});
+
 function installerCommands(bytes, { tag, commit, onExtract = () => {} }) {
   const names = ['release.json', 'payload/scripts/desktop.mjs'];
   return async (_program, args, options) => {

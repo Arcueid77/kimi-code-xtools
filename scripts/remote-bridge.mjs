@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { desktopAccount, desktopInstances, kimiDirectory, RelayConnection, relayPath, RemoteError } from './remote-auth.mjs';
-import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, startReleaseMonitor } from './release-updater.mjs';
+import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, setUpdateChannel, startReleaseMonitor } from './release-updater.mjs';
 import { acquireProcessLock, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 
@@ -95,6 +95,12 @@ export async function handleUpdateRequest(req, res, stateDir, build, updateWorke
       if (saved) json(res, 200, await releaseStatus(stateDir, build));
       else json(res, 409, { error: saved === false ? 'update-unconfigured' : 'update-settings-busy' });
     }
+  } else if (req.method === 'POST' && req.url === '/updates/channel') {
+    let channel;
+    try { channel = JSON.parse((await bodyOf(req, 1024))?.toString())?.channel; } catch {}
+    if (!['stable', 'beta'].includes(channel)) json(res, 400, { error: 'invalid-setting' });
+    else if (await setUpdateChannel(stateDir, channel)) json(res, 200, await releaseStatus(stateDir, build));
+    else json(res, 409, { error: 'update-settings-busy' });
   } else return false;
   return true;
 }

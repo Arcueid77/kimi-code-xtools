@@ -12,6 +12,7 @@ import { launchUpdateWorker, startReleaseMonitor } from './release-updater.mjs';
 import { desktopAccount, kimiDirectory } from './remote-auth.mjs';
 import { createRequestHistory } from './request-history.mjs';
 import { CliImportError, cliImportFeature, createCliImport } from './cli-import.mjs';
+import { createWorkflowServices, WorkflowError } from './workflow-services.mjs';
 
 async function applySafetyEntry(stateDir) {
   const cache = await readJson(offlineCachePath(stateDir));
@@ -29,7 +30,7 @@ export async function startControlHost({
   stateDir = bridgeDirectory(), build, monitorUpdates = true, startBridge = startRemoteBridge,
   applySafety = applySafetyEntry, updateWorker = launchUpdateWorker,
   loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true }),
-  cliImportOptions,
+  cliImportOptions, workflowOptions,
 } = {}) {
   if (await isSafeMode(stateDir)) return null;
   const releaseLock = await acquireProcessLock(join(stateDir, 'control.pid'));
@@ -45,6 +46,13 @@ export async function startControlHost({
   let guard;
   const history = createRequestHistory(stateDir);
   const importer = createCliImport(cliImportOptions);
+  const workflow = createWorkflowServices(stateDir, workflowOptions);
+  const workflowJobs = new Map();
+  const workflowEnabled = (id) => !closing && preferences.settings.features[id] !== 'off' &&
+    (!id.startsWith('attention.') || allowed('remote.attention'));
+  const stopDisabledWorkflow = () => {
+    for (const [job, id] of workflowJobs) if (!workflowEnabled(id)) job.abort();
+  };
   const allowed = (id) => !closing && preferences.settings.features['remote.core'] !== 'off' &&
     preferences.settings.features[id] !== 'off';
   const preferencesPayload = () => ({ ...preferences, safe: false, remoteActive: Boolean(remote) });
@@ -84,6 +92,7 @@ export async function startControlHost({
         try {
           const settings = await saveFeatures(stateDir, JSON.parse((await bodyOf(req, 8192)).toString()));
           preferences = { settings, origin: 'saved' };
+          stopDisabledWorkflow();
         } catch (error) {
           if (error instanceof SyntaxError || error.message === 'invalid-feature-settings') {
             return json(res, 400, { error: 'invalid-feature-settings' });
@@ -100,6 +109,43 @@ export async function startControlHost({
       if (req.url === '/features/diagnostics' && req.method === 'POST') {
         await recordDiagnostics(stateDir, JSON.parse((await bodyOf(req, 8192)).toString()));
         return json(res, 202, { accepted: true });
+      }
+      if (req.url?.startsWith('/workflow/')) {
+        if (req.url === '/workflow/status' && req.method === 'GET') return json(res, 200, await workflow.status());
+        const route = req.url.split('/').slice(2);
+        const [family, action] = route;
+        const feature = family === 'css' ? 'appearance.user-css' : family === 'script' ? 'appearance.user-scripts' :
+          family === 'editor' ? 'chat.editor-actions' : family === 'webhook' ? 'attention.webhook' :
+            family === 'webdav' ? 'settings.webdav' : undefined;
+        if (!feature || route.length > 2) return json(res, 404, { error: 'unknown-control-route' });
+        if (!workflowEnabled(feature)) return json(res, 403, { error: 'feature-disabled' });
+        const pending = new AbortController();
+        workflowJobs.set(pending, feature);
+        res.once('close', () => { if (!res.writableEnded) pending.abort(); });
+        const signal = AbortSignal.any([pending.signal, AbortSignal.timeout(22_000)]);
+        try {
+          if (req.method === 'GET' && !action && ['css', 'script'].includes(family)) {
+            return json(res, 200, await workflow.appearance(family));
+          }
+          if (req.method !== 'POST') return json(res, 404, { error: 'unknown-control-route' });
+          const input = JSON.parse((await bodyOf(req, 128 * 1024)).toString());
+          signal.throwIfAborted();
+          let value;
+          if (family === 'editor' && !action) value = await workflow.openEditor(input, signal);
+          else if (['webdav', 'webhook'].includes(family) && action === 'configure') value = await workflow.configure(family, input);
+          else if (family === 'webhook' && ['test', 'events'].includes(action)) value = await workflow.webhook(input, signal, action === 'test');
+          else if (family === 'webdav' && ['test', 'pull', 'push'].includes(action)) value = await workflow.webdav(action, input, signal);
+          else return json(res, 404, { error: 'unknown-control-route' });
+          if (!res.destroyed && !signal.aborted) return json(res, 200, value);
+        } catch (error) {
+          if (res.destroyed) return;
+          if (error instanceof WorkflowError) return json(res, error.status, { error: error.message });
+          return json(res, 503, { error: 'workflow-unavailable' });
+        } finally {
+          workflowJobs.delete(pending);
+        }
+        if (!res.destroyed) return json(res, 409, { error: 'feature-disabled' });
+        return;
       }
       if (req.url?.startsWith('/cli-import/')) {
         if (closing || preferences.settings.features[cliImportFeature] === 'off') {
@@ -157,6 +203,8 @@ export async function startControlHost({
     closing ??= (async () => {
       clearInterval(guard);
       stopUpdates();
+      workflow.close();
+      for (const job of workflowJobs.keys()) job.abort();
       await transitions;
       await history.pending();
       await remote?.close();
@@ -181,7 +229,8 @@ export async function startControlHost({
         if (await isSafeMode(stateDir)) return void close();
         const current = await readFeatures(stateDir);
         if (JSON.stringify(current) !== JSON.stringify(preferences)) {
-          preferences = current;
+        preferences = current;
+        stopDisabledWorkflow();
           await syncRemote();
         }
       } catch {}

@@ -120,7 +120,8 @@ export function createAttention(window, { load, devices, identity, verify, looku
   try { notify = window.localStorage.getItem(notificationKey) === 'true' && window.Notification?.permission === 'granted'; } catch {}
   try { completion = window.localStorage.getItem(completionKey) === 'true' && window.Notification?.permission === 'granted'; } catch {}
 
-  const observing = () => Boolean(scope && (projectsVisible || (enabled && (visible || notify || completion))));
+  const background = new Set();
+  const observing = () => Boolean(scope && (projectsVisible || (enabled && (visible || notify || completion || background.size))));
 
   function closeNotifications() {
     for (const item of openNotifications) item.close();
@@ -358,6 +359,11 @@ export function createAttention(window, { load, devices, identity, verify, looku
     },
     visible(open) { visible = open; demand(); },
     projectsVisible(open) { projectsVisible = open; demand(); },
+    subscribe(name) {
+      background.add(name);
+      demand();
+      return () => { background.delete(name); demand(); };
+    },
     identityChanged() { rekey(); if (observing()) void refresh(); },
     observe(message) {
       if (!scope || !enabled || typeof message !== 'string' || !message.includes('"turn.ended"')) return;
@@ -378,4 +384,41 @@ export function createAttention(window, { load, devices, identity, verify, looku
     refresh,
     describe: () => ({ groups: visibleGroups(), loading: Boolean(pending), notify, completion, notice }),
   };
+}
+
+export function trayCounts(sessions, unread, pending, groups = []) {
+  const items = new Map();
+  for (const session of sessions) {
+    if (!session?.id || session.archived) continue;
+    const item = { sessionId: session.id, title: String(session.title ?? '').slice(0, 160), unread: unread?.[session.id] === true,
+      approvals: pending?.approvalsBySession?.[session.id]?.length ?? Number(session.pendingInteraction === 'approval'),
+      questions: pending?.questionsBySession?.[session.id]?.length ?? Number(session.pendingInteraction === 'question') };
+    if (item.unread || item.approvals || item.questions) items.set(session.id, item);
+  }
+  for (const group of groups) {
+    if (!group.hostId || group.status !== 'ready') continue;
+    for (const row of group.rows ?? []) {
+      if (!row.id || row.stale || !['approval', 'question', 'completed'].includes(row.kind)) continue;
+      const entry = items.get(row.id) ?? { sessionId: row.id, title: String(row.title ?? '').slice(0, 160),
+        unread: false, approvals: 0, questions: 0 };
+      if (row.kind === 'approval') entry.approvals = Math.max(entry.approvals, 1);
+      if (row.kind === 'question') entry.questions = Math.max(entry.questions, 1);
+      if (row.kind === 'completed') entry.unread = true;
+      items.set(row.id, entry);
+    }
+  }
+  return [...items.values()].reduce((totals, item) => {
+    totals.items.push(item);
+    totals.unread += Number(item.unread);
+    totals.approvals += item.approvals;
+    totals.questions += item.questions;
+    return totals;
+  }, { items: [], unread: 0, approvals: 0, questions: 0 });
+}
+
+export function liveOutboundRows(groups, since) {
+  return groups.flatMap(group => group.status === 'ready' ? (group.rows ?? []).flatMap(row => {
+    if (row.stale || !row.id || !(row.at >= since) || !['approval', 'failed', 'completed'].includes(row.kind)) return [];
+    return [{ status: row.kind, device: group.hostId || 'local', session: row.id, event: row.turn ?? String(row.at) }];
+  }) : []).slice(0, 25);
 }
