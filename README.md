@@ -2,11 +2,11 @@
 
 简体中文 · [English](README.en.md)
 
-Kimi Code Desktop 的多主机工作台和运行诊断工具。提供 Windows 正式安装包和 macOS/Linux 启动器开发包。
+Kimi Code Desktop 的增强工具箱，提供多主机工作台、运行诊断和会话效率工具。
 
-**[下载 Windows x64 安装包](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**。完整解压，双击 `Install.cmd`，然后重开 Kimi Code Desktop。
+**[下载 XTools](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**。当前正式 Release 提供 Windows x64 安装包、macOS 和 Linux 的 arm64 与 x64 启动器开发包，以及更新清单 `update.json`。
 
-[macOS/Linux 启动器与安装说明](docs/installation.md) · [平台支持矩阵](docs/support.md) · [更新记录](CHANGELOG.md)
+[安装与升级说明](docs/installation.md) · [平台支持矩阵](docs/support.md) · [更新记录](CHANGELOG.md)
 
 ![XTools 工作区与远程主机侧栏](docs/images/xtools-overview.png)
 
@@ -23,24 +23,25 @@ Kimi Code Desktop 的多主机工作台和运行诊断工具。提供 Windows �
 | 生成指标 | TPS 显示在输入框的上下文环左侧。上下文环隐藏时，TPS 显示在模型选择器左侧。悬停或键盘聚焦可查看首字延迟和缓存命中率。 |
 | 会话记录 | 在 **XTools → 概览** 查看当前会话最近的生成指标，或将本机和远端会话导出为 Markdown。 |
 | 请求与错误 | 按设备、项目、模型、时间和状态查看已观察的模型步骤和发送结果。可查看详情、趋势和原会话，也可导出元数据。 |
-| 会话工具 | 批量导出 Markdown ZIP，并重试失败项。书签支持备注、标签和筛选，可跳回原轮次。 |
+| 会话工具 | 批量导出 Markdown ZIP，并重试失败项。书签支持备注、标签和筛选，可跳回原轮次。从一条回复下方分叉时，新会话在历史加载后定位到该回复。 |
+| 导入会话 | 打开 **XTools → 导入会话**，搜索本机 CLI 会话并预览交接内容。创建原生会话后，交接内容可填入输入框或作为 Markdown 附件，默认保留草稿。 |
 | 当前账号额度 | 在 **XTools → 概览** 查看官方返回的剩余额度比例和恢复时间。 |
 | 不关联项目的会话 | 新建会话时打开项目选择器，在 **添加项目** 下方选择 **不关联项目**。 |
 | 宽屏阅读列 | 在 **XTools → 设置** 开启宽屏阅读列。窄窗口仍按可用空间排版。 |
-| 文件预览 | 点击回复中可定位的文件名和行号。预览支持 **Ctrl+F / Command+F**，切回文件标签后可继续阅读。 |
-| 项目和会话 | 项目标题显示运行中和待确认的数量。同项目的普通会话可以拖排或用 **Alt+↑ / Alt+↓** 调整。项目行的恢复按钮可切回最近活动排序。 |
+| 文件预览 | 点击回复中可定位的文件名和行号打开预览。用 **Ctrl+F / Command+F** 查找，按 **Enter / Shift+Enter** 跳到下一处或上一处。Git Diff 和会话变更 Diff 支持查找新增行、删除行和上下文。切回文件标签后可继续阅读。 |
+| 项目和会话 | 项目标题显示运行中和待确认的数量。同项目的普通会话可以拖排或用 **Alt+↑ / Alt+↓** 调整，项目行的恢复按钮可切回最近活动排序。启用项目手动排序时，远程项目的拖排顺序按主机保存，在列表重新加载或重连后恢复。 |
 
 TPS 按同一次模型请求报告的输出 Token 数和实测流式耗时计算。缺少实测计时时显示 `— TPS`，仍可查看已记录的输出 Token 和首响应。由会话事件估算的首响应带 `≈` 标记，趋势只统计实测样本。
 
-请求记录在本机最多保留 30 天、5,000 条。汇总显示已知 Token 和字段齐全的样本数。调用开始至首片段、请求发出至首片段和会话事件估算各自统计。缓存命中率按输入字段齐全的样本加权。
+请求记录在本机最多保留 30 天、5,000 条。汇总显示已知 Token 和字段齐全的样本数。记录区分调用开始至首片段、请求发出至首片段和基于会话事件的估算。缓存命中率按输入字段齐全的样本加权。
 
 不关联项目的会话在所属主机下显示为 **无项目会话**。Kimi Code Desktop 创建会话时会隐式登记该主机用户目录下的 `.kimi-code-xtools-standalone`。首次打开时，客户端可能会提示信任该工作目录。
 
-远程主机使用当前登录账号。主机上的 Kimi Code Desktop 需保持运行并开启远程控制。文件和任务保留在会话所属主机。[远控维护说明](docs/remote-control.md)
+XTools 远程主机使用当前登录账号。主机上的 Kimi Code Desktop 需保持运行并开启远程控制。文件和任务保留在会话所属主机。原生 SSH 设备可与 XTools 远程主机同时使用，从 Kimi Code Desktop 的原生 SSH 入口选择主机和目录来创建 SSH 项目。[远控维护说明](docs/remote-control.md)
 
 侧栏与项目选择器都先列出本地项目，再按主机分组显示远端项目。远控后台失联时，侧栏和管理面板会同步显示「未连接」，并标注可用的上次探测状态。
 
-终端可以绑定 SSH 别名、`user@host` 或带端口的 `ssh://user@host:port`。从会话右上角打开终端，或使用 Ctrl + 反引号。Windows 主机打开其默认 SSH Shell，其他主机有项目路径时从该目录启动。清空 SSH 地址并保存即可解除绑定。
+在 Windows 安装模式下，远程终端可以绑定 SSH 别名、`user@host` 或带端口的 `ssh://user@host:port`。从会话右上角打开终端，或使用 Ctrl + 反引号。Windows 主机打开其默认 SSH Shell，其他主机有项目路径时从该目录启动。清空 SSH 地址并保存即可解除绑定。
 
 ### 界面语言
 
@@ -48,9 +49,13 @@ TPS 按同一次模型请求报告的输出 Token 数和实测流式耗时计算
 
 ## 安装
 
-### 使用安装包
+### 使用 Windows 安装包
 
-从 [正式发布页](https://github.com/Arcueid77/kimi-code-xtools/releases/latest) 下载 Windows x64 ZIP，完整解压后双击 `Install.cmd`。从 v0.2.0 起，使用对应版本包内的 `Repair.cmd` 可以修复入口，`Uninstall.cmd` 可以卸载。安装在自定义目录时，可在终端执行 `Install.cmd --app "安装目录"`。
+从 [正式发布页](https://github.com/Arcueid77/kimi-code-xtools/releases/latest) 下载 Windows x64 ZIP，完整解压后双击 `Install.cmd`，再重开 Kimi Code Desktop。从 v0.2.0 起，使用对应版本包内的 `Repair.cmd` 可以修复入口，`Uninstall.cmd` 可以卸载。安装在自定义目录时，可在终端执行 `Install.cmd --app "安装目录"`。
+
+### 使用 macOS 和 Linux 启动器
+
+从同一发布页选择与客户端架构对应的启动器开发包，按[安装与升级说明](docs/installation.md)启动。macOS 开发包尚未签名和公证。macOS 和 Linux 的真实桌面验收范围见[平台支持矩阵](docs/support.md)。
 
 ### 交给 Agent 安装
 
@@ -65,7 +70,7 @@ TPS 按同一次模型请求报告的输出 Token 数和实测流式耗时计算
 4. 告诉我安装结果。成功后提醒我重启 Kimi Code Desktop。遇到权限错误时，请给出需要在管理员终端运行的完整命令和工作目录。
 ```
 
-### 手动安装
+### 从源码安装 Windows 版
 
 下载源码或克隆仓库，在项目根目录运行以下命令。客户端装在 `Program Files` 时，请使用管理员终端。
 
@@ -83,6 +88,8 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 ```
 
 ## 检查、更新与卸载
+
+以下命令用于维护 Windows 安装。macOS 和 Linux 启动器的升级和卸载见[安装与升级说明](docs/installation.md)。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -118,7 +125,7 @@ npm run desktop:doctor
 
 安全模式会恢复官方启动入口。关闭安全模式会重新应用已保存的设置。诊断页和 doctor 都提供脱敏信息。[功能管理维护说明](docs/feature-management.md)
 
-### GitHub Release 自动更新
+### Windows 的 GitHub Release 自动更新
 
 在 **XTools → 设置 → 更新与修复**，可以分别开启 **自动检查更新** 和 **发现后自动安装**。开启自动安装后，手动或定时检查发现新版都会开始安装。关闭自动安装时，发现新版后可点击 **立即更新** 安装一次。
 
@@ -141,7 +148,7 @@ npm run desktop:update -- enable
 
 ### Kimi Code 升级后的自动修复
 
-每次安装都会在客户端目录外保存离线缓存。Kimi Code 升级完成后，后台发现 XTools 的入口或资源缺失，就从缓存恢复上次安装的版本。离线修复独立于 GitHub Release 检查。
+Windows 安装器会在客户端目录外保存离线缓存。Kimi Code 升级完成后，后台发现 XTools 的入口或资源缺失，就从缓存恢复上次安装的版本。离线修复独立于 GitHub Release 检查。
 
 如果状态显示「已修复，待刷新」，当前窗口可能还没有加载 XTools。可以正常退出并重开 Kimi Code，或先切到「新建会话」再按 Ctrl+R。已安装的版本和修复状态均可通过 `npm run desktop:update -- status` 查看。
 

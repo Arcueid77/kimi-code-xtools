@@ -2,11 +2,11 @@
 
 [简体中文](README.md) · English
 
-A multi-host workspace and diagnostic toolkit for Kimi Code Desktop, with a Windows installer and development launchers for macOS and Linux.
+An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtime diagnostics, and session productivity tools.
 
-**[Download the Windows x64 installer](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**. Extract the ZIP, double-click `Install.cmd`, and reopen Kimi Code Desktop.
+**[Download XTools](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**. The current stable release includes the Windows x64 installer, development launchers for macOS and Linux on arm64 and x64, and the `update.json` manifest.
 
-[Launcher and installation guide](docs/installation.md) · [Platform support](docs/support.md) · [Changelog](CHANGELOG.md)
+[Installation and upgrades](docs/installation.md) · [Platform support](docs/support.md) · [Changelog](CHANGELOG.md)
 
 ![XTools workspace and remote hosts in the sidebar](docs/images/xtools-overview.png)
 
@@ -21,14 +21,15 @@ A multi-host workspace and diagnostic toolkit for Kimi Code Desktop, with a Wind
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
 | Remote terminal | With the Windows installer, bind an SSH address under **Remote hosts → Manage → Terminal** and open the native terminal in a remote chat. |
 | Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see time to first token and cache hit rate. |
-| Requests and errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
-| Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. |
-| Current account quota | See the remaining quota and reset times returned for the current account in **XTools → Overview**. |
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
+| Requests & errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
+| Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. When you fork from a reply, the new conversation jumps to that reply after its history loads. |
+| Import sessions | Open **XTools → Import sessions** to search local CLI sessions and preview a handoff. Create a native session with the handoff in the composer or as a Markdown attachment. The handoff remains a draft by default. |
+| Current account quota | See the remaining quota and reset times returned for the current account in **XTools → Overview**. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 | Wide conversation column | Turn it on in **XTools → Settings**. Content still fits the available space in narrow windows. |
-| File previews | Open file and line references in replies. Use **Ctrl+F / Command+F** to search the preview. Return to your reading position when switching back to a tab. |
-| Projects and sessions | Project headers show counts for running sessions and sessions waiting for input. Drag regular sessions within a project, or use **Alt+↑ / Alt+↓**. The reset button on the project row restores recent-activity order. |
+| File previews | Open file and line references in replies. Search with **Ctrl+F / Command+F** and jump to the next or previous match with **Enter / Shift+Enter**. Search added, deleted, and context lines in both Git diffs and conversation change diffs. Switch back to a file tab to resume reading. |
+| Projects and sessions | Project headers show counts for running sessions and sessions waiting for input. Drag regular sessions within a project or use **Alt+↑ / Alt+↓**. The reset button restores recent-activity order. In manual project sort mode, remote project order is saved per host and restored when its list reloads or the host reconnects. |
 
 TPS uses the output token count and measured streaming duration reported together for one model request. When measured timing is unavailable, the display shows `— TPS` and retains any recorded token count and first-response time. The `≈` prefix marks first-response estimates from session events. Trends use measured samples only.
 
@@ -36,11 +37,11 @@ Request history retains up to 5,000 records from the past 30 days. Totals show k
 
 Chats without a project appear under **No project** on the host that owns them. Kimi Code Desktop registers `.kimi-code-xtools-standalone` in that host's user directory when it creates a chat. Opening it for the first time may prompt you to trust the working directory.
 
-Remote hosts use the account currently signed in. Kimi Code Desktop must remain running with Remote Control enabled on each host. Files and execution stay on the computer that owns the chat. [Remote Control maintenance notes](docs/remote-control.md)
+XTools remote hosts use the account currently signed in. Kimi Code Desktop must remain running with Remote Control enabled on each host. Files and execution stay on the computer that owns the chat. Native SSH hosts can coexist with XTools remote hosts. To create an SSH project, use Kimi Code Desktop's native SSH entry and select the host and directory. [Remote Control maintenance notes](docs/remote-control.md)
 
 The sidebar and project picker list local projects first, then group remote projects by host. If the bridge disconnects, both the sidebar and the device manager show **Disconnected** and label the last known device status when available.
 
-The terminal accepts an SSH alias, `user@host`, or `ssh://user@host:port`. Open it from the chat header or press Ctrl + backtick. Windows hosts open the default SSH shell, and other hosts start in the project directory when it is available. Clear the address and save to remove the binding.
+With the Windows installer, the remote terminal accepts an SSH alias, `user@host`, or `ssh://user@host:port`. Open it from the chat header or press Ctrl + backtick. Windows hosts open the default SSH shell, and other hosts start in the project directory when it is available. Clear the address and save to remove the binding.
 
 ### Interface language
 
@@ -50,7 +51,11 @@ Open **XTools → Settings → Interface language** and choose **Follow Kimi Cod
 
 ### Use the Windows installer
 
-Download the Windows x64 ZIP from the [stable release page](https://github.com/Arcueid77/kimi-code-xtools/releases/latest), extract it, and double-click `Install.cmd`. Starting at v0.2.0, use `Repair.cmd` from the installed version to restore the entry, or use `Uninstall.cmd` to remove XTools. For a custom installation path, run `Install.cmd --app "installation path"` in a terminal.
+Download the Windows x64 ZIP from the [stable release page](https://github.com/Arcueid77/kimi-code-xtools/releases/latest), extract it, double-click `Install.cmd`, and reopen Kimi Code Desktop. Starting at v0.2.0, use `Repair.cmd` from the installed version to restore the entry, or use `Uninstall.cmd` to remove XTools. For a custom installation path, run `Install.cmd --app "installation path"` in a terminal.
+
+### Use the macOS and Linux launchers
+
+Choose a development launcher that matches your client's architecture from the same release page and follow the [installation and upgrade guide](docs/installation.md). Signing and notarization are pending for the macOS development launchers. See the [platform support matrix](docs/support.md) for the scope of desktop validation on macOS and Linux.
 
 ### Install with an agent
 
@@ -65,7 +70,7 @@ Install kimi-code-xtools on my Windows computer.
 4. Report the result. On success, remind me to restart Kimi Code Desktop. If permissions block the installation, give me the full command and working directory to use in an administrator terminal.
 ```
 
-### Install manually
+### Install on Windows from source
 
 Download the source or clone the repository, then run the following command from the project directory. If Kimi Code Desktop is installed under `Program Files`, use an administrator terminal.
 
@@ -83,6 +88,8 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 ```
 
 ## Status, updates, and removal
+
+These commands maintain a Windows installation. See [Installation and upgrades](docs/installation.md) to update or remove a macOS or Linux launcher.
 
 | Command | What it does |
 | --- | --- |
@@ -113,7 +120,7 @@ npm run desktop:doctor
 
 Safe mode restores the official startup entry. Disabling it reapplies the saved settings. Export a redacted report from **Diagnostics** or run doctor from the terminal. [Feature maintenance](docs/feature-management.md)
 
-### GitHub Release updates
+### GitHub Release updates on Windows
 
 In **XTools → Settings → Updates and repair**, set **Check for updates automatically** and **Install updates when found** independently. The install option applies to updates found by either a manual or scheduled check. When it is off, select **Update now** to install an available release once.
 
@@ -136,7 +143,7 @@ Idle windows reload after installation. Windows that are generating or contain a
 
 ### Repair after Kimi Code updates
 
-Each installation keeps an offline copy outside the Desktop directory. When a Kimi Code update replaces the XTools entry or its assets, the helper restores the last installed version after the new Desktop assets settle. This recovery runs independently of GitHub Release checks.
+The Windows installer keeps an offline copy outside the Desktop directory. When a Kimi Code update replaces the XTools entry or its assets, the helper restores the last installed version after the new Desktop assets settle. This recovery runs independently of GitHub Release checks.
 
 If the status says the repair is waiting for a refresh, reopen Kimi Code or navigate to **New Session** before pressing Ctrl+R. See `npm run desktop:update -- status` for the installed Release and repair state.
 

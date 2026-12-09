@@ -12,11 +12,11 @@
 | `metrics.requests` | 无 | 自动 | 热切换 | 停止请求与发送结果采集、隐藏请求页 |
 | `metrics.quota` | 原生账号状态 | 自动 | 热切换 | 停止可视时刷新，取消读取并清空额度快照 |
 | `chat.standalone` | 无 | 开启 | 热切换 | 移除菜单与状态提示、取消导航、还原自己修改的分组标题 |
-| `chat.session-tools` | 原生会话状态 | 自动 | 热切换 | 取消查询、导出、书签导航和提示，移除轮次收藏按钮 |
+| `chat.session-tools` | 原生会话状态 | 自动 | 热切换 | 取消查询、导出、书签导航、分叉定位和提示，移除轮次收藏按钮 |
 | `chat.cli-import` | 本地 KAP 与维护后台 | 自动 | 热切换 | 取消读取，清除导入预览与选择 |
 | `chat.reading-width` | 原生会话布局 | 关闭 | 热切换 | 清除宽屏标记，回到原生布局 |
 | `chat.file-references` | 原生文件搜索 | 自动 | 热切换 | 取消文件解析，移除增强的文件引用 |
-| `chat.preview-tools` | 原生文件预览 | 自动 | 热切换 | 移除查找入口、高亮和标签阅读位置缓存 |
+| `chat.preview-tools` | 原生文件和 Diff 预览 | 自动 | 热切换 | 移除查找入口、高亮和标签阅读位置缓存 |
 | `sidebar.project-activity` | 原生项目列表 | 自动 | 热切换 | 移除项目计数并释放待处理读取需求 |
 | `sidebar.session-order` | 原生会话行 | 自动 | 热切换 | 移除排序操作并恢复默认显示顺序 |
 | `remote.core` | 无 | 自动 | 热切换，重新开启时启动远控代理 | 停止发现设备和轮询，关闭远控代理 |
@@ -31,7 +31,7 @@
 
 ## 本机 CLI 会话交接
 
-在 XTools 的「导入会话」中按来源、标题或原目录搜索，选择目标目录并生成交接预览。短交接默认填入新会话草稿，长交接默认生成 Markdown 附件和简短引导。勾选立即发送后才会触发原生发送；需要确认时，草稿会留在输入框。
+在 **XTools → 导入会话** 按来源筛选，按标题、摘要或原目录搜索本机 CLI 会话。选择本机目标目录或「不关联项目」，再生成交接预览。自动选择交接方式时，短交接填入新会话草稿，长交接使用 Markdown 附件和简短引导。默认保留草稿。勾选「导入并立即发送让 Kimi 总结确认」可触发原生发送。客户端要求确认时，草稿会留在输入框。
 
 维护后台通过本地鉴权只读扫描会话记录，列表仅取首末摘要。新会话和 Markdown 文件由本地 KAP 创建。缺少原生草稿能力时，可以从导入页复制或下载已清洗的交接文本。
 
@@ -54,9 +54,11 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 
 ## 升级检查与恢复
 
-正式 Release 自带 Windows x64 安装包。自动更新优先读取 `/releases/latest/download/update.json`，校验包的大小、SHA-256、标签和提交后，用独立进程安装。旧 Release 缺少清单时会使用 GitHub REST API，API 限流期间仍可手动和定时检查静态清单。手动运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。
+[正式 Release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)提供 Windows x64 安装包、macOS 和 Linux 的 arm64 与 x64 启动器开发包，以及 `update.json`。开发包状态和目标平台的桌面验收范围见[平台支持矩阵](support.md)。
 
-打正式版本标签后，发布工作流从该提交构建各平台包。安装、修复、卸载和同版本更新检测通过后，工作流把安装包和 `update.json` 附到 Release 草稿，回读核对大小和摘要，再公开为最新版。清单记录仓库、Release ID、标签和标签提交，以及各平台包的版本化下载地址、大小和 SHA-256。
+Windows 自动更新优先读取 `/releases/latest/download/update.json`，核对安装包的大小、SHA-256、标签和提交后，用独立进程安装。旧 Release 缺少清单时会使用 GitHub REST API，API 限流期间仍可手动和定时检查静态清单。运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。macOS 和 Linux 从发布页下载新版启动器替换，步骤见[安装与升级说明](installation.md)。
+
+打正式版本标签后，发布工作流从该提交构建 Windows 安装包和四种 macOS、Linux 启动器开发包。Windows 安装、修复、卸载和同版本更新检测通过后，工作流把全部平台包和 `update.json` 附到 Release 草稿，回读核对各附件的大小和摘要，再公开为最新版。清单记录仓库、Release ID、标签和标签提交，以及五个平台包的版本化下载地址、大小和 SHA-256。
 
 1. 运行 `npm run desktop:doctor` 核对启动入口、资源摘要、后台、补丁状态及 Hook 冲突。
 2. 在功能页重新探测，检查受限功能的原因。分别验证本地会话、远端列表、附件、搜索和终端。
