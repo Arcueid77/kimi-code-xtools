@@ -170,6 +170,7 @@ jobs:
           "@
           if ($ready.body -and -not $ready.body.Contains($download)) { $prefix += "`n`n" + $ready.body }
           [IO.File]::WriteAllText($notes, $prefix, [Text.UTF8Encoding]::new($false))
-          $publication = if ($beta) { @('--prerelease', '--latest=false') } else { @('--latest') }
+          $publication = @('--latest')
+          if ($beta) { $publication = @('--prerelease', '--latest=false') }
           gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file $notes --draft=false @publication
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
