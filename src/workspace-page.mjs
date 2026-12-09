@@ -237,69 +237,81 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
             </section>
             <section data-xtools-section="settings" aria-labelledby="xtools-settings-title" hidden>
               <h2 id="xtools-settings-title" data-copy="settings"></h2>
-              <h3 data-copy="display"></h3>
-              <div class="xtools-workspace-group">
-                <div class="xtools-workspace-row xtools-language-row">
-                  <span id="xtools-interface-language" data-copy="interfaceLanguage"></span>
-                  <select data-action="language" aria-labelledby="xtools-interface-language">
-                    <option value="follow"></option>
-                    <option value="zh">简体中文</option>
-                    <option value="en">English</option>
-                  </select>
+              <section class="xtools-settings-block" aria-labelledby="xtools-display-heading">
+                <h3 id="xtools-display-heading" data-copy="display"></h3>
+                <div class="xtools-workspace-group">
+                  <div class="xtools-workspace-row xtools-language-row">
+                    <span id="xtools-interface-language" data-copy="interfaceLanguage"></span>
+                    <select data-action="language" aria-labelledby="xtools-interface-language">
+                      <option value="follow"></option>
+                      <option value="zh">简体中文</option>
+                      <option value="en">English</option>
+                    </select>
+                  </div>
+                  <div class="xtools-workspace-row">
+                    <div><span id="xtools-tps-setting" data-copy="tps"></span><p data-copy="tpsDescription"></p></div>
+                    <button type="button" class="xtools-switch" data-action="tps" role="switch" aria-labelledby="xtools-tps-setting"></button>
+                  </div>
+                  <div class="xtools-workspace-row">
+                    <div><span id="xtools-wide-reading-setting" data-copy="wideReading"></span><p data-copy="wideReadingDescription"></p></div>
+                    <button type="button" class="xtools-switch" data-action="wideReading" role="switch" aria-labelledby="xtools-wide-reading-setting"></button>
+                  </div>
                 </div>
-                <div class="xtools-workspace-row">
-                  <div><span id="xtools-tps-setting" data-copy="tps"></span><p data-copy="tpsDescription"></p></div>
-                  <button type="button" class="xtools-switch" data-action="tps" role="switch" aria-labelledby="xtools-tps-setting"></button>
+              </section>
+              <div class="xtools-settings-block" data-settings-slot="layout"></div>
+              <section class="xtools-settings-block" aria-labelledby="xtools-update-heading"${runtimeMode ? ' hidden' : ''}>
+                <h3 id="xtools-update-heading" data-copy="updates"></h3>
+                <div class="xtools-workspace-group">
+                  <div class="xtools-workspace-row">
+                    <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
+                    <button type="button" class="xtools-workspace-button" data-action="check"></button>
+                  </div>
+                  <div class="xtools-workspace-row">
+                    <div><label for="xtools-update-channel" data-copy="channel"></label><p data-copy="channelDescription"></p></div>
+                    <select id="xtools-update-channel" class="xtools-workflow-select" data-action="channel">
+                      <option value="stable">Stable</option><option value="beta">Beta</option>
+                    </select>
+                  </div>
+                  <div class="xtools-workspace-row">
+                    <div><span id="xtools-automatic-setting" data-copy="automatic"></span><p data-copy="automaticDescription"></p></div>
+                    <button type="button" class="xtools-switch" data-action="automatic" role="switch" aria-labelledby="xtools-automatic-setting"></button>
+                  </div>
+                  <div class="xtools-workspace-row">
+                    <div><span id="xtools-automatic-install-setting" data-copy="automaticInstall"></span><p data-copy="automaticInstallDescription"></p></div>
+                    <button type="button" class="xtools-switch" data-action="automaticInstall" role="switch" aria-labelledby="xtools-automatic-install-setting"></button>
+                  </div>
+                  <div class="xtools-workspace-row">
+                    <div><span data-copy="repair"></span><p data-value="repair" role="status"></p></div>
+                  </div>
+                  <p class="xtools-workspace-notice" data-value="actionError" role="alert" hidden></p>
                 </div>
-                <div class="xtools-workspace-row">
-                  <div><span id="xtools-wide-reading-setting" data-copy="wideReading"></span><p data-copy="wideReadingDescription"></p></div>
-                  <button type="button" class="xtools-switch" data-action="wideReading" role="switch" aria-labelledby="xtools-wide-reading-setting"></button>
+              </section>
+              <section class="xtools-settings-block" aria-labelledby="xtools-configuration-heading">
+                <h3 id="xtools-configuration-heading" data-copy="configuration"></h3>
+                <div class="xtools-workspace-group">
+                  <div class="xtools-workspace-row">
+                    <p data-copy="preferencesDescription"></p>
+                    <span class="xtools-request-footer">
+                      <button type="button" class="xtools-workspace-button" data-action="exportPreferences"></button>
+                      <button type="button" class="xtools-workspace-button" data-action="importPreferences"></button>
+                    </span>
+                    <input type="file" accept="application/json,.json" data-settings-file hidden>
+                  </div>
                 </div>
-              </div>
-              <h3 data-copy="updates"${runtimeMode ? ' hidden' : ''}></h3>
-              <div class="xtools-workspace-group"${runtimeMode ? ' hidden' : ''}>
-                <div class="xtools-workspace-row">
-                  <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
-                  <button type="button" class="xtools-workspace-button" data-action="check"></button>
+                <p class="xtools-workspace-note" data-value="settingsImport" role="status"></p>
+                <div data-settings-slot="dav"></div>
+              </section>
+              <div class="xtools-settings-block" data-settings-slot="webhook"></div>
+              <div class="xtools-settings-block" data-settings-slot="custom"></div>
+              <section class="xtools-settings-block" aria-labelledby="xtools-about-heading">
+                <h3 id="xtools-about-heading" data-copy="about"></h3>
+                <div class="xtools-workspace-group">
+                  <div class="xtools-workspace-row">
+                    <div><span>XTools</span><p><span data-copy="version"></span> <code data-value="version"></code></p></div>
+                    <a class="xtools-workspace-link" href="${repository}" target="_blank" rel="noopener noreferrer" data-copy="source"></a>
+                  </div>
                 </div>
-                <div class="xtools-workspace-row">
-                  <div><label for="xtools-update-channel" data-copy="channel"></label><p data-copy="channelDescription"></p></div>
-                  <select id="xtools-update-channel" class="xtools-workflow-select" data-action="channel">
-                    <option value="stable">Stable</option><option value="beta">Beta</option>
-                  </select>
-                </div>
-                <div class="xtools-workspace-row">
-                  <div><span id="xtools-automatic-setting" data-copy="automatic"></span><p data-copy="automaticDescription"></p></div>
-                  <button type="button" class="xtools-switch" data-action="automatic" role="switch" aria-labelledby="xtools-automatic-setting"></button>
-                </div>
-                <div class="xtools-workspace-row">
-                  <div><span id="xtools-automatic-install-setting" data-copy="automaticInstall"></span><p data-copy="automaticInstallDescription"></p></div>
-                  <button type="button" class="xtools-switch" data-action="automaticInstall" role="switch" aria-labelledby="xtools-automatic-install-setting"></button>
-                </div>
-                <div class="xtools-workspace-row">
-                  <div><span data-copy="repair"></span><p data-value="repair" role="status"></p></div>
-                </div>
-                <p class="xtools-workspace-notice" data-value="actionError" role="alert" hidden></p>
-              </div>
-              <h3 data-copy="configuration"></h3>
-              <div class="xtools-workspace-group">
-                <div class="xtools-workspace-row">
-                  <p data-copy="preferencesDescription"></p>
-                  <span class="xtools-request-footer">
-                    <button type="button" class="xtools-workspace-button" data-action="exportPreferences"></button>
-                    <button type="button" class="xtools-workspace-button" data-action="importPreferences"></button>
-                  </span>
-                  <input type="file" accept="application/json,.json" data-settings-file hidden>
-                </div>
-              </div>
-              <p class="xtools-workspace-note" data-value="settingsImport" role="status"></p>
-              <h3 data-copy="about"></h3>
-              <div class="xtools-workspace-group">
-                <div class="xtools-workspace-row">
-                  <div><span>XTools</span><p><span data-copy="version"></span> <code data-value="version"></code></p></div>
-                  <a class="xtools-workspace-link" href="${repository}" target="_blank" rel="noopener noreferrer" data-copy="source"></a>
-                </div>
-              </div>
+              </section>
             </section>
           </div>
         </div>
@@ -308,7 +320,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     if (sessionTools) main.querySelector('.xtools-workspace-content').append(sessionTools.root);
     if (cliImportPage) main.querySelector('.xtools-workspace-content').append(cliImportPage.root);
     if (localSearch) main.querySelector('.xtools-workspace-content').append(localSearch.root);
-    if (workflowPage) main.querySelector('[data-xtools-section="settings"]').append(workflowPage.root);
+    for (const [name, group] of Object.entries(workflowPage?.groups ?? {})) {
+      main.querySelector('[data-settings-slot="' + name + '"]').append(group);
+    }
     if (quotaCard) main.querySelector('[data-xtools-section="overview"]').append(quotaCard.root);
     if (insights) main.querySelector('[data-xtools-section="overview"]').append(insights.root);
     if (features) {
@@ -618,17 +632,17 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       insights?.visible(false);
       localSearch?.visible(false);
       workflowPage?.visible(false);
-      host?.classList.remove('xtools-workspace-active');
+      host?.removeAttribute('data-xtools-workspace-active');
       host = undefined;
       if (page) page.hidden = true;
     } else {
       if (!page) page = buildPage();
       if (host !== next) {
-        host?.classList.remove('xtools-workspace-active');
+        host?.removeAttribute('data-xtools-workspace-active');
         host = next;
         host.append(page);
       }
-      host.classList.add('xtools-workspace-active');
+      host.setAttribute('data-xtools-workspace-active', '');
       page.hidden = false;
       const locale = language();
       const copy = labels[locale] ?? labels.en;
@@ -727,7 +741,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       localSearch?.visible(false);
       workflowPage?.visible(false);
       featurePage?.dispose();
-      host?.classList.remove('xtools-workspace-active');
+      host?.removeAttribute('data-xtools-workspace-active');
       page?.remove();
     },
     get isOpen() { return Boolean(current); },

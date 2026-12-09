@@ -189,10 +189,12 @@ async function describeTranscript(file, opened) {
   const canonicalUsers = conversation.filter((message) => message.role === 'user' && !message.fallback);
   const users = canonicalUsers.length ? canonicalUsers : conversation.filter((message) => message.role === 'user');
   const customTitle = [...rows].reverse().find((row) => row.type === 'custom-title')?.customTitle;
+  const explicitTitle = customTitle || meta.title;
   const sampleLength = mergedSample ? size : headLength + sampleBytes;
   return {
     source: file.source, sessionId: id, cwd: meta.cwd.slice(0, 2048),
-    title: short(customTitle || meta.title || users[0]?.text, 160),
+    title: short(explicitTitle || users[0]?.text, 160),
+    fullTitle: explicitTitle ? short(explicitTitle, 2048) : undefined,
     summary: short(conversation.at(-1)?.text, 200),
     updatedAt: new Date(Math.max(file.updatedAt || 0, Date.parse(meta.timestamp) || 0)).toISOString(),
     turns: mergedSample ? users.length : Math.round(users.length * size / sampleLength),
@@ -336,7 +338,7 @@ export function createCliImport({ home = homedir(), codexHome = process.env.CODE
           if (!entry) continue;
           const key = entry.source + ':' + entry.sessionId;
           if (seen.has(key) || (directory && !entry.cwd.replaceAll('\\', '/').toLowerCase().includes(directory)) ||
-              (needle && ![entry.title, entry.summary, entry.cwd].some((value) => value.toLowerCase().includes(needle)))) continue;
+              (needle && ![entry.fullTitle ?? entry.title, entry.summary, entry.cwd].some((value) => value.toLowerCase().includes(needle)))) continue;
           seen.add(key);
           sessions.push(entry);
           if (sessions.length >= count) break;

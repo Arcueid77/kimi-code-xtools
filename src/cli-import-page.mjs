@@ -3,7 +3,7 @@ import { handoffFileName } from './cli-import-session.mjs';
 const labels = {
   zh: {
     title: '导入会话', source: '来源', all: '全部来源', query: '搜索标题、摘要或路径', cwd: '筛选原目录',
-    search: '搜索会话', results: '本机会话', empty: '找不到符合条件的会话。', untitled: '未命名会话',
+    search: '搜索会话', results: '本机会话', back: '返回列表', empty: '找不到符合条件的会话。', untitled: '未命名会话',
     loading: '正在读取本机会话…', preparing: '正在生成交接…', opening: '正在打开新会话…',
     directory: '目标目录', standalone: '不关联项目', tools: '包含工具动作摘要',
     thinking: '包含源会话中已记录的推理', turns: '最近轮次', mode: '交接方式',
@@ -23,7 +23,7 @@ const labels = {
   },
   en: {
     title: 'Import sessions', source: 'Source', all: 'All sources', query: 'Search titles, summaries or paths', cwd: 'Filter by original directory',
-    search: 'Search sessions', results: 'Local sessions', empty: 'No matching sessions.', untitled: 'Untitled session',
+    search: 'Search sessions', results: 'Local sessions', back: 'Back to list', empty: 'No matching sessions.', untitled: 'Untitled session',
     loading: 'Reading local sessions…', preparing: 'Preparing handoff…', opening: 'Opening the new session…',
     directory: 'Destination directory', standalone: 'No project', tools: 'Include tool actions',
     thinking: 'Include reasoning recorded in the source session', turns: 'Recent turns', mode: 'Delivery',
@@ -62,7 +62,12 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     '<p class="xtools-workspace-note" data-status role="status" aria-live="polite"></p>' +
     '<div class="xtools-cli-layout">' +
       '<div class="xtools-cli-results" role="group" data-results></div>' +
-      '<div class="xtools-cli-detail" data-detail hidden>' +
+      '<section class="xtools-cli-detail" data-detail aria-labelledby="xtools-cli-selection-title" hidden>' +
+        '<header class="xtools-cli-detail-header">' +
+          '<button type="button" class="xtools-workspace-button" data-action="back"></button>' +
+          '<h3 id="xtools-cli-selection-title" data-selection-title tabindex="-1"></h3>' +
+          '<p class="xtools-workspace-note" data-selection-path hidden></p>' +
+        '</header>' +
         '<label><span data-label="directory"></span><input data-field="directory" maxlength="2048"></label>' +
         '<label class="xtools-cli-check"><input type="checkbox" data-field="standalone"><span data-label="standalone"></span></label>' +
         '<div class="xtools-cli-options">' +
@@ -84,15 +89,19 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
             '<button type="button" class="xtools-workspace-button" data-action="open"></button>' +
           '</div>' +
         '</div>' +
-      '</div>' +
+      '</section>' +
     '</div>';
 
   const el = (selector) => root.querySelector(selector);
   const field = (key) => el('[data-field="' + key + '"]');
   const box = el('[data-results]');
   const preview = el('[data-text]');
+  const detail = el('[data-detail]');
+  const selectionTitle = el('[data-selection-title]');
+  const selectionPath = el('[data-selection-path]');
   const copy = () => labels[language()] ?? labels.en;
   let scopeSignal, current, prepared, created, pending, list = [], rendered, renderedLocale, status, searched = false;
+  let listTop = 0, pageTop = 0;
 
   function resetPreview() {
     prepared = created = undefined;
@@ -106,6 +115,27 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     resetPreview();
     status = undefined;
     render();
+  }
+
+  function pick(entry) {
+    listTop = box.scrollTop;
+    pageTop = root.closest('.xtools-workspace')?.scrollTop ?? 0;
+    select(entry);
+    selectionTitle.focus();
+  }
+
+  box.addEventListener('scroll', () => {
+    if (box.clientHeight) listTop = box.scrollTop;
+  });
+
+  function backToList() {
+    const index = list.indexOf(current);
+    const position = listTop;
+    select(undefined);
+    box.scrollTop = position;
+    const workspace = root.closest('.xtools-workspace');
+    if (workspace) workspace.scrollTop = pageTop;
+    box.children[index]?.focus({ preventScroll: true });
   }
 
   async function run(kind, work) {
@@ -137,6 +167,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       list = Array.isArray(result?.sessions) ? result.sessions : [];
       searched = true;
       select(undefined);
+      listTop = box.scrollTop = 0;
       status = list.length ? undefined : 'empty';
     });
   }
@@ -181,6 +212,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
 
   const actions = {
     search: [() => {}, (value) => value.search],
+    back: [backToList, (value) => value.back],
     prepare: [prepare, (value) => value.prepare],
     create: [create, (value) => field('send').checked ? value.sendNow : value.create],
     copy: [async () => {
@@ -206,7 +238,13 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     }
     el('[data-status]').textContent = words[status] ?? '';
     box.setAttribute('aria-label', words.results);
-    el('[data-detail]').hidden = !current;
+    root.toggleAttribute('data-xtools-cli-selected', Boolean(current));
+    detail.hidden = !current;
+    const titleText = current ? current.fullTitle || current.title || words.untitled : '';
+    const pathText = current?.cwd ?? '';
+    if (selectionTitle.textContent !== titleText) selectionTitle.textContent = titleText;
+    if (selectionPath.textContent !== pathText) selectionPath.textContent = pathText;
+    selectionPath.hidden = !current?.cwd;
     el('[data-preview]').hidden = !prepared;
     if (preview.value !== (prepared?.text ?? '')) preview.value = prepared?.text ?? '';
     el('[data-stats]').textContent = prepared ?
@@ -220,7 +258,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       if (!control.view && nativeUi.available && node.isConnected && key !== 'search') {
         control.view = nativeUi.replace(node, 'Button', (api) => api.vnode(api.Button, {
           type: 'button', size: 'sm', variant: key === 'create' ? 'primary' : 'secondary',
-          class: 'xtools-workspace-button', hidden: key === 'open' && !created,
+          class: 'xtools-workspace-button', 'data-action': key, hidden: key === 'open' && !created,
           disabled: Boolean(pending) || (key === 'create' && Boolean(created)), onClick: action,
         }, { default: () => label(copy()) }));
       }
@@ -235,12 +273,20 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
         button.type = 'button';
         button.className = 'xtools-cli-session';
         const title = document.createElement('span');
-        title.textContent = entry.title || words.untitled;
+        title.className = 'xtools-cli-session-title';
+        title.textContent = entry.fullTitle || entry.title || words.untitled;
+        title.title = title.textContent;
         const details = document.createElement('small');
-        details.textContent = [sourceName[entry.source], entry.cwd, words.count(entry.turns, entry.estimated),
+        details.textContent = [sourceName[entry.source], words.count(entry.turns, entry.estimated),
           entry.updatedAt ? new Date(entry.updatedAt).toLocaleString(language()) : ''].filter(Boolean).join(' · ');
         button.append(title, details);
-        button.addEventListener('click', () => select(entry));
+        if (entry.cwd) {
+          const path = document.createElement('small');
+          path.className = 'xtools-cli-session-path';
+          path.textContent = path.title = entry.cwd;
+          button.append(path);
+        }
+        button.addEventListener('click', () => pick(entry));
         return button;
       }));
     }
@@ -262,6 +308,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       resetPreview();
       status = undefined;
       list = [];
+      listTop = pageTop = 0;
       searched = false;
       render();
     },

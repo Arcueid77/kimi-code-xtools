@@ -89,6 +89,19 @@ test('lists local Claude and Codex sessions and prepares a redacted, bounded han
   assert.equal(archived.mode, 'attachment');
 });
 
+test('preserves the explicit title for detail and searches beyond the list title limit', async (context) => {
+  const { home, root, write } = await fixtures(context);
+  const id = 'long-title';
+  const title = 'Long title '.repeat(22) + 'unique ending';
+  await write(['.claude', 'projects', 'titles', id + '.jsonl'], [
+    claude(id, root, 'user', 'A short request'),
+    { type: 'custom-title', sessionId: id, customTitle: title },
+  ]);
+  const [entry] = (await createCliImport({ home }).list({ source: 'claude', query: 'unique ending' })).sessions;
+  assert.ok(entry.title.length <= 160);
+  assert.equal(entry.fullTitle, title);
+});
+
 test('rejects escaping directory links, hardlinks and invalid source identifiers', async (context) => {
   const { home, root, write } = await fixtures(context);
   const origin = await write(['outside', 'outside-id.jsonl'], [claude('outside-id', root, 'user', 'Outside the source root')]);

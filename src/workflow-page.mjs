@@ -41,11 +41,9 @@ const words = {
 
 export function createWorkflowPage(window, { language, options, saveOptions, active, control, appearance, exportPortable, importPortable }) {
   const document = window.document;
-  const root = document.createElement('section');
-  root.className = 'xtools-workflow-settings';
   const labels = [], updates = [];
   let enabled = false, capability, loading, operation, preview, etag, connection, epoch = 0;
-  let message, previewMessage;
+  let messages = {};
   const copy = () => words[language()] ?? words.en;
   const element = (tag, key) => {
     const node = document.createElement(tag);
@@ -65,13 +63,21 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     box.append(label);
     return input;
   }
-  function addGroup(id, note) {
+  function group(id, note, level = 'h3') {
     const section = element('section');
     section.className = 'xtools-workspace-group xtools-workflow-group';
-    section.append(element('h3', id));
+    const heading = element(level, id);
+    heading.id = 'xtools-workflow-' + id;
+    section.setAttribute('aria-labelledby', heading.id);
+    section.append(heading);
     if (note) section.append(element('p', note));
-    root.append(section);
     return section;
+  }
+  function actions(...buttons) {
+    const row = element('div');
+    row.className = 'xtools-workflow-actions';
+    row.append(...buttons);
+    return row;
   }
   function select(values) {
     const input = element('select');
@@ -83,7 +89,7 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     }
     return input;
   }
-  const layout = addGroup('layout');
+  const layout = group('layout');
   const compact = element('input');
   compact.type = 'checkbox';
   const bubble = element('input');
@@ -113,7 +119,7 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
   layout.append(resetColor);
   updates.push(() => { resetColor.disabled = !active('appearance.tuning') || !options().bubble; });
 
-  const custom = addGroup('custom', 'customNote'), detail = element('p');
+  const custom = group('custom', 'customNote'), detail = element('p');
   const reload = button('reload', () => void appearance.reload());
   custom.append(reload, detail);
   updates.push(() => {
@@ -123,7 +129,7 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
   });
 
   function configured(which) { return capability?.secure && capability[which]; }
-  const hook = addGroup('webhook', 'webhookNote'), dav = addGroup('dav', 'davNote');
+  const hook = group('webhook', 'webhookNote'), dav = group('dav', 'davNote', 'h4');
   const hookStatus = element('p'), davStatus = element('p');
   const hookUrl = field(hook, 'endpoint', element('input')), hookType = field(hook, 'hookType', select(['generic', 'feishu', 'wecom']));
   const davUrl = field(dav, 'davEndpoint', element('input')), user = field(dav, 'user', element('input'));
@@ -133,9 +139,8 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
   hookUrl.maxLength = davUrl.maxLength = 4096;
   password.maxLength = 2048;
   user.maxLength = 256;
-  const globalNotice = element('p'), pendingNotice = element('p');
-  for (const item of [hookStatus, davStatus, globalNotice, pendingNotice]) item.setAttribute('role', 'status');
-  root.append(globalNotice);
+  const pendingNotice = element('p');
+  for (const item of [hookStatus, davStatus, pendingNotice]) item.setAttribute('role', 'status');
   dav.append(pendingNotice);
 
   async function readCapability() {
@@ -154,15 +159,15 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
         !active(family === 'webdav' ? 'settings.webdav' : 'attention.webhook')) return;
     const controller = new AbortController(), revision = epoch;
     operation = controller;
-    message = 'loading';
+    messages[family] = 'loading';
     render();
     try {
       const data = await control.workflowAction(family, action, input, controller.signal);
       if (controller.signal.aborted || revision !== epoch) return;
       const next = await success(data);
-      if (!controller.signal.aborted) message = next ?? 'connected';
+      if (!controller.signal.aborted) messages[family] = next ?? 'connected';
     } catch (error) {
-      if (!controller.signal.aborted) message = error.message === 'sync-conflict' ? 'conflict' : 'failed';
+      if (!controller.signal.aborted) messages[family] = error.message === 'sync-conflict' ? 'conflict' : 'failed';
     } finally {
       if (operation === controller) operation = undefined;
       render();
@@ -175,7 +180,7 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     return 'configured';
   }));
   const hookTest = button('testSend', () => void run('webhook', 'test', { language: language() }, (data) => data.sent ? 'connected' : 'limited'));
-  hook.append(hookSave, hookTest, hookStatus);
+  hook.append(actions(hookSave, hookTest), hookStatus);
   const davSave = button('save', () => void run('webdav', 'configure',
     { url: davUrl.value, user: user.value, password: password.value }, () => {
       davUrl.value = user.value = password.value = '';
@@ -198,17 +203,17 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     try {
       await importPortable(source.value);
       if (source === preview) { etag = source.etag ?? undefined; connection = source.connection; preview = undefined; }
-      message = 'synced';
-    } catch { message = 'failed'; }
+      messages.webdav = 'synced';
+    } catch { messages.webdav = 'failed'; }
     render();
   });
   const push = button('push', async () => {
     if (etag === undefined || preview || operation) return;
     let value;
-    try { value = await exportPortable(); } catch { message = 'failed'; render(); return; }
+    try { value = await exportPortable(); } catch { messages.webdav = 'failed'; render(); return; }
     void run('webdav', 'push', { value, etag, connection }, (result) => { etag = result.etag ?? undefined; return 'uploaded'; });
   });
-  dav.append(davSave, davTest, pull, apply, push, davStatus);
+  dav.append(actions(davSave, davTest, pull, apply, push), davStatus);
 
   function render() {
     const label = copy();
@@ -225,15 +230,14 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     push.disabled = !davActive || !configured('webdav') || etag === undefined || !!preview;
     const state = (kind) => !capability ? label[loading ? 'loading' : 'backend'] :
       !capability.secure ? label.storage : label[configured(kind) ? 'configured' : 'notConfigured'];
-    hookStatus.textContent = state('webhook');
-    davStatus.textContent = state('webdav');
-    previewMessage = preview?.value && [label.payload + ' ' + Object.keys(preview.value.features ?? {}).length,
+    hookStatus.textContent = label[messages.webhook] ?? state('webhook');
+    davStatus.textContent = label[messages.webdav] ?? state('webdav');
+    const previewMessage = preview?.value && [label.payload + ' ' + Object.keys(preview.value.features ?? {}).length,
       label.aliases + ' ' + Object.keys(preview.value.ssh ?? {}).length, label.bookmarks + ' ' + (preview.value.bookmarks?.length ?? 0)].join(' · ');
     pendingNotice.textContent = previewMessage ?? '';
-    globalNotice.textContent = message ? label[message] : '';
   }
 
-  return { root, render, visible(value) {
+  return { groups: { layout, dav, webhook: hook, custom }, render, visible(value) {
     if (value === enabled) return;
     ++epoch;
     enabled = value;
@@ -242,7 +246,8 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
       loading?.abort();
       operation?.abort();
       loading = operation = undefined;
-      message = preview = undefined;
+      preview = undefined;
+      messages = {};
       hookUrl.value = davUrl.value = user.value = password.value = '';
     }
   } };
