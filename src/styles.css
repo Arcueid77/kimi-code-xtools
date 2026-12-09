@@ -276,6 +276,51 @@
 .xtools-workflow-field input[type="checkbox"] { accent-color: var(--color-accent); }
 .xtools-workflow-actions { display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
 .xtools-workflow-actions button { flex: 0 1 auto; white-space: normal; }
+.xtools-prompt-trigger {
+  align-self: center;
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.xtools-prompt-trigger:hover, .xtools-prompt-trigger:focus-visible { background: var(--color-hover); color: var(--color-text); }
+.xtools-prompt-dialog {
+  box-sizing: border-box;
+  inline-size: min(27rem, calc(100% - 2rem));
+  max-block-size: min(75vh, 36rem);
+  padding: var(--space-4);
+  border: var(--p-hairline) solid var(--color-line);
+  border-radius: var(--radius-xl);
+  color: var(--color-text);
+  background: var(--color-menu-bg, var(--color-bg));
+  font: var(--text-sm)/var(--leading-normal) var(--font-ui);
+  box-shadow: var(--shadow-menu);
+}
+.xtools-prompt-dialog::backdrop { background: rgb(0 0 0 / .36); }
+.xtools-prompt-dialog header, .xtools-prompt-dialog li { display: flex; justify-content: space-between; gap: var(--space-2); align-items: center; }
+.xtools-prompt-dialog h2 { font-size: var(--text-base); margin: 0; }
+.xtools-prompt-dialog [hidden], .xtools-prompt-dialog [data-notice]:empty { display: none; }
+.xtools-prompt-dialog :is(label, form:not([hidden])) { display: grid; gap: var(--space-2); margin-block: var(--space-2); }
+.xtools-prompt-dialog :is(input, textarea) {
+  min-inline-size: 0;
+  padding: var(--space-2);
+  border: var(--p-hairline) solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-well);
+  color: inherit;
+  font: inherit;
+}
+.xtools-prompt-dialog textarea { resize: vertical; }
+.xtools-prompt-dialog ul { display: grid; gap: var(--space-1); list-style: none; padding: 0; }
+.xtools-prompt-dialog li button:first-child { text-align: start; overflow-wrap: anywhere; }
+.xtools-prompt-dialog :is(button:not(:disabled), input, textarea):focus-visible, .xtools-prompt-trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--p-focus-ring);
+}
 .xtools-workflow-form, .xtools-paste-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2, 8px); }
 .xtools-workflow-form input { flex: 1; }
 .xtools-paste-choice {
@@ -394,6 +439,15 @@
 .xtools-cli-check input { accent-color: var(--color-accent); }
 .xtools-cli-preview textarea { min-height: 12em; resize: vertical; }
 .xtools-cli-preview [data-stats] { margin: 0; }
+.xtools-cli-redacted {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 2px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-xs);
+}
 [data-xtools-section="cli-import"] :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 @container xtools-content (min-width: 720px) {
   [data-xtools-cli-selected] .xtools-cli-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); }

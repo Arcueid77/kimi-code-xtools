@@ -15,7 +15,8 @@ import { importCliSession } from './cli-import-session.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createFeatureManager, createScope, defineFeature } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
-import { exportSettings, featureDefinitions, featurePreset, importSettings, normalizeFeatures, setFeatureMode, workflowOptions } from './feature-config.mjs';
+import { exportSettings, featureDefinitions, featurePreset, importSettings, normalizeFeatures,
+  portableBookmarkAnchors, setFeatureMode, workflowOptions } from './feature-config.mjs';
 import { kapOrigin, localKap, readSafetyMarker } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
 import { createAttention, liveOutboundRows, projectActivity, trayCounts } from './attention.mjs';
@@ -33,6 +34,7 @@ import { installExternalEditor, installPlainPaste, installRewind } from './edito
 import { createLocalSearchPage } from './local-search.mjs';
 import { applyTuning, createAppearance } from './appearance.mjs';
 import { createWorkflowPage } from './workflow-page.mjs';
+import { createSnippetLibrary, installPromptSnippets } from './prompt-snippets.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
 const composerToolbar = '.toolbar-right';
@@ -392,16 +394,18 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     });
   }
   const nativeUi = createNativeUi(window, app, boot.nativeUi);
+  const snippets = createSnippetLibrary(window.localStorage);
   const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule, terminal, nativeUi, store });
   const remoteManager = remoteSidebar.createManager();
   const cliImportPage = createCliImportPage(window, {
     language, nativeUi, control,
+    targets: remote.importTargets,
     download: (text, name) => download([text], 'text/markdown;charset=utf-8', name),
     openSession(id) { workspacePage.close(); remote.openSession(id); },
     async createSession(options) {
       const result = await importCliSession(window, app, {
         ...options, language: language(), workspaces: store('kimi.workspaces'), nativeFetch: patches.fetch, activeSession,
-        openSession: remote.openSession, showChat: () => workspacePage.close(),
+        openSession: remote.openSession, remoteRequest: remote.requestImport, showChat: () => workspacePage.close(),
       });
       if (options.signal.aborted) return result;
       if (result.status === 'fallback') workspacePage.show('cli-import');
@@ -431,12 +435,13 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         const destination = terminal.targetFor(host);
         return destination && /^[a-zA-Z][\w-]{0,63}$/.test(destination) ? [[key, destination]] : [];
       }));
-      return { ...exportSettings(settings, languageMode), ssh, bookmarks: bookmarks.exportAnchors() };
+      return { ...exportSettings(settings, languageMode, snippets.list()), ssh, bookmarks: bookmarks.exportAnchors() };
     },
     async importPortable(value) {
       if (!manager.active('settings.webdav')) throw new Error('feature-disabled');
       const incoming = importSettings({ ...value, profile: 'custom', features: { ...settings.features, ...value.features } }, settings);
       if (!incoming) throw new Error('invalid-settings-import');
+      if (incoming.snippets !== undefined) snippets.replace(incoming.snippets);
       setLanguageMode(incoming.language);
       await save(incoming.settings);
       if (!manager.active('settings.webdav')) return;
@@ -458,12 +463,16 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     openStandalone: openNewChat,
     toggleTps: (visible) => save(setFeatureMode(settings, 'metrics.generation', visible ? 'on' : 'off')),
     toggleWideReading: (visible) => save(setFeatureMode(settings, 'chat.reading-width', visible ? 'on' : 'off')),
-    exportPreferences: () => download([JSON.stringify(exportSettings(settings, languageMode), null, 2)], 'application/json', 'XTools - settings.json'),
-    importPreferences(text) {
-      const incoming = importSettings(JSON.parse(text), settings);
+    exportPreferences: () => download([JSON.stringify({ ...exportSettings(settings, languageMode, snippets.list()),
+      bookmarks: portableBookmarkAnchors(bookmarks.exportAnchors()) }, null, 2)], 'application/json', 'XTools - settings.json'),
+    async importPreferences(text) {
+      const value = JSON.parse(text);
+      const incoming = importSettings(value, settings);
       if (!incoming) throw new Error('invalid-settings-import');
+      if (incoming.snippets !== undefined) snippets.replace(incoming.snippets);
       setLanguageMode(incoming.language);
-      return save(incoming.settings);
+      await save(incoming.settings);
+      bookmarks.mergeAnchors(portableBookmarkAnchors(value.bookmarks));
     },
     features: {
       active: (id) => manager.active(id),
@@ -1078,6 +1087,18 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       start({ scope }) {
         cliImportPage.enable(scope.signal);
         scope.own(() => cliImportPage.disable());
+      },
+    },
+    'chat.prompt-snippets': {
+      probe: () => typeof document.execCommand === 'function' && window.HTMLDialogElement?.prototype?.showModal &&
+        typeof window.crypto?.randomUUID === 'function'
+        ? storeProbe('kimi.sessions', [], 'native-composer-text') : { state: 'unsupported', reason: 'missing-native-composer' },
+      start({ scope }) {
+        draw(scope, 'prompt-snippets', installPromptSnippets(window, app, {
+          scope, language, library: snippets,
+          context: () => workspacePage.isOpen ? undefined : JSON.stringify([activeSession(), window.location.pathname,
+            store('kimi.workspaces')?.activeWorkspaceId]),
+        }), ['kimi.sessions', 'kimi.workspaces']);
       },
     },
     'chat.standalone': {

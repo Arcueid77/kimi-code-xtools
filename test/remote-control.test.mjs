@@ -41,6 +41,7 @@ test('requires the local capability, proxies authorized device streams and close
   assert.equal(await realpath(stateDir), stateDir);
   context.after(() => rm(stateDir, { recursive: true, force: true }));
   let account = 'account';
+  let importEnabled = true;
   const requested = [];
   class RelaySocket extends EventEmitter {
     constructor(url) {
@@ -60,6 +61,8 @@ test('requires the local capability, proxies authorized device streams and close
     async devices() { return { devices: [{ id: 'office', online: true }, { id: 'studio', online: true }, { id: 'sleeping', online: false }] }; },
     async request(_account, path, init) {
       requested.push(path);
+      if (path.endsWith('/fs:home')) return Response.json({ code: 0, data: { home: '/home/office' } });
+      if (path.endsWith('/fs:mkdir')) return Response.json({ code: 0, data: JSON.parse(init.body) });
       if (path.endsWith('/files') && init.method === 'POST') {
         const form = await new Response(init.body, { headers: init.headers }).formData();
         const file = form.get('file');
@@ -71,6 +74,7 @@ test('requires the local capability, proxies authorized device streams and close
     },
   };
   const bridge = await startRemoteBridge({ stateDir, relay, Socket: RelaySocket,
+    allowed: (feature) => feature !== 'chat.cli-import' || importEnabled,
     loadAccount: async () => ({ account, region: 'mainland-cn', origin: 'https://code-rc.kimi.com' }) });
   context.after(() => bridge.close());
   assert.equal(await startRemoteBridge({ stateDir }), null);
@@ -94,6 +98,14 @@ test('requires the local capability, proxies authorized device streams and close
   });
   assert.equal(suggestion.status, 200);
   assert.equal(requested.at(-1), '/devices/studio/api/v1/fs:suggest');
+  const mkdir = (path) => fetch(origin + '/rc/account/office/fs:mkdir', { method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ path }) });
+  assert.equal((await mkdir('/home/office/unrelated')).status, 403);
+  const directory = '/home/office/.kimi-code-xtools-standalone';
+  assert.equal((await (await mkdir(directory)).json()).data.path, directory);
+  assert.equal(requested.filter((path) => path.endsWith('/fs:mkdir')).length, 1);
+  importEnabled = false;
+  assert.equal((await mkdir(directory)).status, 403);
   const connect = (name) => new WebSocket(`${origin.replace('http:', 'ws:')}/rc/account/${name}/ws`,
     `xtools.bearer.${bridge.endpoint.secret}`, { origin: 'app://renderer' });
   const left = connect('office');
@@ -149,9 +161,18 @@ function fixtureWindow() {
         return Response.json({ code:0, data:{ items:[{ session_id:'same', session_title:'Duplicate name', snippet:'Historical match', time:4 }] } });
       }
       if (url.pathname.endsWith('/files/fixture-file')) return Response.json({ sample: 'attachment content' });
+      if (url.pathname.endsWith('/files') && method === 'POST') {
+        const form = await new Response(init.body, { headers: init.headers }).formData();
+        return Response.json({ code: 0, data: { id: 'fixture-file', name: form.get('file').name } });
+      }
       if (url.pathname.endsWith('/prompts') && method === 'POST') throw new Error('simulated link loss');
       const session = (id, stamp) => ({ id, workspace_id:'proj', title:'Duplicate name', updated_at:stamp });
       if (url.pathname.endsWith('/sessions')) {
+        if (method === 'POST') {
+          const body = JSON.parse(init.body);
+          assert.equal(body.workspace_id, 'proj');
+          return Response.json({ code: 0, data: session('created', 4) });
+        }
         if (url.pathname.includes('/office/') && url.searchParams.get('workspace_id') === 'proj') {
           const older = url.searchParams.get('before_id') === 'same';
           return Response.json({ code:0, data:{ items:[session(older ? 'older' : 'same',3)], has_more:!older } });
@@ -168,6 +189,32 @@ function fixtureWindow() {
     setOfficeProjects(available) { officeProjectsAvailable = available; },
   };
 }
+
+test('CLI import requests reuse scoped transport and reject disconnected targets', async () => {
+  const { window, calls, disconnectOffice } = fixtureWindow();
+  const adapter = installRemoteAdapter(window);
+  try {
+    await adapter.refresh(true);
+    adapter.select('office', true);
+    adapter.select('studio', true);
+    adapter.select('closed', true);
+    await Promise.all([adapter.load(remoteA), adapter.load(remoteB)]);
+    assert.deepEqual(adapter.importTargets().map(({ id, projects }) => [id, projects[0].id]), [
+      [remoteA, remoteId(remoteA, 'proj')], [remoteB, remoteId(remoteB, 'proj')],
+    ]);
+    const target = await adapter.requestImport(remoteA, '/sessions', { body: { workspace_id: remoteId(remoteA, 'proj') } });
+    assert.equal(target.id, remoteId(remoteA, 'created'));
+    assert.equal(target.workspace_id, remoteId(remoteA, 'proj'));
+    const form = new FormData();
+    form.append('file', new Blob(['fixture']), 'session-handoff.md');
+    const file = await adapter.requestImport(remoteA, '/files', { form });
+    assert.equal(file.id, remoteId(remoteA, 'fixture-file'));
+    assert.ok(calls.filter(([method]) => method === 'POST').every(([, path]) => path.startsWith('/rc/account/office/')));
+    disconnectOffice();
+    await adapter.refresh(true);
+    await assert.rejects(adapter.requestImport(remoteA, '/files', { form }), { message: 'remote-import-unavailable' });
+  } finally { await adapter.dispose(); }
+});
 
 test('native HTTP paging sees distinct local and remote copies, and uncertain sends are not repeated', async () => {
   const { window, calls } = fixtureWindow();

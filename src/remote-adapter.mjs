@@ -317,6 +317,31 @@ export function createRemoteAdapter(window, {
 
   function eligible() { return remoteKinds().filter((host) => host.status === 'ready'); }
 
+  function importTargets() {
+    if (!sessions || sessions.signal.aborted) return [];
+    return eligible().map((host) => ({
+      id: host.id, name: host.name, attachments: Boolean(attachments && !attachments.signal.aborted),
+      projects: (snapshots.get(host.id)?.projects ?? []).filter((project) => remoteIdOrigin(project.id)?.host === host.id),
+    }));
+  }
+
+  async function requestImport(host, path, { body, form, error = 'remote-import-unavailable' } = {}, signal) {
+    const owner = importTargets().find((target) => target.id === host);
+    const origin = kapOrigin();
+    if (!origin || !owner?.attachments) throw new Error('remote-import-unavailable');
+    const request = new Request(origin + api + path, {
+      method: body || form ? 'POST' : 'GET', headers: body ? { 'content-type': 'application/json' } : undefined,
+      body: form ?? (body ? JSON.stringify(body) : undefined), signal,
+    });
+    const response = await proxy(host, path, request);
+    const envelope = await response.json().catch(() => null);
+    if (!response.ok || envelope?.code !== 0 || !envelope.data) {
+      throw Object.assign(new Error(error), { code: envelope?.code, status: response.status });
+    }
+    if (!importTargets().some((target) => target.id === host && target.attachments)) throw new Error('remote-import-unavailable');
+    return envelope.data;
+  }
+
   async function readSessionData(path, signal, host) {
     const origin = kapOrigin();
     if (!origin) throw new Error('desktop-unavailable');
@@ -697,6 +722,8 @@ export function createRemoteAdapter(window, {
     attentionSessions,
     readTurnPage,
     listConversations,
+    importTargets,
+    requestImport,
     readQuota: (signal) => readSessionData('/oauth/usage', AbortSignal.any([signal, AbortSignal.timeout(6000)])),
     releaseStatus: control.releaseStatus,
     checkForUpdate: control.checkForUpdate,

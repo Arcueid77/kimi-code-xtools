@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -72,7 +73,8 @@ test('lists local Claude and Codex sessions and prepares a redacted, bounded han
   assert.match(handoff.text, /Read src\/settings\.js/);
   assert.match(handoff.text, /Modified src\/settings\.js/);
   assert.match(handoff.text, /Updated the title/);
-  assert.match(handoff.text, /\[redacted\]/);
+  assert.match(handoff.text, /\[REDACTED:assignment\]/);
+  assert.equal(handoff.redactedCount, 1);
   assert.doesNotMatch(handoff.text, /Review the settings panel|not-for-handoff|Private tool|Visible only/);
   assert.equal(handoff.includedTurns, 1);
   assert.equal(handoff.bytes, Buffer.byteLength(handoff.text));
@@ -134,6 +136,101 @@ test('samples large transcripts and reads recent turns past oversized and incomp
   assert.equal(prepared.includedTurns, 2);
   assert.match(prepared.text, /User 4/);
   assert.doesNotMatch(prepared.text, /Unbounded tool output|User 2/);
+});
+
+test('imports bounded Gemini JSON and legacy Kimi contexts while omitting system and tool data', async (context) => {
+  const { root, home, write } = await fixtures(context);
+  const cwd = join(root, 'fixture-work');
+  const gemini = ['.gemini', 'tmp', 'project-hash'];
+  const old = { sessionId: 'gemini-example', projectHash: 'project-hash', lastUpdated: stamp, messages: [
+    { type: 'user', content: 'Check this Gemini fixture' },
+    { type: 'gemini', content: [{ text: 'Gemini reply' }, { inlineData: { data: 'private-image' } }],
+      toolCalls: [{ name: 'write_file', args: { file_path: 'src/demo.js' }, result: 'private-result' }] },
+  ] };
+  const json = await write([...gemini, 'chats', 'session-01.json'], [old]);
+  await writeFile(join(root, ...gemini, '.project_root'), cwd);
+  const oversized = await write([...gemini, 'chats', 'session-large.json'], [{ ...old, sessionId: 'oversized' }]);
+  await truncate(oversized, 64 * 1024 * 1024 + 1);
+  await write([...gemini, 'chats', 'session-agent.json'], [{ ...old, sessionId: 'subagent', kind: 'subagent' }]);
+  const casePart = createHash('md5').update(cwd).digest('hex');
+  await write(['.kimi', 'kimi.json'], [{ work_dirs: [{ path: cwd, kaos: 'local' }] }]);
+  await write(['.kimi', 'sessions', casePart, 'kimi-example', 'context.jsonl'], [
+    { role: '_system_prompt', content: 'private-system' },
+    { role: 'user', content: 'Check this Kimi fixture' },
+    { role: 'assistant', content: [{ type: 'text', text: 'Kimi reply' }, { type: 'think', think: 'private-reasoning' }],
+      tool_calls: [{ type: 'function', function: { name: 'Read', arguments: '{"path":"src/a.js"}' } }] },
+    { role: 'tool', content: 'private-tool' },
+  ]);
+  const importer = createCliImport({ home, xdgDataHome: '' });
+  const bytes = await readFile(json);
+  assert.deepEqual((await importer.list()).sessions.map(({ source, cwd }) => [source, cwd]).sort(),
+    [['gemini', cwd], ['kimi', cwd]]);
+  const geminiHandoff = await importer.prepare({ source: 'gemini', sessionId: 'gemini-example', language: 'en' });
+  assert.match(geminiHandoff.text, /Gemini reply/);
+  assert.match(geminiHandoff.text, /Modified src\/demo\.js/);
+  assert.doesNotMatch(geminiHandoff.text, /private-image|private-result/);
+  const kimiHandoff = await importer.prepare({ source: 'kimi', sessionId: 'kimi-example', language: 'en' });
+  assert.match(kimiHandoff.text, /Kimi reply/);
+  assert.match(kimiHandoff.text, /Read src\/a\.js/);
+  assert.doesNotMatch(kimiHandoff.text, /private-system|private-tool|private-reasoning/);
+  assert.deepEqual(await readFile(json), bytes);
+});
+
+test('reads both OpenCode message layouts through a private snapshot, including committed WAL data', async (context) => {
+  const sqlite = await import('node:sqlite').catch(() => null);
+  if (!sqlite) { context.skip('Node SQLite is unavailable'); return; }
+  const { root, home } = await fixtures(context);
+  const xdgDataHome = join(root, 'xdg');
+  const directory = join(xdgDataHome, 'opencode');
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, 'opencode.db');
+  const db = new sqlite.DatabaseSync(path);
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;" +
+      "CREATE TABLE session (id TEXT, title TEXT, directory TEXT, time_updated INTEGER);" +
+      "CREATE TABLE session_v2 (id TEXT, title TEXT, directory TEXT, time_updated INTEGER);" +
+      "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);" +
+      "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, data TEXT);" +
+      "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, data TEXT);");
+    db.prepare("INSERT INTO session VALUES ('ses_legacy','Legacy fixture',?,?)").run(root, Date.parse(stamp));
+    db.prepare("INSERT INTO session_v2 VALUES ('ses_current','Current fixture',?,?)").run(root, Date.parse(stamp) + 1);
+    db.prepare("INSERT INTO message VALUES ('m1','ses_legacy',1,?)").run(JSON.stringify({ role: 'user' }));
+    db.prepare("INSERT INTO message VALUES ('m2','ses_legacy',2,?)").run(JSON.stringify({ role: 'assistant' }));
+    db.prepare("INSERT INTO part VALUES ('p1','m1','ses_legacy',?)").run(JSON.stringify({ type: 'text', text: 'Legacy prompt' }));
+    db.prepare("INSERT INTO part VALUES ('p2','m2','ses_legacy',?)").run(JSON.stringify({ type: 'text', text: 'Legacy answer' }));
+    db.prepare("INSERT INTO session_message VALUES ('u','ses_current','user',1,?)").run(JSON.stringify({ text: 'Current prompt' }));
+    db.prepare("INSERT INTO session_message VALUES ('a','ses_current','assistant',2,?)").run(JSON.stringify({
+      content: [{ type: 'text', text: 'Current answer' }, { type: 'reasoning', text: 'private thought' }],
+    }));
+    const bytes = await Promise.all(['', '-wal', '-shm'].map((ext) => readFile(path + ext)));
+    const importer = createCliImport({ home, xdgDataHome });
+    assert.deepEqual((await importer.list({ source: 'opencode' })).sessions.map(({ sessionId }) => sessionId),
+      ['ses_current', 'ses_legacy']);
+    assert.match((await importer.prepare({ source: 'opencode', sessionId: 'ses_legacy' })).text, /Legacy answer/);
+    const handoff = await importer.prepare({ source: 'opencode', sessionId: 'ses_current' });
+    assert.match(handoff.text, /Current answer/);
+    assert.doesNotMatch(handoff.text, /private thought/);
+    assert.deepEqual(await Promise.all(['', '-wal', '-shm'].map((ext) => readFile(path + ext))), bytes);
+  } finally { db.close(); }
+});
+
+test('masks common credentials before listing, trimming, and preparing a handoff', async (context) => {
+  const { home, root, write } = await fixtures(context);
+  const secrets = ['test-bearer-12345', 'test-base64-67890', 'AIza' + 'g'.repeat(35), 'sk-' + 's'.repeat(24),
+    'ghp_' + 'h'.repeat(36), 'AKIA' + 'A'.repeat(16), 'pem-fixture-value', 'password words', 'secret-word', 'token-word'];
+  const prompt = 'Bearer ' + secrets[0] + '\nAuthorization: Basic ' + secrets[1] + '\n' + secrets.slice(2, 6).join('\n') +
+    '\n-----BEGIN PRIVATE KEY-----\n' + secrets[6] + '\n-----END PRIVATE KEY-----\nPASSWORD="' + secrets[7] +
+    '" SECRET=' + secrets[8] + ' TOKEN=' + secrets[9];
+  await write(['.claude', 'projects', 'demo', 'redact.jsonl'], [claude('redact', root, 'user', prompt)]);
+  const importer = createCliImport({ home });
+  const list = await importer.list({ source: 'claude' });
+  const result = await importer.prepare({ source: 'claude', sessionId: 'redact' });
+  assert.equal(result.redactedCount, secrets.length);
+  assert.deepEqual(result.redactedKinds, ['api-key', 'assignment', 'authorization', 'bearer', 'private-key']);
+  for (const secret of secrets) {
+    assert.equal(JSON.stringify(list).includes(secret), false);
+    assert.equal(result.text.includes(secret), false);
+  }
 });
 
 test('CLI import routes are authenticated and independent of Remote Control', async (context) => {

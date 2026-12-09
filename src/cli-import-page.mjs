@@ -3,9 +3,18 @@ import { handoffFileName } from './cli-import-session.mjs';
 const labels = {
   zh: {
     title: '导入会话', source: '来源', all: '全部来源', query: '搜索标题、摘要或路径', cwd: '筛选原目录',
+    kimi: 'Kimi CLI（旧版）',
     search: '搜索会话', results: '本机会话', back: '返回列表', empty: '找不到符合条件的会话。', untitled: '未命名会话',
     loading: '正在读取本机会话…', preparing: '正在生成交接…', opening: '正在打开新会话…',
     directory: '目标目录', standalone: '不关联项目', tools: '包含工具动作摘要',
+    host: '目标主机', local: '本机', project: '目标项目', selectProject: '请选择项目或不关联项目',
+    remoteDelivery: 'Markdown 将上传到所选主机，并挂在新会话的草稿中。',
+    remoteUnavailable: '所选主机已断开或未接入。可重新选择目标主机。',
+    remoteAttachments: '请先在「功能」页开启远端附件。',
+    remoteProject: '所选项目已不可用，请重新选择。',
+    remoteDirectory: '无法在远端准备无项目会话目录。请检查远端权限与客户端版本。',
+    remoteCreate: '远端未能确认创建会话。请先检查所选主机的会话列表。',
+    redacted: (count) => '生成交接时已屏蔽 ' + count.toLocaleString('zh-CN') + ' 处疑似敏感信息。请预览后继续。',
     thinking: '包含源会话中已记录的推理', turns: '最近轮次', mode: '交接方式',
     auto: '自动选择', draft: '输入框草稿', attachment: 'Markdown 附件', prepare: '生成交接预览',
     preview: '交接预览', send: '导入并立即发送让 Kimi 总结确认', sendHint: '勾选后，创建会话时会使用当前模型额度。',
@@ -23,9 +32,18 @@ const labels = {
   },
   en: {
     title: 'Import sessions', source: 'Source', all: 'All sources', query: 'Search titles, summaries or paths', cwd: 'Filter by original directory',
+    kimi: 'Kimi CLI (legacy)',
     search: 'Search sessions', results: 'Local sessions', back: 'Back to list', empty: 'No matching sessions.', untitled: 'Untitled session',
     loading: 'Reading local sessions…', preparing: 'Preparing handoff…', opening: 'Opening the new session…',
     directory: 'Destination directory', standalone: 'No project', tools: 'Include tool actions',
+    host: 'Destination host', local: 'This computer', project: 'Destination project', selectProject: 'Choose a project or No project',
+    remoteDelivery: 'The Markdown file is uploaded to the selected host and attached to the new draft.',
+    remoteUnavailable: 'The selected host is disconnected or no longer selected. Choose a destination host.',
+    remoteAttachments: 'Enable Remote attachments on the Features page.',
+    remoteProject: 'The selected project is unavailable. Choose another destination.',
+    remoteDirectory: 'Could not prepare the standalone directory on the remote host. Check its permissions and Desktop version.',
+    remoteCreate: 'The remote host could not confirm creation. Check its session list before retrying.',
+    redacted: (count) => 'Masked ' + count.toLocaleString('en') + ' possible secrets while preparing this handoff. Review the preview before continuing.',
     thinking: 'Include reasoning recorded in the source session', turns: 'Recent turns', mode: 'Delivery',
     auto: 'Automatic', draft: 'Composer draft', attachment: 'Markdown attachment', prepare: 'Preview handoff',
     preview: 'Handoff preview', send: 'Import and send immediately for a Kimi summary', sendHint: 'Sending uses your current model allowance.',
@@ -43,9 +61,9 @@ const labels = {
   },
 };
 
-const sourceName = { claude: 'Claude Code', codex: 'Codex CLI' };
+const sourceName = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', kimi: 'Kimi CLI' };
 
-export function createCliImportPage(window, { language, nativeUi, control, createSession, openSession, download }) {
+export function createCliImportPage(window, { language, nativeUi, control, createSession, openSession, download, targets = () => [] }) {
   const document = window.document;
   const root = document.createElement('section');
   root.dataset.xtoolsSection = 'cli-import';
@@ -54,7 +72,9 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   root.innerHTML =
     '<h2 id="xtools-cli-import-title" data-label="title"></h2>' +
     '<form class="xtools-cli-filters">' +
-      '<label><span data-label="source"></span><select data-field="source"><option value="all" data-label="all"></option><option value="claude">Claude Code</option><option value="codex">Codex CLI</option></select></label>' +
+      '<label><span data-label="source"></span><select data-field="source"><option value="all" data-label="all"></option>' +
+        Object.entries(sourceName).map(([id, name]) => '<option value="' + id + '"' +
+          (id === 'kimi' ? ' data-label="kimi"' : '') + '>' + name + '</option>').join('') + '</select></label>' +
       '<label><span data-label="query"></span><input data-field="query" type="search" maxlength="240"></label>' +
       '<label><span data-label="cwd"></span><input data-field="cwd" maxlength="2048"></label>' +
       '<button type="submit" class="xtools-workspace-button" data-action="search"></button>' +
@@ -68,8 +88,11 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
           '<h3 id="xtools-cli-selection-title" data-selection-title tabindex="-1"></h3>' +
           '<p class="xtools-workspace-note" data-selection-path hidden></p>' +
         '</header>' +
-        '<label><span data-label="directory"></span><input data-field="directory" maxlength="2048"></label>' +
-        '<label class="xtools-cli-check"><input type="checkbox" data-field="standalone"><span data-label="standalone"></span></label>' +
+        '<label data-host-choice hidden><span id="xtools-cli-host" data-label="host"></span><select data-field="host" aria-labelledby="xtools-cli-host"></select></label>' +
+        '<label data-project-choice hidden><span id="xtools-cli-project" data-label="project"></span><select data-field="project" aria-labelledby="xtools-cli-project"></select></label>' +
+        '<label data-local-choice><span data-label="directory"></span><input data-field="directory" maxlength="2048"></label>' +
+        '<label class="xtools-cli-check" data-local-choice><input type="checkbox" data-field="standalone"><span data-label="standalone"></span></label>' +
+        '<p class="xtools-workspace-note" data-target-note hidden></p>' +
         '<div class="xtools-cli-options">' +
           '<label><span data-label="turns"></span><input data-field="turns" type="number" min="1" max="60" value="12"></label>' +
           '<label><span data-label="mode"></span><select data-field="mode"><option value="auto" data-label="auto"></option><option value="draft" data-label="draft"></option><option value="attachment" data-label="attachment"></option></select></label>' +
@@ -78,6 +101,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
         '<label class="xtools-cli-check"><input type="checkbox" data-field="thinking"><span data-label="thinking"></span></label>' +
         '<button type="button" class="xtools-workspace-button" data-action="prepare"></button>' +
         '<div class="xtools-cli-preview" data-preview hidden>' +
+          '<p class="xtools-cli-redacted" data-redacted role="status" hidden></p>' +
           '<label><span data-label="preview"></span><textarea data-text readonly wrap="soft"></textarea></label>' +
           '<p class="xtools-workspace-note" data-stats></p>' +
           '<label class="xtools-cli-check"><input type="checkbox" data-field="send" aria-describedby="xtools-cli-send-hint"><span data-label="send"></span></label>' +
@@ -100,8 +124,10 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   const selectionTitle = el('[data-selection-title]');
   const selectionPath = el('[data-selection-path]');
   const copy = () => labels[language()] ?? labels.en;
+  const noProject = 'standalone';
   let scopeSignal, current, prepared, created, pending, list = [], rendered, renderedLocale, status, searched = false;
   let listTop = 0, pageTop = 0;
+  let host = '', project = '', labelForHost = '', renderedTargets, renderedProjects;
 
   function resetPreview() {
     prepared = created = undefined;
@@ -110,8 +136,9 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
 
   function select(entry) {
     current = entry;
-    field('directory').value = entry?.cwd ?? '';
+    field('directory').value = entry?.cwd && !entry.cwd.includes('[REDACTED:') ? entry.cwd : '';
     field('standalone').checked = false;
+    host = project = labelForHost = '';
     resetPreview();
     status = undefined;
     render();
@@ -151,6 +178,8 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
         status = {
           'cli-session-not-found': 'missing', 'empty-cli-session': 'noContent',
           'invalid-import-directory': 'invalidDirectory', 'import-session-create-failed': 'createFailed',
+          'remote-import-unavailable': 'remoteUnavailable', 'remote-import-project': 'remoteProject',
+          'remote-import-directory': 'remoteDirectory', 'remote-import-create': 'remoteCreate',
         }[error?.message] ?? (kind === 'opening' ? 'createFailed' : 'unavailable');
       }
     } finally {
@@ -179,7 +208,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       const result = await control.prepareCliImport({
         source: current.source, sessionId: current.sessionId, maxRecentTurns: Number(field('turns').value),
         includeToolsSummary: field('tools').checked, includeThinking: field('thinking').checked,
-        mode: field('mode').value, language: language(),
+        mode: host ? 'attachment' : field('mode').value, language: language(),
       }, signal);
       signal.throwIfAborted();
       if (!result?.text || !['draft', 'attachment'].includes(result.mode)) throw new Error('invalid-cli-import');
@@ -191,12 +220,13 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   function create() {
     if (!prepared) return;
     const directory = field('directory').value.trim();
-    const standalone = field('standalone').checked;
-    if (!directory && !standalone) { status = 'invalidDirectory'; field('directory').focus(); render(); return; }
+    const standalone = host ? project === noProject : field('standalone').checked;
+    if (!host && !directory && !standalone) { status = 'invalidDirectory'; field('directory').focus(); render(); return; }
+    if (host && !targetAvailable(targets().find((entry) => entry.id === host))) return;
     const sendImmediately = field('send').checked;
     field('send').checked = false;
     void run('opening', async (signal) => {
-      const result = await createSession({ prepared, directory, standalone, sendImmediately, signal });
+      const result = await createSession({ prepared, directory, standalone, sendImmediately, signal, host, workspace: project });
       signal.throwIfAborted();
       created = result.id;
       status = result.status === 'draft' ? 'drafted' : result.status === 'draft-needs-send' ? 'needsSend' : result.status;
@@ -209,6 +239,61 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     if (key !== 'send') field('send').checked = false;
     render();
   });
+  field('host').addEventListener('change', () => {
+    host = field('host').value;
+    labelForHost = targets().find((target) => target.id === host)?.name ?? '';
+    project = '';
+    resetPreview();
+    render();
+  });
+  field('project').addEventListener('change', () => {
+    project = field('project').value;
+    field('send').checked = false;
+    render();
+  });
+
+  function targetAvailable(target) {
+    return target?.attachments && (project === noProject || target.projects.some((item) => item.id === project));
+  }
+
+  function updateOptions(control, options, value) {
+    control.replaceChildren(...options.map(({ id, name, disabled }) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = name;
+      option.disabled = Boolean(disabled);
+      return option;
+    }));
+    control.value = value;
+  }
+
+  function renderTarget(words) {
+    const choices = targets();
+    const target = choices.find((item) => item.id === host);
+    const hostChoices = [{ id: '', name: words.local }, ...choices.map(({ id, name }) => ({ id, name }))];
+    if (host && !target) hostChoices.push({ id: host, name: labelForHost, disabled: true });
+    const hostsKey = JSON.stringify(hostChoices);
+    if (hostsKey !== renderedTargets) {
+      renderedTargets = hostsKey;
+      updateOptions(field('host'), hostChoices, host);
+    } else field('host').value = host;
+    const projectChoices = [{ id: '', name: words.selectProject }, { id: noProject, name: words.standalone },
+      ...(target?.projects ?? []).map(({ id, name, root }) => ({ id, name: name || root || words.untitled }))];
+    const projectsKey = JSON.stringify(projectChoices);
+    if (projectsKey !== renderedProjects) {
+      renderedProjects = projectsKey;
+      updateOptions(field('project'), projectChoices, project);
+    } else field('project').value = project;
+    el('[data-host-choice]').hidden = !host && choices.length === 0;
+    el('[data-project-choice]').hidden = !host;
+    for (const node of root.querySelectorAll('[data-local-choice]')) node.hidden = Boolean(host);
+    field('mode').closest('label').hidden = Boolean(host);
+    const note = el('[data-target-note]');
+    note.hidden = !host;
+    note.textContent = !host ? '' : !target ? words.remoteUnavailable :
+      !target.attachments ? words.remoteAttachments : project && !targetAvailable(target) ? words.remoteProject : words.remoteDelivery;
+    return Boolean(host && !targetAvailable(target));
+  }
 
   const actions = {
     search: [() => {}, (value) => value.search],
@@ -232,6 +317,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
 
   function render() {
     const words = copy();
+    const destinationUnavailable = renderTarget(words);
     for (const node of root.querySelectorAll('[data-label]')) {
       const value = words[node.dataset.label];
       if (node.textContent !== value) node.textContent = value;
@@ -246,20 +332,25 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     if (selectionPath.textContent !== pathText) selectionPath.textContent = pathText;
     selectionPath.hidden = !current?.cwd;
     el('[data-preview]').hidden = !prepared;
+    const redacted = el('[data-redacted]');
+    const count = Number.isSafeInteger(prepared?.redactedCount) ? prepared.redactedCount : 0;
+    redacted.hidden = count < 1;
+    redacted.textContent = count > 0 ? words.redacted(count) : '';
     if (preview.value !== (prepared?.text ?? '')) preview.value = prepared?.text ?? '';
     el('[data-stats]').textContent = prepared ?
       words.stats(prepared, words[prepared.mode]) + (prepared.truncated ? ' · ' + words.truncated : '') : '';
     for (const input of root.querySelectorAll('[data-field]')) input.disabled = Boolean(pending) ||
-      (input === field('directory') && field('standalone').checked) || (input === field('send') && !prepared);
+      (input === field('directory') && field('standalone').checked) || (input === field('send') && (!prepared || destinationUnavailable));
     for (const control of controls) {
       const { key, node, action, label } = control;
       const hidden = key === 'open' && !created;
-      const disabled = Boolean(pending) || (key === 'create' && Boolean(created));
+      const disabled = Boolean(pending) || (key === 'create' && (Boolean(created) || destinationUnavailable));
+      control.disabled = disabled;
       if (!control.view && nativeUi.available && node.isConnected && key !== 'search') {
         control.view = nativeUi.replace(node, 'Button', (api) => api.vnode(api.Button, {
           type: 'button', size: 'sm', variant: key === 'create' ? 'primary' : 'secondary',
           class: 'xtools-workspace-button', 'data-action': key, hidden: key === 'open' && !created,
-          disabled: Boolean(pending) || (key === 'create' && Boolean(created)), onClick: action,
+          disabled: control.disabled, onClick: action,
         }, { default: () => label(copy()) }));
       }
       if (control.view) control.view.update();
@@ -277,7 +368,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
         title.textContent = entry.fullTitle || entry.title || words.untitled;
         title.title = title.textContent;
         const details = document.createElement('small');
-        details.textContent = [sourceName[entry.source], words.count(entry.turns, entry.estimated),
+        details.textContent = [entry.source === 'kimi' ? words.kimi : sourceName[entry.source], words.count(entry.turns, entry.estimated),
           entry.updatedAt ? new Date(entry.updatedAt).toLocaleString(language()) : ''].filter(Boolean).join(' · ');
         button.append(title, details);
         if (entry.cwd) {
@@ -305,6 +396,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       pending?.operation.abort();
       pending = undefined;
       current = undefined;
+      host = project = labelForHost = '';
       resetPreview();
       status = undefined;
       list = [];

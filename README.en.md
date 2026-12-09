@@ -24,7 +24,8 @@ An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtim
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Requests & errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
 | Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. |
-| Import sessions | Open **XTools → Import sessions** to search local CLI sessions and preview a handoff. Create a native session with the handoff in the composer or as a Markdown attachment. The handoff remains a draft by default. |
+| Import sessions | Open **XTools → Import sessions** to search local CLI sessions and review a redacted handoff. Import locally or choose an online host you have enabled. Remote imports use a Markdown attachment and leave a draft by default. |
+| Prompt snippets | Use **Prompts** in the composer to search and insert short reusable text. The library can travel with settings exports or manual sync. |
 | Current account quota | See the remaining quota and reset times returned for the current account in **XTools → Overview**. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 | Wide conversation column | Turn it on in **XTools → Settings**. Content still fits the available space in narrow windows. |
@@ -34,7 +35,7 @@ An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtim
 | Editing and local search | Enable local turn rewind, plain-text and TXT attachment paste, or local history search separately. Search covers messages, code, and terminal tool output retained by KAP. Local previews can open in an external editor. Supported clients handle folder drops natively. |
 | Appearance and integrations | Adjust spacing, user message color, conversation font, and weight. Local CSS, appearance scripts, outbound notifications, and WebDAV have separate switches. Windows updates offer Stable and Beta channels. |
 
-Confirm turn rewind in an idle local chat to remove the selected turn and the history after it. Handle file changes separately. Outbound notifications use anonymous status summaries. WebDAV sync includes portable settings, simple SSH aliases, and bookmark anchors. Secure storage for outbound credentials currently requires Windows. [Feature controls and limits](docs/feature-management.md)
+Confirm turn rewind in an idle local chat to remove the selected turn and the history after it. Handle file changes separately. Outbound notifications use anonymous status summaries. WebDAV sync includes portable settings, simple SSH aliases, and bookmark anchors. Outbound credentials use Windows DPAPI, macOS Keychain, or Linux Secret Service. [Feature controls and limits](docs/feature-management.md)
 
 During generation, the badge shows a live `≈ TPS` estimate from incoming answer and reasoning text. After a request ends, TPS uses the output token count and measured streaming duration for that request. When regular local conversation events omit timing, the helper can use the request ID to read measurements from recent records for the current conversation. Without a matching pair after completion, the badge shows `— TPS`. First response and cache hit rate display independently. The `≈` prefix also marks first-response estimates.
 

@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { desktopInstances, kimiDirectory } from './remote-auth.mjs';
 import { readJson, writeJson } from './update-state.mjs';
-import { editorChoices, featureDefinitions, modes, workflowOptions } from '../src/feature-config.mjs';
+import { editorChoices, featureDefinitions, modes, normalizeSnippets, portableBookmarkAnchors, workflowOptions } from '../src/feature-config.mjs';
 
 export class WorkflowError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
@@ -24,11 +24,11 @@ export function portableWorkflow(value) {
     portableFeatures.has(key) && modes.includes(mode)));
   const ssh = Object.fromEntries(Object.entries(value.ssh ?? {}).filter(([key, name]) =>
     typeof name === 'string' && /^[a-f0-9]{32}$/.test(key) && alias.test(name)).slice(0, 100));
-  const bookmarks = (Array.isArray(value.bookmarks) ? value.bookmarks : []).filter(item =>
-    typeof item?.session === 'string' && typeof item.turn === 'string' && anchor.test(item.session) && anchor.test(item.turn))
-    .slice(0, 250).map(({ session, turn }) => ({ session, turn }));
+  const bookmarks = portableBookmarkAnchors(value.bookmarks);
+  const snippets = Object.hasOwn(value, 'snippets') ? normalizeSnippets(value.snippets) : undefined;
+  if (snippets === null) throw new WorkflowError('invalid-sync-document');
   return { format: value.format, version: 1, language: value.language, features,
-    options: workflowOptions(value.options), ssh, bookmarks };
+    options: workflowOptions(value.options), ssh, bookmarks, ...(snippets === undefined ? {} : { snippets }) };
 }
 
 function endpoint(value) {
@@ -69,6 +69,114 @@ export function windowsSecretStore({ platform = process.platform, command = spaw
     });
   }
   return { available: platform === 'win32', seal: (value) => transform(value, true), open: (value) => transform(value, false) };
+}
+
+const keyService = 'kimi-code-xtools-workflow';
+const sealVersion = Buffer.from('XTK1');
+const secureUnavailable = () => new WorkflowError('secure-storage-unavailable', 501);
+
+function credentialCommand(command, executable, args, input, timeout) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = command(executable, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+    catch { reject(secureUnavailable()); return; }
+    let stdout = '', stderr = '';
+    const stop = () => { child.kill(); reject(secureUnavailable()); };
+    const timer = setTimeout(stop, timeout);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      if (stdout.length > 4096) stop();
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+      if (stderr.length > 4096) stop();
+    });
+    child.once('error', () => { clearTimeout(timer); reject(secureUnavailable()); });
+    child.once('close', (code) => { clearTimeout(timer); resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() }); });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+export function createSecretStore({ platform = process.platform, command = spawn, scope = homedir(), timeout = 4_000 } = {}) {
+  if (platform !== 'darwin' && platform !== 'linux') return windowsSecretStore({ platform, command });
+  const account = createHash('sha256').update(resolve(scope)).digest('hex').slice(0, 32);
+  const aad = Buffer.from(keyService + '/' + account);
+  const mac = platform === 'darwin';
+  const executable = mac ? '/usr/bin/security' : 'secret-tool';
+  const attributes = mac ? ['-s', keyService, '-a', account] : ['application', keyService, 'profile', account];
+  const run = (args, input) => credentialCommand(command, executable, args, input, timeout);
+  let available = false, checkedUntil = 0, checking, creating;
+
+  async function lookup() {
+    const result = await run(mac ? ['find-generic-password', ...attributes, '-w'] : ['lookup', ...attributes]);
+    if (result.code === 0 && /^[a-f0-9]{64}$/.test(result.stdout)) return Buffer.from(result.stdout, 'hex');
+    // macOS returns errSecItemNotFound (-25300, truncated to 44); an empty Linux lookup exits 1 without stderr.
+    if (!result.stdout && (mac ? result.code === 44 : result.code === 1 && !result.stderr)) return null;
+    throw secureUnavailable();
+  }
+
+  function probe() {
+    if (Date.now() < checkedUntil) return Promise.resolve(available);
+    checking ??= (async () => {
+      try {
+        const key = await lookup();
+        if (key) key.fill(0);
+        else if (mac) {
+          const result = await run(['default-keychain', '-d', 'user']);
+          if (result.code !== 0 || !result.stdout) throw secureUnavailable();
+        }
+        available = true;
+      } catch { available = false; }
+      finally { checkedUntil = Date.now() + 10_000; checking = undefined; }
+      return available;
+    })();
+    return checking;
+  }
+
+  async function keyForSeal() {
+    const found = await lookup();
+    if (found) return found;
+    creating ??= (async () => {
+      const key = randomBytes(32);
+      try {
+        const encoded = key.toString('hex');
+        // security consumes its own interactive commands on stdin. The account and key are fixed-length hex.
+        const result = mac ? await run(['-i'], ['add-generic-password', ...attributes, '-w', encoded].join(' ') + '\n')
+          : await run(['store', '--label=Kimi Code XTools', ...attributes], encoded);
+        if (!mac && result.code !== 0) throw secureUnavailable();
+      } finally { key.fill(0); creating = undefined; }
+    })();
+    await creating;
+    const key = await lookup();
+    if (!key) throw secureUnavailable();
+    return key;
+  }
+
+  return {
+    get available() { return available; },
+    probe,
+    async seal(value) {
+      const key = await keyForSeal();
+      try {
+        const nonce = randomBytes(12);
+        const cipher = createCipheriv('aes-256-gcm', key, nonce).setAAD(aad);
+        const ciphertext = Buffer.concat([cipher.update(value), cipher.final()]);
+        return Buffer.concat([sealVersion, nonce, cipher.getAuthTag(), ciphertext]);
+      } finally { key.fill(0); }
+    },
+    async open(value) {
+      if (!Buffer.isBuffer(value) || value.length < 32 || !value.subarray(0, 4).equals(sealVersion)) throw secureUnavailable();
+      const key = await lookup();
+      if (!key) throw secureUnavailable();
+      try {
+        const decipher = createDecipheriv('aes-256-gcm', key, value.subarray(4, 16)).setAAD(aad);
+        decipher.setAuthTag(value.subarray(16, 32));
+        return Buffer.concat([decipher.update(value.subarray(32)), decipher.final()]);
+      } catch { throw secureUnavailable(); }
+      finally { key.fill(0); }
+    },
+  };
 }
 
 async function readBounded(response, limit = 128 * 1024) {
@@ -142,7 +250,7 @@ function openProcess(command, args) {
 }
 
 export function createWorkflowServices(base, {
-  fetcher = fetch, secure = windowsSecretStore(), clock = Date.now, platform = process.platform,
+  fetcher = fetch, clock = Date.now, platform = process.platform, secure = createSecretStore({ platform, scope: base }),
   readSession = desktopSession, editor = editorPath, launch = openProcess,
 } = {}) {
   const lifetime = new AbortController();
@@ -151,16 +259,18 @@ export function createWorkflowServices(base, {
   const location = basename(base) === 'remote' ? dirname(base) : base;
   const credentials = (kind) => join(base, 'workflow-' + kind + '.json');
   const userCode = resolve(location, 'appearance');
+  const storageAvailable = () => secure.probe ? secure.probe() : secure.available;
 
   async function load(kind) {
-    if (!secure.available) throw new WorkflowError('secure-storage-unavailable', 501);
+    if (!await storageAvailable()) throw secureUnavailable();
     const saved = await readJson(credentials(kind));
     if (!saved?.cipher) throw new WorkflowError('integration-not-configured', 409);
     return JSON.parse((await secure.open(Buffer.from(saved.cipher, 'base64'))).toString('utf8'));
   }
 
-  async function configure(kind, input) {
-    if (!secure.available) throw new WorkflowError('secure-storage-unavailable', 501);
+  async function configure(kind, input, signal) {
+    if (!await storageAvailable()) throw secureUnavailable();
+    signal?.throwIfAborted();
     const url = endpoint(input?.url);
     const secret = { url };
     if (kind === 'webdav') {
@@ -174,13 +284,15 @@ export function createWorkflowServices(base, {
       secret.mode = input.mode;
     }
     const cipher = await secure.seal(Buffer.from(JSON.stringify(secret)));
+    signal?.throwIfAborted();
     await writeJson(credentials(kind), { cipher: cipher.toString('base64') });
     return { configured: true };
   }
 
   async function status() {
     const configured = async (kind) => !!(await readJson(credentials(kind)).catch(() => null))?.cipher;
-    return { secure: secure.available, webhook: await configured('webhook'), webdav: await configured('webdav') };
+    const available = await storageAvailable();
+    return { secure: available, webhook: available && await configured('webhook'), webdav: available && await configured('webdav') };
   }
 
   async function appearance(kind) {

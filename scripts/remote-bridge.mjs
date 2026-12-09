@@ -9,6 +9,7 @@ import { desktopAccount, desktopInstances, kimiDirectory, RelayConnection, relay
 import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, setUpdateChannel, startReleaseMonitor } from './release-updater.mjs';
 import { acquireProcessLock, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
+import { standaloneRoot } from '../src/workspace.mjs';
 
 export const bridgeVersion = 1;
 const rendererOrigin = 'app://renderer';
@@ -28,7 +29,7 @@ function isAllowed(pathname, verb) {
   if (/^\/sessions(?:[/:]|$)/.test(pathname)) return ['GET', 'POST', 'DELETE', 'PATCH'].includes(verb);
   if (verb === 'GET' && (harmlessReads.has(pathname) || /^\/workspaces\/[^/]+\/(?:git-branches|trust|skills)$/.test(pathname))) return true;
   if (verb === 'GET' && /^\/files\/[^/]+$/.test(pathname)) return true;
-  if (verb === 'POST' && ['/files', '/search', '/fs:suggest'].includes(pathname)) return true;
+  if (verb === 'POST' && ['/files', '/search', '/fs:suggest', '/fs:mkdir'].includes(pathname)) return true;
   if (verb === 'POST' && /^\/workspaces\/[^/]+\/trust$/.test(pathname)) return true;
   return verb === 'POST' && /^\/fs(?::|%3A)(?:list|stat|search|grep|git_status|pull_request|diff)(?:[:%]|$)/.test(pathname);
 }
@@ -204,7 +205,9 @@ export async function startRemoteBridge({
       }
       const target = parseRemote(req.url);
       if (!isAllowed(target.pathname, req.method)) throw new RemoteError('operation-unsupported', 405);
+      const standalone = target.pathname === '/fs:mkdir';
       if (!allowed('remote.sessions') ||
+          (standalone && (!allowed('chat.cli-import') || !allowed('remote.attachments'))) ||
           (/^\/files(?:\/|$)|\/media\//.test(target.pathname) && !allowed('remote.attachments')) ||
           ((target.pathname === '/search' || new URLSearchParams(target.search).has('query')) && !allowed('remote.search'))) {
         throw new RemoteError('feature-disabled', 403);
@@ -217,11 +220,27 @@ export async function startRemoteBridge({
       const size = upload ? req.headers['content-length'] : undefined;
       if (Number(size) > uploadLimit) throw new RemoteError('payload-too-large', 413);
       if (size !== undefined) headers['content-length'] = size;
+      const signal = AbortSignal.any([lifetime.signal, disconnect.signal, AbortSignal.timeout(upload ? 30_000 : 25_000)]);
       const request = size !== undefined ? { body: req, duplex: 'half' } :
-        { body: await bodyOf(req, upload ? uploadLimit : requestLimit) };
+        { body: await bodyOf(req, standalone ? 8192 : upload ? uploadLimit : requestLimit) };
+      if (standalone) {
+        let input;
+        try { input = JSON.parse(request.body); } catch { throw new RemoteError('remote-import-directory', 400); }
+        if (target.search || typeof input?.path !== 'string' || input.path.length > 4096 ||
+            /[\u0000-\u001f\u007f]/.test(input.path)) throw new RemoteError('remote-import-directory', 400);
+        const response = await relay.request(account, relayPath(target.device, '/fs:home'), { method: 'GET', signal });
+        const envelope = await response.json();
+        const root = response.ok && envelope.code === 0 && standaloneRoot(envelope.data?.home);
+        if (!root || input.path !== root) throw new RemoteError('remote-import-directory', 403);
+        if (lastAccount !== account.account) throw new RemoteError('account-changed', 401);
+        if (!allowed('remote.sessions') || !allowed('chat.cli-import') || !allowed('remote.attachments')) {
+          throw new RemoteError('feature-disabled', 403);
+        }
+        request.body = JSON.stringify({ path: root });
+        headers['content-type'] = 'application/json';
+      }
       const upstream = await relay.request(account, relayPath(target.device, target.pathname + target.search), {
-        ...request, method: req.method, headers,
-        signal: AbortSignal.any([lifetime.signal, disconnect.signal, AbortSignal.timeout(upload ? 30_000 : 25_000)]),
+        ...request, method: req.method, headers, signal,
       });
       const responseHeaders = { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
         'cache-control': 'no-store', 'access-control-expose-headers': 'content-disposition,content-range,accept-ranges' };

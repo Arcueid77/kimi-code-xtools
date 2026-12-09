@@ -1,3 +1,5 @@
+import { containsSecrets } from './secret-redaction.mjs';
+
 export const featureVersion = 1;
 export const modes = ['auto', 'on', 'off'];
 export const profiles = ['standard', 'compatible', 'full', 'custom'];
@@ -11,6 +13,7 @@ export const featureDefinitions = [
   { id: 'chat.standalone', title: ['无项目会话', 'Standalone chats'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.session-tools', title: ['会话工具与书签', 'Conversation tools and bookmarks'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.cli-import', title: ['本机 CLI 会话导入', 'Local CLI session import'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.prompt-snippets', title: ['提示词片段', 'Prompt snippets'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.file-references', title: ['文件名行号跳转', 'File name and line links'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.preview-tools', title: ['文件预览增强', 'File preview tools'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
@@ -88,17 +91,52 @@ export function setFeatureMode(settings, id, mode) {
 
 const portableLanguages = ['follow', 'zh', 'en'];
 
-export function exportSettings(settings, language) {
+export const snippetLimits = { count: 20, title: 64, content: 800, bytes: 16 * 1024 };
+
+const anchorPart = /^[\w.@:+/-]{1,180}$/;
+export function portableBookmarkAnchors(value) {
+  return (Array.isArray(value) ? value : []).filter((item) => typeof item?.session === 'string' &&
+    typeof item.turn === 'string' && anchorPart.test(item.session) && anchorPart.test(item.turn))
+    .slice(0, 250).map(({ session, turn }) => ({ session, turn }));
+}
+
+export function validateSnippetText({ title, content } = {}) {
+  if (typeof title !== 'string' || !title.trim() || title.length > snippetLimits.title || /[\x00-\x1f\x7f]/.test(title) ||
+      typeof content !== 'string' || !content.trim() || content.length > snippetLimits.content || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(content)) {
+    return 'invalid';
+  }
+  if (containsSecrets(title) || containsSecrets(content)) return 'secret';
+}
+
+export function normalizeSnippets(value) {
+  if (!Array.isArray(value) || value.length > snippetLimits.count) return null;
+  const result = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (!item || typeof item.id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(item.id) ||
+        !Number.isSafeInteger(item.updatedAt) || item.updatedAt < 0 || validateSnippetText(item)) return null;
+    const id = item.id.toLowerCase();
+    if (seen.has(id)) return null;
+    seen.add(id);
+    result.push({ id, title: item.title.trim(), content: item.content, updatedAt: item.updatedAt });
+  }
+  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > snippetLimits.bytes) return null;
+  return result.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+}
+
+export function exportSettings(settings, language, snippets) {
   return { format: 'kimi-code-xtools-settings', version: featureVersion,
     profile: profiles.includes(settings.profile) ? settings.profile : 'custom',
     language: portableLanguages.includes(language) ? language : 'follow',
     features: Object.fromEntries(featureDefinitions.flatMap(({ id }) => modes.includes(settings.features[id]) ? [[id, settings.features[id]]] : [])),
-    ...(settings.options ? { options: workflowOptions(settings.options) } : {}) };
+    ...(settings.options ? { options: workflowOptions(settings.options) } : {}),
+    ...(snippets === undefined ? {} : { snippets: normalizeSnippets(snippets) ?? [] }) };
 }
 
 export function importSettings(value, current) {
   if (value?.format !== 'kimi-code-xtools-settings' || !portableLanguages.includes(value.language) ||
       featureDefinitions.some(({ id }) => Object.hasOwn(value?.features ?? {}, id) && !modes.includes(value.features[id]))) return null;
   const settings = normalizeFeatures(value, current);
-  return settings && { settings, language: value.language };
+  const snippets = Object.hasOwn(value, 'snippets') ? normalizeSnippets(value.snippets) : undefined;
+  return settings && snippets !== null ? { settings, language: value.language, ...(snippets === undefined ? {} : { snippets }) } : null;
 }

@@ -155,6 +155,10 @@ export function pastePlan(clipboard, limit) {
   return clipboard.getData('text/html') ? { text: plain, offerAttachment: false } : null;
 }
 
+export function insertPlainText(editor, value) {
+  return editor.ownerDocument.execCommand?.('insertText', false, value) === true;
+}
+
 export function installPlainPaste(window, app, { scope, language, limit, activeSession, isLocal }) {
   const ownEvent = new WeakSet();
   let pending, point, restore, timer;
@@ -168,7 +172,7 @@ export function installPlainPaste(window, app, { scope, language, limit, activeS
     if (restore && (!restore.pill.isConnected || activeSession() !== restore.session)) clearRestore();
   });
   function dispatch(editor, value, attachment) {
-    if (!attachment && editor.ownerDocument.execCommand?.('insertText', false, value)) return;
+    if (!attachment && insertPlainText(editor, value)) return;
     const data = new window.DataTransfer();
     if (attachment) data.items.add(new window.File([value], 'pasted-text.txt', { type: 'text/plain' }));
     else data.setData('text/plain', value);

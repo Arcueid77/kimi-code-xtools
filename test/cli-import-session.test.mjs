@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importCliSession } from '../src/cli-import-session.mjs';
+import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 
 function desktop({ supported = true, disabledSend = false, occupied = false, rejectDirectory = false } = {}) {
   const directory = 'C:/fixture/project';
@@ -114,4 +115,66 @@ test('preserves an existing draft, handles native send gating, and rejects an in
   const invalid = desktop({ rejectDirectory: true });
   await assert.rejects(invalid.import(), { message: 'invalid-import-directory' });
   assert.deepEqual(invalid.calls.map(({ path }) => path), ['/api/v1/fs:browse']);
+});
+
+test('uses the selected host for session creation and the forced Markdown attachment', async () => {
+  const fixture = desktop();
+  const host = remoteHost('fixture', 'second');
+  const project = remoteId(host, 'shared-project');
+  const id = remoteId(host, 'new-session');
+  const file = remoteId(host, 'attachment');
+  const calls = [];
+  const result = await fixture.import({ host, workspace: project, nativeFetch: () => assert.fail('used local KAP'),
+    async remoteRequest(target, path, input) {
+      assert.equal(target, host);
+      calls.push(path);
+      if (path === '/workspaces') return { items: [{ id: project }] };
+      if (path === '/sessions') {
+        assert.deepEqual(input.body, { workspace_id: project, title: 'Fixture' });
+        return { id, workspace_id: project };
+      }
+      assert.equal(path, '/files');
+      assert.equal(await input.form.get('file').text(), 'Fixture transcript');
+      return { id: file, name: 'session-handoff.md' };
+    },
+  });
+  assert.deepEqual(calls, ['/workspaces', '/sessions', '/files']);
+  assert.deepEqual(result, { id, status: 'draft' });
+  assert.equal(fixture.attachments[0].fileId, file);
+  assert.equal(fixture.focused(), true);
+  assert.equal(fixture.clicks(), 0);
+});
+
+test('derives a standalone directory on the selected remote and rejects another host’s project', async () => {
+  const fixture = desktop();
+  const host = remoteHost('fixture', 'linux');
+  const elsewhere = remoteId(remoteHost('fixture', 'elsewhere'), 'same-project');
+  const id = remoteId(host, 'standalone-session');
+  const expected = '/home/fixture/.kimi-code-xtools-standalone';
+  const calls = [];
+  const request = async (target, path, input) => {
+    assert.equal(target, host);
+    calls.push(path.split('?')[0]);
+    if (path === '/workspaces') return { items: [{ id: elsewhere }] };
+    if (path === '/fs:home') return { home: '/home/fixture' };
+    if (path.startsWith('/fs:browse?')) {
+      assert.equal(new URL(path, 'http://local').searchParams.get('path'), expected);
+      throw Object.assign(new Error('missing'), { code: 40409 });
+    }
+    if (path === '/fs:mkdir') {
+      assert.deepEqual(input.body, { path: expected });
+      return { path: expected };
+    }
+    if (path === '/sessions') {
+      assert.deepEqual(input.body, { workspace_root: expected, environment_id: 'local', title: 'Fixture' });
+      return { id, workspace_root: expected };
+    }
+    return { id: remoteId(host, 'file'), name: 'session-handoff.md' };
+  };
+  await assert.rejects(fixture.import({ host, workspace: elsewhere, remoteRequest: request }), { message: 'remote-import-project' });
+  assert.deepEqual(calls, ['/workspaces']);
+  calls.length = 0;
+  assert.deepEqual(await fixture.import({ host, standalone: true, remoteRequest: request }), { id, status: 'draft' });
+  assert.deepEqual(calls, ['/workspaces', '/fs:home', '/fs:browse', '/fs:mkdir', '/sessions', '/files']);
+  assert.deepEqual(fixture.calls, []);
 });

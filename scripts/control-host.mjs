@@ -133,7 +133,7 @@ export async function startControlHost({
           signal.throwIfAborted();
           let value;
           if (family === 'editor' && !action) value = await workflow.openEditor(input, signal);
-          else if (['webdav', 'webhook'].includes(family) && action === 'configure') value = await workflow.configure(family, input);
+          else if (['webdav', 'webhook'].includes(family) && action === 'configure') value = await workflow.configure(family, input, signal);
           else if (family === 'webhook' && ['test', 'events'].includes(action)) value = await workflow.webhook(input, signal, action === 'test');
           else if (family === 'webdav' && ['test', 'pull', 'push'].includes(action)) value = await workflow.webdav(action, input, signal);
           else return json(res, 404, { error: 'unknown-control-route' });

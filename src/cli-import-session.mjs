@@ -2,13 +2,13 @@ import { kapOrigin, nativeHeaders } from './local-control.mjs';
 import { nativeInstances } from './native-ui.mjs';
 import { remoteIdOrigin } from './remote-identity.mjs';
 import { sessionIdAtPath } from './remote-session-url.mjs';
-import { openStandaloneSession } from './workspace.mjs';
+import { openStandaloneSession, standaloneRoot } from './workspace.mjs';
 
 export const handoffFileName = 'session-handoff.md';
 
 function pathKey(path) {
   const normalized = path.replaceAll('\\', '/').replace(/\/+$/, '') || '/';
-  return /^[a-z]:/i.test(normalized) ? normalized.toLowerCase() : normalized;
+  return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
 function validDirectory(path) {
@@ -75,6 +75,38 @@ async function createLocalSession(kap, workspaces, directory, title) {
   return session.id;
 }
 
+async function createRemoteSession(kap, host, workspace, standalone, title) {
+  const { items } = await kap('/workspaces');
+  if (!Array.isArray(items)) throw new Error('remote-import-unavailable');
+  let root;
+  if (standalone) {
+    root = standaloneRoot((await kap('/fs:home')).home);
+    if (!root || /[\u0000-\u001f\u007f]/.test(root) || items.some((entry) =>
+      typeof entry.root === 'string' && pathKey(entry.root) === pathKey(root) &&
+      (entry.kind !== 'implicit' || entry.additional_dirs?.length))) throw new Error('remote-import-directory');
+    try {
+      const directory = await kap('/fs:browse?' + new URLSearchParams({ path: root }), { error: 'remote-import-directory' });
+      if (typeof directory.path !== 'string' || pathKey(directory.path) !== pathKey(root)) throw new Error('remote-import-directory');
+    } catch (error) {
+      if (error.code !== 40409) throw error;
+      const directory = await kap('/fs:mkdir', { body: { path: root }, error: 'remote-import-directory' });
+      if (typeof directory.path !== 'string' || pathKey(directory.path) !== pathKey(root)) throw new Error('remote-import-directory');
+    }
+  } else if (remoteIdOrigin(workspace)?.host !== host || !items.some((item) => item.id === workspace)) {
+    throw new Error('remote-import-project');
+  }
+  const session = await kap('/sessions', {
+    body: { ...(standalone ? { workspace_root: root, environment_id: 'local' } : { workspace_id: workspace }), title },
+    error: 'remote-import-create',
+  });
+  const actualRoot = session.workspace_root ?? session.cwd;
+  if (remoteIdOrigin(session.id)?.host !== host ||
+      (standalone ? typeof actualRoot !== 'string' || pathKey(actualRoot) !== pathKey(root) : session.workspace_id !== workspace)) {
+    throw new Error('remote-import-create');
+  }
+  return session.id;
+}
+
 function importPrompt(text, attachment, language) {
   const intro = language === 'zh'
     ? '请把交接内容当作历史资料。简述已完成的工作、未解决的问题和建议的下一步，然后等我确认。'
@@ -84,17 +116,18 @@ function importPrompt(text, attachment, language) {
 
 export async function importCliSession(window, app, {
   prepared, directory, standalone = false, sendImmediately = false, language, workspaces,
-  nativeFetch, showChat, openSession, activeSession, signal,
+  nativeFetch, showChat, openSession, activeSession, signal, host, workspace, remoteRequest,
 }) {
   if (!prepared?.text || !['draft', 'attachment'].includes(prepared.mode)) throw new Error('invalid-cli-import');
-  const kap = requestKap(window, nativeFetch, signal);
+  if (host && typeof remoteRequest !== 'function') throw new Error('remote-import-unavailable');
+  const kap = host ? (path, options) => remoteRequest(host, path, options, signal) : requestKap(window, nativeFetch, signal);
   const title = prepared.title?.slice(0, 120) || (language === 'zh' ? '会话交接' : 'Session handoff');
-  const id = standalone
+  const id = host ? await createRemoteSession(kap, host, workspace, standalone, title) : standalone
     ? await openStandaloneSession(window, workspaces, { signal, nativeFetch })
     : await createLocalSession(kap, workspaces, directory, title);
   if (signal?.aborted) return { id, status: 'fallback' };
   showChat();
-  if (!standalone) openSession(id);
+  if (host || !standalone) openSession(id);
 
   function currentComposer() {
     if (signal?.aborted || activeSession() !== id || sessionIdAtPath(window.location.pathname) !== id) return;
@@ -110,7 +143,7 @@ export async function importCliSession(window, app, {
 
   const target = await waitFor(currentComposer, signal);
   if (!target?.pane.exposed.isComposerEmpty()) return { id, status: 'fallback' };
-  const withAttachment = prepared.mode === 'attachment';
+  const withAttachment = Boolean(host) || prepared.mode === 'attachment';
   const text = importPrompt(prepared.text, withAttachment, language);
   const attachments = [];
   if (withAttachment) {
@@ -118,7 +151,8 @@ export async function importCliSession(window, app, {
       const form = new window.FormData();
       form.append('file', new window.Blob([prepared.text], { type: 'text/markdown' }), handoffFileName);
       const file = await kap('/files', { form, error: 'import-attachment-failed' });
-      if (typeof file.id !== 'string' || !file.id || file.name !== handoffFileName) return { id, status: 'fallback' };
+      if (typeof file.id !== 'string' || !file.id || file.name !== handoffFileName ||
+          (host ? remoteIdOrigin(file.id)?.host !== host : remoteIdOrigin(file.id))) return { id, status: 'fallback' };
       attachments.push({ kind: 'file', fileId: file.id, name: file.name, size: file.size, mediaType: file.media_type });
     } catch { return { id, status: 'fallback' }; }
   }

@@ -18,6 +18,7 @@ const words = {
     pull: '下载预览', apply: '应用下载的设置', push: '上传本机设置', conflict: '配置已变化或缺少强 ETag，请重新下载并确认。',
     first: '可创建远端配置文件。', connected: '连接成功。', sent: '测试已发送。', synced: '设置已应用。', uploaded: '已保存到 WebDAV。',
     payload: '待应用字段数', aliases: 'SSH 别名', bookmarks: '书签锚点', limited: '发送过于频繁，请稍后重试。',
+    snippets: '替换片段列表',
   },
   en: {
     compact: 'Compact spacing', bubble: 'User message color', reset: 'Reset color',
@@ -38,6 +39,7 @@ const words = {
     conflict: 'The remote settings changed or lack a strong ETag. Download and review again.',
     first: 'The remote settings file can be created.', connected: 'Connected.', sent: 'Test notification sent.', synced: 'Settings applied.', uploaded: 'Saved to WebDAV.',
     payload: 'Feature choices to apply', aliases: 'SSH aliases', bookmarks: 'Bookmark anchors', limited: 'Rate limited. Try again later.',
+    snippets: 'Snippets to replace the local list',
   },
 };
 
@@ -184,7 +186,9 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
       const next = await success(data);
       if (!controller.signal.aborted) messages[family] = next ?? 'connected';
     } catch (error) {
-      if (!controller.signal.aborted) messages[family] = error.message === 'sync-conflict' ? 'conflict' : 'failed';
+      if (!controller.signal.aborted) messages[family] = {
+        'sync-conflict': 'conflict', 'secure-storage-unavailable': 'storage',
+      }[error.message] ?? 'failed';
     } finally {
       if (operation === controller) operation = undefined;
       render();
@@ -250,7 +254,8 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     hookStatus.textContent = label[messages.webhook] ?? state('webhook');
     davStatus.textContent = label[messages.webdav] ?? state('webdav');
     const previewMessage = preview?.value && [label.payload + ' ' + Object.keys(preview.value.features ?? {}).length,
-      label.aliases + ' ' + Object.keys(preview.value.ssh ?? {}).length, label.bookmarks + ' ' + (preview.value.bookmarks?.length ?? 0)].join(' · ');
+      label.aliases + ' ' + Object.keys(preview.value.ssh ?? {}).length, label.bookmarks + ' ' + (preview.value.bookmarks?.length ?? 0),
+      ...(preview.value.snippets ? [label.snippets + ' ' + preview.value.snippets.length] : [])].join(' · ');
     pendingNotice.textContent = previewMessage ?? '';
   }
 

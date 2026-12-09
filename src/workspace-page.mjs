@@ -379,7 +379,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       if (!file) return;
       const revision = ++importRevision;
       try {
-        if (file.size > 64 * 1024) throw new Error('invalid-settings-import');
+        if (file.size > 128 * 1024) throw new Error('invalid-settings-import');
         const text = await file.text();
         if (revision !== importRevision || current !== 'settings') return;
         await importPreferences(text);
