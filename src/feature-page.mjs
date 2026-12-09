@@ -69,7 +69,7 @@ const words = {
   },
 };
 
-export function createFeaturePage(document, api, language, nativeUi) {
+export function createFeaturePage(document, api, language, nativeUi, details = {}) {
   const definitions = new Map(featureDefinitions.map((feature) => [feature.id, feature]));
   const root = document.createElement('div');
   const summary = document.createElement('div');
@@ -77,7 +77,7 @@ export function createFeaturePage(document, api, language, nativeUi) {
   info.className = 'xtools-workspace-note';
   info.setAttribute('role', 'status');
   const table = document.createElement('div');
-  table.className = 'xtools-workspace-group';
+  table.className = 'xtools-workspace-group xtools-feature-list';
   const diagnostics = document.createElement('div');
   const output = document.createElement('pre');
   output.className = 'xtools-feature-diagnostics';
@@ -136,11 +136,19 @@ export function createFeaturePage(document, api, language, nativeUi) {
     row.className = 'xtools-workspace-row';
     const caption = document.createElement('div');
     const title = document.createElement('span');
+    title.id = 'xtools-feature-' + id;
     const detail = document.createElement('p');
     caption.append(title, detail);
     const mode = select(modes, (value) => void api.mode(id, value));
     row.append(caption, mode);
-    table.append(row);
+    if (details[id]) {
+      const panel = document.createElement('section');
+      panel.className = 'xtools-feature-panel';
+      panel.dataset.xtoolsFeature = id;
+      panel.setAttribute('aria-labelledby', title.id);
+      panel.append(row, details[id]);
+      table.append(panel);
+    } else table.append(row);
     rows.set(id, { title, detail, mode });
   }
 

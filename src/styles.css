@@ -20,7 +20,7 @@
   bottom: calc(100% + 6px);
   z-index: var(--z-popover, 30);
   width: max-content;
-  max-width: min(250px, 70vw);
+  max-width: min(300px, 70vw);
   padding: 9px 11px;
   border: 1px solid var(--color-line, color-mix(in srgb, CanvasText 14%, Canvas));
   border-radius: var(--radius-sm, 7px);
@@ -50,6 +50,7 @@
   margin-top: 6px;
   opacity: .75;
 }
+.xtools-tps-detail:empty { display: none; }
 
 .xtools-project-menu-item {
   display: flex;
@@ -255,19 +256,26 @@
 .xtools-settings-block + .xtools-settings-block { margin-block-start: var(--space-5, 20px); }
 .xtools-settings-block > h3:first-child { margin-block-start: 0; }
 .xtools-settings-block [data-settings-slot="dav"] { margin-block-start: var(--space-3, 12px); }
+.xtools-maintenance-settings, .xtools-feature-list > * + * { border-block-start: var(--p-hairline) solid var(--color-line); }
+.xtools-color-reset { justify-content: flex-end; }
+.xtools-settings-block [data-value="settingsImport"]:empty { display: none; }
 .xtools-workflow-group { padding: var(--space-4, 16px); }
-.xtools-workflow-group > h3 { margin-block-start: 0; }
 .xtools-workflow-group > h4 { font-size: var(--text-base); font-weight: var(--weight-medium); margin: 0 0 var(--space-3); }
-.xtools-workflow-group > p { color: var(--color-text-muted); font-size: var(--text-sm); }
-.xtools-workflow-group label { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3, 12px); margin-block: var(--space-2, 8px); }
-.xtools-workflow-group :is(input:not([type="checkbox"]),select), .xtools-workflow-select, .xtools-workflow-form input {
+.xtools-workflow-group > p { color: var(--color-text-muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.xtools-feature-panel .xtools-workflow-group { padding-block-start: 0; }
+.xtools-feature-panel .xtools-workflow-group > p:first-child { margin-block-start: 0; }
+.xtools-workflow-field:not(.xtools-workspace-row) {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3, 12px); margin-block: var(--space-2, 8px);
+}
+.xtools-workflow-field :is(input:not([type="checkbox"]), select), .xtools-workflow-select, .xtools-workflow-form input {
   color: var(--color-text); background: var(--color-bg); border: 1px solid var(--color-line);
   box-sizing: border-box; border-radius: var(--radius-sm, 6px); padding: var(--space-1, 4px) var(--space-2, 8px); min-width: 0; font: inherit;
 }
-.xtools-workflow-group :is(input:not([type="checkbox"]), select) { max-width: min(24em, 66%); }
-.xtools-workflow-group input[type="color"] { inline-size: 3em; min-block-size: 2em; }
-.xtools-workflow-group input[type="checkbox"] { accent-color: var(--color-accent); }
+.xtools-workflow-field :is(input:not([type="checkbox"]), select) { max-width: min(24em, 66%); }
+.xtools-workflow-field input[type="color"] { inline-size: 3em; min-block-size: 2em; }
+.xtools-workflow-field input[type="checkbox"] { accent-color: var(--color-accent); }
 .xtools-workflow-actions { display: flex; flex-wrap: wrap; gap: var(--space-2, 8px); }
+.xtools-workflow-actions button { flex: 0 1 auto; white-space: normal; }
 .xtools-workflow-form, .xtools-paste-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2, 8px); }
 .xtools-workflow-form input { flex: 1; }
 .xtools-paste-choice {
@@ -431,11 +439,11 @@
 }
 @container xtools-content (max-width: 620px) {
   :is(.xtools-request-filters, .xtools-cli-filters, .xtools-workflow-form) { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
-  [data-xtools-section="settings"] .xtools-workspace-row, .xtools-workflow-group label {
+  [data-xtools-section="settings"] .xtools-workspace-row, .xtools-feature-panel .xtools-workspace-row,
+  .xtools-workflow-field:not(.xtools-workspace-row) {
     flex-direction: column; align-items: flex-start;
   }
-  .xtools-workflow-group :is(input:not([type="checkbox"], [type="color"]), select) { width: 100%; max-width: 100%; }
-  [data-xtools-section="settings"] .xtools-request-footer { justify-content: flex-start; }
+  .xtools-workflow-field :is(input:not([type="checkbox"], [type="color"]), select) { width: 100%; max-width: 100%; }
 }
 @container xtools-content (max-width: 380px) {
   .xtools-workspace-metrics { grid-template-columns: minmax(0, 1fr); }

@@ -25,12 +25,12 @@ const labels = {
     chat: '会话', standalone: '新建无项目会话', opening: '正在打开…',
     exportMarkdown: '导出会话 Markdown', exporting: '正在导出…', exportFailed: '无法导出会话，请检查会话是否可访问。',
     standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
-    display: '界面', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
+    display: '界面与编辑', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
     tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
     wideReading: '宽屏阅读列', wideReadingDescription: '宽窗口中让对话内容使用更多空间。',
     configuration: '配置迁移', exportPreferences: '导出设置', importPreferences: '导入设置',
     preferencesDescription: '迁移 XTools 界面语言和功能开关。', preferencesImported: '设置已导入。', preferencesInvalid: '无法读取这份 XTools 设置。',
-    updates: '更新与修复', check: '检查更新', installUpdate: '立即更新', automatic: '自动检查更新',
+    maintenance: '版本与维护', check: '检查更新', installUpdate: '立即更新', automatic: '自动检查更新',
     automaticDescription: '每 6 小时检查当前频道。', automaticInstall: '发现后自动安装',
     channel: '更新频道', channelDescription: 'Beta 需要 GitHub API 发现候选版。换频道不会降级。',
     'beta-discovery-failed': '无法读取 Beta 发布列表。', 'beta-list-invalid': 'Beta 发布列表格式无效。',
@@ -39,7 +39,7 @@ const labels = {
     automaticInstallDescription: '发现新版时自动下载并安装。关闭时可点击「立即更新」。',
     sourceMissing: '运行安装脚本关联当前仓库后，即可检查更新。',
     release: 'Release 状态', repair: '客户端升级修复', version: '已安装版本',
-    about: '关于', source: '项目仓库', ready: '等待检查', loading: '正在读取…',
+    source: '项目仓库', ready: '等待检查', loading: '正在读取…',
     unavailable: '无法连接 XTools 后台。', actionFailed: '操作未完成，请稍后重试。',
     checking: '正在检查…', installing: '正在安装…', current: '已是最新版本', noRelease: '当前频道暂无 Release',
     rateLimited: 'GitHub API 已限流', retryAfter: 'API 重试时间',
@@ -63,12 +63,12 @@ const labels = {
     chat: 'Conversation', standalone: 'New chat without a project', opening: 'Opening…',
     exportMarkdown: 'Export chat as Markdown', exporting: 'Exporting…', exportFailed: 'Could not export this chat. Check whether the conversation is available.',
     standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
-    display: 'Display', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
+    display: 'Interface & editing', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
     tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
     wideReading: 'Wide conversation column', wideReadingDescription: 'Give conversation content more room in wide windows.',
-    configuration: 'Transfer settings', exportPreferences: 'Export settings', importPreferences: 'Import settings',
+    configuration: 'Configuration transfer', exportPreferences: 'Export settings', importPreferences: 'Import settings',
     preferencesDescription: 'Transfer the XTools language and feature switches.', preferencesImported: 'Settings imported.', preferencesInvalid: 'Could not read these XTools settings.',
-    updates: 'Updates and repair', check: 'Check for updates', installUpdate: 'Update now', automatic: 'Check for updates automatically',
+    maintenance: 'Version & maintenance', check: 'Check for updates', installUpdate: 'Update now', automatic: 'Check for updates automatically',
     automaticDescription: 'Check the current channel every six hours.', automaticInstall: 'Install updates when found',
     channel: 'Update channel', channelDescription: 'Beta discovery uses the GitHub API. Changing channels never downgrades.',
     'beta-discovery-failed': 'Could not read the Beta release list.', 'beta-list-invalid': 'Invalid Beta release list.',
@@ -77,7 +77,7 @@ const labels = {
     automaticInstallDescription: 'Download and install new versions when found. Use Update now when this is off.',
     sourceMissing: 'Run the installer to connect the current repository before checking for updates.',
     release: 'Release status', repair: 'Desktop upgrade repair', version: 'Installed version',
-    about: 'About', source: 'Project repository', ready: 'Waiting for a check', loading: 'Loading…',
+    source: 'Project repository', ready: 'Waiting for a check', loading: 'Loading…',
     unavailable: 'Could not connect to the XTools helper.', actionFailed: 'The action could not complete. Try again shortly.',
     checking: 'Checking…', installing: 'Installing…', current: 'Up to date', noRelease: 'No release in this channel yet',
     rateLimited: 'GitHub API rate limit reached', retryAfter: 'API retry after',
@@ -239,7 +239,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
               <h2 id="xtools-settings-title" data-copy="settings"></h2>
               <section class="xtools-settings-block" aria-labelledby="xtools-display-heading">
                 <h3 id="xtools-display-heading" data-copy="display"></h3>
-                <div class="xtools-workspace-group">
+                <div class="xtools-workspace-group" data-settings-slot="layout">
                   <div class="xtools-workspace-row xtools-language-row">
                     <span id="xtools-interface-language" data-copy="interfaceLanguage"></span>
                     <select data-action="language" aria-labelledby="xtools-interface-language">
@@ -258,57 +258,50 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                   </div>
                 </div>
               </section>
-              <div class="xtools-settings-block" data-settings-slot="layout"></div>
-              <section class="xtools-settings-block" aria-labelledby="xtools-update-heading"${runtimeMode ? ' hidden' : ''}>
-                <h3 id="xtools-update-heading" data-copy="updates"></h3>
-                <div class="xtools-workspace-group">
-                  <div class="xtools-workspace-row">
-                    <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
-                    <button type="button" class="xtools-workspace-button" data-action="check"></button>
-                  </div>
-                  <div class="xtools-workspace-row">
-                    <div><label for="xtools-update-channel" data-copy="channel"></label><p data-copy="channelDescription"></p></div>
-                    <select id="xtools-update-channel" class="xtools-workflow-select" data-action="channel">
-                      <option value="stable">Stable</option><option value="beta">Beta</option>
-                    </select>
-                  </div>
-                  <div class="xtools-workspace-row">
-                    <div><span id="xtools-automatic-setting" data-copy="automatic"></span><p data-copy="automaticDescription"></p></div>
-                    <button type="button" class="xtools-switch" data-action="automatic" role="switch" aria-labelledby="xtools-automatic-setting"></button>
-                  </div>
-                  <div class="xtools-workspace-row">
-                    <div><span id="xtools-automatic-install-setting" data-copy="automaticInstall"></span><p data-copy="automaticInstallDescription"></p></div>
-                    <button type="button" class="xtools-switch" data-action="automaticInstall" role="switch" aria-labelledby="xtools-automatic-install-setting"></button>
-                  </div>
-                  <div class="xtools-workspace-row">
-                    <div><span data-copy="repair"></span><p data-value="repair" role="status"></p></div>
-                  </div>
-                  <p class="xtools-workspace-notice" data-value="actionError" role="alert" hidden></p>
-                </div>
-              </section>
               <section class="xtools-settings-block" aria-labelledby="xtools-configuration-heading">
                 <h3 id="xtools-configuration-heading" data-copy="configuration"></h3>
                 <div class="xtools-workspace-group">
                   <div class="xtools-workspace-row">
-                    <p data-copy="preferencesDescription"></p>
-                    <span class="xtools-request-footer">
+                    <div><p data-copy="preferencesDescription"></p><p data-value="settingsImport" role="status"></p></div>
+                    <div class="xtools-workflow-actions">
                       <button type="button" class="xtools-workspace-button" data-action="exportPreferences"></button>
                       <button type="button" class="xtools-workspace-button" data-action="importPreferences"></button>
-                    </span>
+                    </div>
                     <input type="file" accept="application/json,.json" data-settings-file hidden>
                   </div>
                 </div>
-                <p class="xtools-workspace-note" data-value="settingsImport" role="status"></p>
                 <div data-settings-slot="dav"></div>
               </section>
-              <div class="xtools-settings-block" data-settings-slot="webhook"></div>
-              <div class="xtools-settings-block" data-settings-slot="custom"></div>
-              <section class="xtools-settings-block" aria-labelledby="xtools-about-heading">
-                <h3 id="xtools-about-heading" data-copy="about"></h3>
+              <section class="xtools-settings-block" aria-labelledby="xtools-maintenance-heading">
+                <h3 id="xtools-maintenance-heading" data-copy="maintenance"></h3>
                 <div class="xtools-workspace-group">
                   <div class="xtools-workspace-row">
-                    <div><span>XTools</span><p><span data-copy="version"></span> <code data-value="version"></code></p></div>
+                    <div><span data-copy="version"></span><p><code data-value="version"></code></p></div>
                     <a class="xtools-workspace-link" href="${repository}" target="_blank" rel="noopener noreferrer" data-copy="source"></a>
+                  </div>
+                  <div class="xtools-maintenance-settings"${runtimeMode ? ' hidden' : ''}>
+                    <div class="xtools-workspace-row">
+                      <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
+                      <button type="button" class="xtools-workspace-button" data-action="check"></button>
+                    </div>
+                    <div class="xtools-workspace-row">
+                      <div><label for="xtools-update-channel" data-copy="channel"></label><p data-copy="channelDescription"></p></div>
+                      <select id="xtools-update-channel" class="xtools-workflow-select" data-action="channel">
+                        <option value="stable">Stable</option><option value="beta">Beta</option>
+                      </select>
+                    </div>
+                    <div class="xtools-workspace-row">
+                      <div><span id="xtools-automatic-setting" data-copy="automatic"></span><p data-copy="automaticDescription"></p></div>
+                      <button type="button" class="xtools-switch" data-action="automatic" role="switch" aria-labelledby="xtools-automatic-setting"></button>
+                    </div>
+                    <div class="xtools-workspace-row">
+                      <div><span id="xtools-automatic-install-setting" data-copy="automaticInstall"></span><p data-copy="automaticInstallDescription"></p></div>
+                      <button type="button" class="xtools-switch" data-action="automaticInstall" role="switch" aria-labelledby="xtools-automatic-install-setting"></button>
+                    </div>
+                    <div class="xtools-workspace-row">
+                      <div><span data-copy="repair"></span><p data-value="repair" role="status"></p></div>
+                    </div>
+                    <p class="xtools-workspace-notice" data-value="actionError" role="alert" hidden></p>
                   </div>
                 </div>
               </section>
@@ -326,7 +319,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     if (quotaCard) main.querySelector('[data-xtools-section="overview"]').append(quotaCard.root);
     if (insights) main.querySelector('[data-xtools-section="overview"]').append(insights.root);
     if (features) {
-      featurePage = createFeaturePage(document, features, language, nativeUi);
+      featurePage = createFeaturePage(document, features, language, nativeUi, workflowPage?.featureDetails);
       main.querySelector('[data-xtools-section="features"]').append(featurePage.root);
       main.querySelector('[data-xtools-section="diagnostics"]').append(featurePage.diagnostics);
     }
@@ -631,7 +624,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       quotaCard?.visible(false);
       insights?.visible(false);
       localSearch?.visible(false);
-      workflowPage?.visible(false);
+      workflowPage?.visible();
       host?.removeAttribute('data-xtools-workspace-active');
       host = undefined;
       if (page) page.hidden = true;
@@ -663,7 +656,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       quotaCard?.visible(current === 'overview' && (!features || features.active('metrics.quota')));
       insights?.visible(current === 'overview' && features?.active('metrics.insights'));
       localSearch?.visible(current === 'local-search');
-      workflowPage?.visible(current === 'settings');
+      workflowPage?.visible(current === 'settings' || current === 'features' ? current : undefined);
       for (const element of page.querySelectorAll('[data-requires]')) {
         element.hidden = Boolean(features && !features.active(element.dataset.requires));
       }
@@ -675,9 +668,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       paintControls(copy);
       for (const section of page.querySelectorAll('[data-xtools-section]')) section.hidden = section.dataset.xtoolsSection !== current;
       if (current === 'overview') {
-        const { number, detail, firstToken, firstTokenLabel, cacheHit, failed, history } = overview();
+        const { badge, detail, firstToken, firstTokenLabel, cacheHit, failed, history } = overview();
         setText(node('[data-copy="firstToken"]'), firstTokenLabel ?? copy.firstToken);
-        setText(node('[data-value="speed"]'), `${number} TPS`);
+        setText(node('[data-value="speed"]'), badge);
         setText(node('[data-value="firstToken"]'), firstToken);
         setText(node('[data-value="cacheHit"]'), cacheHit);
         setText(node('[data-value="detail"]'), detail);
@@ -706,6 +699,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         manager.render();
       } else if (current === 'features' || current === 'diagnostics') {
         featurePage?.render();
+        if (current === 'features') workflowPage?.render();
       } else if (current === 'settings') {
         paintSettings(copy);
         workflowPage?.render();
@@ -739,7 +733,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       quotaCard?.visible(false);
       insights?.visible(false);
       localSearch?.visible(false);
-      workflowPage?.visible(false);
+      workflowPage?.visible();
       featurePage?.dispose();
       host?.removeAttribute('data-xtools-workspace-active');
       page?.remove();

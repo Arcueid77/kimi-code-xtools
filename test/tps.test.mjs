@@ -52,12 +52,14 @@ test('reads completed requests only on the native local WebSocket', () => {
 test('retains ordinary KAP metrics and adds TPS only when a measured pair arrives', () => {
   const meter = createTpsMeter(() => {});
   const context = { session_id: 'a', agent_id: 'main', turn_id: 'turn-a' };
+  const requestId = '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea';
   meter.observe(JSON.stringify({ type: 'item.started', ...context,
-    item: { type: 'assistant_message', step_index: 1, created_at: '2026-12-04T00:00:01Z' } }));
+    item: { type: 'assistant_message', item_id: requestId + ':0', step_index: 1, created_at: '2026-12-04T00:00:01Z' } }));
   meter.observe(JSON.stringify({ type: 'turn.updated', ...context,
     step: { index: 1, started_at: '2026-12-04T00:00:00.600Z', ended_at: '2026-12-04T00:00:02Z',
       usage: { output: 45, input_other: 50, input_cache_creation: 30, input_cache_read: 120 } } }));
   assert.equal(meter.sample('a').tokens, 45);
+  assert.equal(meter.sample('a').requestId, requestId);
   assert.equal(meter.sample('a').tps, undefined);
   assert.equal(meter.sample('a').firstTokenMs, 400);
   assert.equal(meter.sample('a').firstTokenEstimated, true);
@@ -94,4 +96,33 @@ test('distinguishes a cache miss from missing input metrics', () => {
   assert.equal(meter.sample('a').firstTokenMs, 150);
   assert.equal(meter.sample('a').cacheHitRate, 0);
   assert.equal(meter.sample('b').cacheHitRate, undefined);
+});
+
+test('a local timing lookup only fills the current matching request in its own session', () => {
+  const meter = createTpsMeter(() => {});
+  const first = '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea', second = 'ef095139-2be7-449d-be58-3ccc1ee9cb52';
+  const measured = { usage: { output: 100 }, timing: { stream_ms: 2_000, first_token_ms: 110 } };
+  function turn(session, request, endedAt) {
+    meter.observe(JSON.stringify({ type: 'turn.ended', session_id: session, agent_id: 'main',
+      turn: { turn_id: 'turn-1', ended_at: endedAt,
+        steps: [{ index: 1, started_at: '2026-12-04T00:00:00Z', ended_at: endedAt,
+          usage: { output: 100, input_other: 60, input_cache_creation: 0, input_cache_read: 40 } }],
+        items: [{ type: 'assistant_message', item_id: request + ':0', step_index: 1, created_at: '2026-12-04T00:00:00.300Z' }],
+      },
+    }));
+  }
+  turn('b', second, '2026-12-04T00:00:03Z');
+  turn('a', first, '2026-12-04T00:00:03Z');
+  meter.applyTiming('b', first, measured);
+  meter.applyTiming('a', first, { ...measured, usage: { output: 101 } });
+  assert.equal(meter.sample('b').tps, undefined);
+  assert.equal(meter.sample('a').tps, undefined);
+  meter.applyTiming('a', first, measured);
+  assert.equal(meter.sample('a').tps, 50);
+  assert.equal(meter.sample('a').cacheHitRate, 40);
+  assert.equal(meter.sample('a').firstTokenMs, 110);
+  turn('a', second, '2026-12-04T00:00:06Z');
+  meter.applyTiming('a', first, measured);
+  assert.equal(meter.sample('a').tps, undefined);
+  assert.equal(meter.sample('a').firstTokenMs, 300);
 });

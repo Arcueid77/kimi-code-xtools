@@ -11,6 +11,7 @@ import { cacheSource, offlineCachePath } from './repair-state.mjs';
 import { launchUpdateWorker, startReleaseMonitor } from './release-updater.mjs';
 import { desktopAccount, kimiDirectory } from './remote-auth.mjs';
 import { createRequestHistory } from './request-history.mjs';
+import { readSessionTiming } from './session-timing.mjs';
 import { CliImportError, cliImportFeature, createCliImport } from './cli-import.mjs';
 import { createWorkflowServices, WorkflowError } from './workflow-services.mjs';
 
@@ -30,7 +31,7 @@ export async function startControlHost({
   stateDir = bridgeDirectory(), build, monitorUpdates = true, startBridge = startRemoteBridge,
   applySafety = applySafetyEntry, updateWorker = launchUpdateWorker,
   loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true }),
-  cliImportOptions, workflowOptions,
+  cliImportOptions, workflowOptions, timingHome = kimiDirectory(),
 } = {}) {
   if (await isSafeMode(stateDir)) return null;
   const releaseLock = await acquireProcessLock(join(stateDir, 'control.pid'));
@@ -174,6 +175,16 @@ export async function startControlHost({
       if (req.url === '/request-identity' && req.method === 'GET') {
         const known = await loadHistoryIdentity().catch(() => null);
         return json(res, 200, { account: known?.account ?? 'local', space: known?.space });
+      }
+      if (req.url?.startsWith('/session-timing?') && req.method === 'GET') {
+        if (!workflowEnabled('metrics.generation')) return json(res, 403, { error: 'feature-disabled' });
+        const query = new URL(req.url, 'http://localhost').searchParams;
+        const timing = await readSessionTiming(timingHome, {
+          workspace: query.get('workspace'), session: query.get('session'),
+          request: query.get('request'), step: Number(query.get('step')),
+        });
+        if (!res.destroyed) return json(res, 200, workflowEnabled('metrics.generation') ? timing : null);
+        return;
       }
       if (req.url?.startsWith('/requests?') && req.method === 'GET') {
         const query = new URL(req.url, 'http://localhost').searchParams;

@@ -175,7 +175,7 @@ export function createAppearance(window, { read, changed }) {
       scope.own(() => { job.pending?.abort(); job.stop?.(); jobs.delete(kind); });
       void load(kind);
     },
-    reload: () => Promise.all([...jobs.keys()].map(load)),
+    reload: load,
     status: () => Object.fromEntries([...jobs].map(([kind, job]) => [kind, job.state])),
   };
 }

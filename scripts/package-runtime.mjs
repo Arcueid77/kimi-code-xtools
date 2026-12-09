@@ -19,7 +19,7 @@ const officialArchives = {
 };
 const scripts = ['control-host.mjs', 'cli-import.mjs', 'feature-settings.mjs', 'native-ui.mjs', 'release-updater.mjs', 'remote-auth.mjs',
   'remote-bridge.mjs', 'repair-state.mjs', 'request-history.mjs', 'runtime-cdp.mjs', 'runtime-launcher.mjs', 'runtime-platform.mjs',
-  'update-state.mjs', 'workflow-services.mjs'];
+  'update-state.mjs', 'workflow-services.mjs', 'session-timing.mjs'];
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const tar = process.platform === 'win32' ? 'tar.exe' : 'tar';

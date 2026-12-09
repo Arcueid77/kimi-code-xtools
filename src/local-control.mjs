@@ -129,6 +129,7 @@ export function createControlClient(window, fetch, legacy) {
     requestIdentity: () => query('/request-identity'),
     requestHistory: ({ account, space }, signal) => query(`/requests?${new URLSearchParams({ account, ...(space ? { space } : {}) })}`, undefined, false, signal),
     saveRequests: (records) => query('/requests', records),
+    sessionTiming: (request, signal) => query('/session-timing?' + new URLSearchParams(request), undefined, false, signal, 3_000),
     listCliSessions: (filters, signal) => query('/cli-import/sessions?' + new URLSearchParams(filters), undefined, false, signal, 24_000),
     prepareCliImport: (selection, signal) => query('/cli-import/prepare', selection, false, signal, 24_000),
     openEditor: (input, signal) => query('/workflow/editor', input, false, signal),

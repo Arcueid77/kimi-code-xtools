@@ -543,17 +543,21 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     const id = activeSession();
     const sample = meter?.sample(id);
     const history = meter?.history(id) ?? [];
-    const labels = text();
-    if (!sample) return { number: '—', detail: labels.waiting, firstToken: '—', cacheHit: '—', history };
+    const locale = language();
+    const labels = copy[locale];
+    const badge = `${formatTps(sample?.tps, locale)} TPS`;
+    const missing = missingStreamingTiming(locale);
+    if (!sample) return { badge, speed: `— · ${missing}`, detail: labels.waiting, firstToken: '—', cacheHit: '—', history };
+    const measured = sample.tps !== undefined;
+    const sampleDetail = measured ? labels.measurement(sample.tokens, sample.streamMs)
+      : sample.tokens === undefined ? '' : labels.output(sample.tokens);
     const ms = sample.firstTokenMs;
     const latency = ms === undefined ? '—' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(2)} s`;
-    const locale = language();
-    const detail = sample.tps === undefined
-      ? [missingStreamingTiming(locale), sample.tokens === undefined ? undefined : labels.output(sample.tokens)].filter(Boolean).join(' · ')
-      : labels.measurement(sample.tokens, sample.streamMs);
     return {
-      number: formatTps(sample.tps, locale),
-      detail,
+      badge,
+      speed: measured ? badge : `— · ${missing}`,
+      sampleDetail,
+      detail: measured ? sampleDetail : [missing, sampleDetail].filter(Boolean).join(' · '),
       firstToken: ms !== undefined && sample.firstTokenEstimated ? `≈ ${latency}` : latency,
       firstTokenLabel: timingLabel(sample.firstKind, locale),
       cacheHit: sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`,
@@ -573,7 +577,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     }
 
     const labels = text();
-    const { number, detail, firstToken, firstTokenLabel, cacheHit } = readout();
+    const { badge, speed, sampleDetail, firstToken, firstTokenLabel, cacheHit } = readout();
     for (const anchor of anchors) {
       let indicator = anchor.previousElementSibling;
       if (!indicator?.classList.contains('xtools-tps')) {
@@ -586,6 +590,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           <span class="xtools-tps-value" aria-live="polite"></span>
           <span class="xtools-tps-tooltip" role="tooltip" id="${id}">
             <span class="xtools-tps-metrics">
+              <span class="xtools-tps-label"></span><strong class="xtools-tps-speed"></strong>
               <span class="xtools-first-token-label"></span><strong class="xtools-first-token"></strong>
               <span class="xtools-cache-hit-label"></span><strong class="xtools-cache-hit"></strong>
             </span>
@@ -593,14 +598,14 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           </span>`;
         anchor.before(indicator);
       }
-      const value = indicator.querySelector('.xtools-tps-value');
-      const label = `${number} TPS`;
-      if (value.textContent !== label) value.textContent = label;
-      indicator.querySelector('.xtools-first-token-label').textContent = firstTokenLabel ?? labels.firstToken;
-      indicator.querySelector('.xtools-first-token').textContent = firstToken;
-      indicator.querySelector('.xtools-cache-hit-label').textContent = labels.cacheHit;
-      indicator.querySelector('.xtools-cache-hit').textContent = cacheHit;
-      indicator.querySelector('.xtools-tps-detail').textContent = detail;
+      for (const [name, value] of [
+        ['tps-value', badge], ['tps-label', labels.speed], ['tps-speed', speed],
+        ['first-token-label', firstTokenLabel ?? labels.firstToken], ['first-token', firstToken],
+        ['cache-hit-label', labels.cacheHit], ['cache-hit', cacheHit], ['tps-detail', sampleDetail ?? ''],
+      ]) {
+        const field = indicator.querySelector('.xtools-' + name);
+        if (field.textContent !== value) field.textContent = value;
+      }
     }
   }
 
@@ -966,10 +971,31 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     'metrics.generation': {
       probe: () => networkProbe('WebSocket'),
       start({ scope }) {
-        meter = createTpsMeter(schedule);
+        const generation = createTpsMeter(schedule);
+        let lastLookup;
+        let pending;
+        meter = generation;
         observeLocalMetrics();
-        draw(scope, 'metrics', refreshSpeedBadges, ['kimi.sessions']);
+        draw(scope, 'metrics', () => {
+          refreshSpeedBadges();
+          const session = activeSession();
+          const sample = generation.sample(session);
+          const workspace = sample?.requestId && sample.tps === undefined && isLocal(session)
+            ? store('kimi.sessions')?.sessions?.find((entry) => entry.id === session)?.workspaceId : undefined;
+          const key = workspace && JSON.stringify([session, workspace, sample.requestId]);
+          if (lastLookup === key) return;
+          lastLookup = key;
+          pending?.abort();
+          if (!workspace) return;
+          pending = new AbortController();
+          const signal = AbortSignal.any([scope.signal, pending.signal]);
+          const request = sample.requestId;
+          void control.sessionTiming({ session, workspace, request, step: sample.stepIndex }, signal).then((value) => {
+            if (value && !signal.aborted && activeSession() === session) generation.applyTiming(session, request, value);
+          }).catch(() => {});
+        }, ['kimi.sessions']);
         scope.own(() => {
+          pending?.abort();
           meter = undefined;
           releaseLocalMetrics();
           for (const indicator of app.querySelectorAll('.xtools-tps')) indicator.remove();

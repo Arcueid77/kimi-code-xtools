@@ -20,7 +20,7 @@ An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtim
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
 | Remote terminal | With the Windows installer, bind an SSH address under **Remote hosts → Manage → Terminal** and open the native terminal in a remote chat. |
-| Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see time to first token and cache hit rate. |
+| Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see generation speed, first response, and cache hit rate. |
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Requests & errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
 | Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. |
@@ -36,7 +36,7 @@ An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtim
 
 Confirm turn rewind in an idle local chat to remove the selected turn and the history after it. Handle file changes separately. Outbound notifications use anonymous status summaries. WebDAV sync includes portable settings, simple SSH aliases, and bookmark anchors. Secure storage for outbound credentials currently requires Windows. [Feature controls and limits](docs/feature-management.md)
 
-TPS uses the output token count and measured streaming duration reported together for one model request. When measured timing is unavailable, the display shows `— TPS` and retains any recorded token count and first-response time. The `≈` prefix marks first-response estimates from session events. Trends use measured samples only.
+TPS uses the output token count and measured streaming duration reported together for one model request. When regular local conversation events omit timing, the helper can use the request ID to read measurements from recent records for the current conversation. Without a matching pair, the badge shows `— TPS` and the tooltip shows “— · Measured streaming time unavailable”. First response and cache hit rate display independently. The `≈` prefix marks first-response estimates.
 
 Request history retains up to 5,000 records from the past 30 days. Totals show known tokens and the number of samples with complete fields. First response from call start, first response from send time, and estimates each have their own timing basis.
 
@@ -127,7 +127,7 @@ Safe mode restores the official startup entry. Disabling it reapplies the saved 
 
 ### GitHub Release updates on Windows
 
-In **XTools → Settings → Updates and repair**, set **Check for updates automatically** and **Install updates when found** independently. The install option applies to updates found by either a manual or scheduled check. When it is off, select **Update now** to install an available release once.
+In **XTools → Settings → Version & maintenance**, set **Check for updates automatically** and **Install updates when found** independently. The install option applies to updates found by either a manual or scheduled check. When it is off, select **Update now** to install an available release once.
 
 Run the command below from the source directory to enable both options. For a custom Desktop installation, append `--app "installation directory"` after `enable`.
 
