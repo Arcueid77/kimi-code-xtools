@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const launchers = [
+  { target: 'win32-x64', name: 'windows-x64-portable.zip', label: 'Windows x64 portable' },
   { target: 'darwin-arm64', name: 'macos-arm64.zip', label: 'macOS Apple Silicon' },
   { target: 'darwin-x64', name: 'macos-x64.zip', label: 'macOS Intel' },
   { target: 'linux-x64', name: 'linux-x64.tar.gz', label: 'Linux x64' },
@@ -42,9 +43,9 @@ async function stageLaunchers(tag, builds, output) {
     const directory = join(builds, 'kimi-xtools-' + launcher.target + '-development');
     const files = await readdir(directory);
     const [file] = files;
-    const mac = launcher.name.endsWith('.zip');
+    const mac = launcher.target.startsWith('darwin-');
     const prefix = 'kimi-code-xtools-dev-' + launcher.target + '-';
-    const suffix = mac ? '.zip' : '.tar.gz';
+    const suffix = launcher.name.endsWith('.zip') ? '.zip' : '.tar.gz';
     const revision = file?.slice(prefix.length, -suffix.length);
     if (files.length !== 1 || !file.startsWith(prefix) || !file.endsWith(suffix) || !/^[a-f0-9]{16}$/.test(revision)) {
       throw new Error('Expected one launcher build for ' + launcher.target);
@@ -53,6 +54,12 @@ async function stageLaunchers(tag, builds, output) {
     const archive = resolve(directory, file);
     const digest = await verify(archive, root, tag.slice(1));
     if (!digest.startsWith(revision)) throw new Error('Launcher bundle did not match its build revision: ' + file);
+    if (launcher.target === 'win32-x64') {
+      const launch = (await archiveEntry(archive, root + '/Launch.cmd')).toString('utf8');
+      if (!launch.includes('runtime\\bin\\node.exe') || !launch.includes('runtime-launcher.mjs')) {
+        throw new Error('Windows portable archive is missing its launcher command.');
+      }
+    }
     const name = 'kimi-code-xtools-' + tag + '-' + launcher.name;
     const path = resolve(output, name);
     const existing = await stat(path).catch((error) => {

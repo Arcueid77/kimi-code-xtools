@@ -32,7 +32,7 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
   'secret-redaction.mjs', 'prompt-snippets.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
-  'feature-settings.mjs', 'control-host.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs',
+  'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs',
   'cli-import.mjs', 'workflow-services.mjs', 'session-timing.mjs'];
 const execute = promisify(execFile);
 

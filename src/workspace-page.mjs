@@ -91,6 +91,12 @@ const phases = {
   checking: 'checking', installing: 'installing', current: 'current', 'no-release': 'noRelease',
   installed: 'installed', available: 'available', failed: 'failed', 'rate-limited': 'rateLimited', 'config-changed': 'configChanged',
 };
+const recoveryWords = {
+  zh: { heading: '维护后台', ready: '已就绪', offline: '未连接', working: '正在恢复…', action: '恢复后台',
+    failed: '恢复失败', unavailable: '恢复入口未连接', exited: '上次退出', code: '退出码', recovered: '已恢复' },
+  en: { heading: 'Maintenance service', ready: 'Ready', offline: 'Disconnected', working: 'Recovering…', action: 'Recover service',
+    failed: 'Recovery failed', unavailable: 'Recovery launcher unavailable', exited: 'Last exit', code: 'Exit code', recovered: 'Recovered' },
+};
 
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
   activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, localSearch, bookmarks, quotaCard, insights,
@@ -112,7 +118,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   let requesting = false;
   let requestedAt = 0;
   let requestedAction;
-  let loadingStatus = false;
+  let loadingStatus, maintenance;
+  let recovering = false, recoveryFailed = false;
   let previousLanguage;
   let renderedView;
   let featurePage;
@@ -279,6 +286,11 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                     <div><span data-copy="version"></span><p><code data-value="version"></code></p></div>
                     <a class="xtools-workspace-link" href="${repository}" target="_blank" rel="noopener noreferrer" data-copy="source"></a>
                   </div>
+                  <div class="xtools-workspace-row" data-maintenance-recovery hidden>
+                    <div><span data-value="maintenanceTitle"></span><p data-value="maintenanceState" role="status"></p>
+                      <p data-value="maintenanceExit" hidden></p></div>
+                    <button type="button" class="xtools-workspace-button" data-action="recover"></button>
+                  </div>
                   <div class="xtools-maintenance-settings"${runtimeMode ? ' hidden' : ''}>
                     <div class="xtools-workspace-row">
                       <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
@@ -393,6 +405,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         ['checking', 'installing'].includes(status?.phase)),
       variant: 'secondary',
     }));
+    register(main.querySelector('[data-action="recover"]'), () => void runRecovery(), () => ({
+      label: recoveryWords[language()].action, disabled: recovering,
+      hidden: !recovering && (!maintenance || maintenance.healthy), variant: 'secondary',
+    }));
     register(main.querySelector('[data-action="automatic"]'), () => void runUpdateAction('automatic'), (copy) => ({
       label: copy.automatic, modelValue: Boolean(status?.enabled), disabled: updateUnavailable(),
     }));
@@ -438,9 +454,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     }
   }
 
-  function updateUnavailable() { return !status?.configured || statusUnavailable || requesting; }
+  function updateUnavailable() { return !status?.configured || statusUnavailable || requesting || recovering; }
   function updatePending() { return Boolean(requestedAt && Date.now() - requestedAt < 15_000); }
-  function canInstallUpdate() { return Boolean(status?.manualInstall && status.tag && ['available', 'failed', 'rate-limited'].includes(status.phase)); }
+  function canInstallUpdate() { return Boolean(!statusUnavailable && status?.manualInstall && status.tag && ['available', 'failed', 'rate-limited'].includes(status.phase)); }
 
   async function runExport() {
     const id = activeSession();
@@ -572,27 +588,59 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       : repair?.phase === 'failed' ? `${copy.failed} · ${repair.reason ?? ''}` : copy.repairIdle;
     setText(node('[data-value="repair"]'), repairText);
     setText(node('[data-value="version"]'), installed || '—');
+    const words = recoveryWords[language()];
+    node('[data-maintenance-recovery]').hidden = !maintenance && !statusUnavailable;
+    setText(node('[data-value="maintenanceTitle"]'), words.heading);
+    setText(node('[data-value="maintenanceState"]'), recovering || maintenance?.recovering && !maintenance.healthy ? words.working
+      : maintenance?.healthy ? words.ready : recoveryFailed ? words.failed : maintenance ? words.offline : words.unavailable);
+    const last = maintenance?.lastExit;
+    const lastExit = node('[data-value="maintenanceExit"]');
+    lastExit.hidden = !Number.isSafeInteger(last?.exitedAt);
+    if (!lastExit.hidden) {
+      const when = new Date(last.exitedAt).toLocaleString(language() === 'zh' ? 'zh-CN' : 'en',
+        { dateStyle: 'short', timeStyle: 'medium' });
+      setText(lastExit, [words.exited + ' ' + when, words.code + ' ' + (last.exitCode ?? '—'),
+        last.result === 'ready' ? words.recovered : last.result === 'failed' ? words.failed : ''].filter(Boolean).join(' · '));
+    }
     const notice = node('[data-value="actionError"]');
     notice.hidden = !actionError;
     setText(notice, actionError ? copy.actionFailed : '');
   }
 
-  async function loadStatus() {
-    if (loadingStatus || current !== 'settings') return;
-    loadingStatus = true;
-    try {
-      status = await remote.releaseStatus();
-      statusUnavailable = false;
-      if (status.checkedAt >= requestedAt) requestedAt = 0;
-    } catch { statusUnavailable = true; }
-    finally {
-      loadingStatus = false;
+  function loadStatus() {
+    if (current !== 'settings') return;
+    if (loadingStatus) return loadingStatus;
+    loadingStatus = Promise.allSettled([remote.releaseStatus(), remote.maintenanceStatus()]).then(([release, service]) => {
+      maintenance = service.status === 'fulfilled' ? service.value : undefined;
+      statusUnavailable = release.status === 'rejected' || maintenance?.healthy === false;
+      if (release.status === 'fulfilled') {
+        status = release.value;
+        if (status.checkedAt >= requestedAt) requestedAt = 0;
+      }
+      if (maintenance?.healthy) recoveryFailed = false;
+    }).finally(() => {
+      loadingStatus = undefined;
       render();
-    }
+    });
+    return loadingStatus;
+  }
+
+  async function runRecovery() {
+    if (recovering || maintenance?.healthy || !maintenance) return;
+    recovering = true;
+    recoveryFailed = false;
+    render();
+    try {
+      const result = await remote.recoverMaintenance();
+      await loadingStatus;
+      await loadStatus();
+      recoveryFailed = !result.healthy && !maintenance?.healthy;
+    } catch { recoveryFailed = true; }
+    finally { recovering = false; render(); }
   }
 
   async function runUpdateAction(action, channel) {
-    if (requesting || !status?.configured) return;
+    if (updateUnavailable()) return;
     requesting = true;
     actionError = false;
     render();

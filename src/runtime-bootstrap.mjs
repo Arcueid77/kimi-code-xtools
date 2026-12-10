@@ -1,10 +1,11 @@
-import { featurePreset, normalizeFeatures } from './feature-config.mjs';
+import { featurePreset, featureStorageKey, normalizeFeatures } from './feature-config.mjs';
 import { createFeatureRuntime, prepareRemoteStartup } from './feature-runtime.mjs';
 import { createPatchManager } from './patch-manager.mjs';
 import { readSafetyMarker } from './local-control.mjs';
 import { readNativeWorkspaceOrder } from './remote-workspace-order.mjs';
 
 const active = Symbol.for('kimi-code-xtools.runtime');
+const installedEntry = 'script#xtools-bootstrap, meta[name="kimi-code-xtools-version"]';
 
 export function runtimeState(window) {
   const entry = window[active];
@@ -16,14 +17,15 @@ export function disposeRuntime(window) { return window[active]?.dispose(); }
 export async function installRuntime(window, boot = {}, css) {
   if (window.location.protocol !== 'app:' || window.location.hostname !== 'renderer' ||
       (boot.runtime && window.top !== window)) return false;
+  const document = window.document;
+  if (boot.portable && document.querySelector(installedEntry)) return false;
   if (window[active]?.revision === boot.revision && window[active]) return true;
   if (window[active]) await disposeRuntime(window);
   if (boot.safe) return false;
 
-  const document = window.document;
   let settings, metricsHidden;
   try {
-    settings = normalizeFeatures(JSON.parse(window.localStorage.getItem('kimi-code-xtools.features.v1') ?? 'null'));
+    settings = normalizeFeatures(JSON.parse(window.localStorage.getItem(featureStorageKey(boot.portable)) ?? 'null'));
     metricsHidden = window.localStorage.getItem('kimi-code-xtools.show-tps') === 'false';
   } catch {}
   const installed = normalizeFeatures(boot.settings) ?? featurePreset('standard', { terminalInstalled: boot.terminal });
@@ -65,6 +67,10 @@ export async function installRuntime(window, boot = {}, css) {
   }
 
   const start = () => {
+    if (boot.portable && document.querySelector(installedEntry)) {
+      void controller.dispose();
+      return true;
+    }
     const app = document.querySelector('#app');
     if (!app || runtime || controller.phase === 'closed') return false;
     observer?.disconnect();
@@ -74,7 +80,7 @@ export async function installRuntime(window, boot = {}, css) {
     void (async () => {
       const current = await runtime.control.settings().catch(() => null);
       if (controller.phase === 'closed') return;
-      if (current?.safe || (!current && await readSafetyMarker(window, fetch))) {
+      if (current?.safe || (!current && await readSafetyMarker(window, fetch, boot.portable))) {
         await controller.dispose();
         return;
       }

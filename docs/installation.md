@@ -1,12 +1,41 @@
 # 安装、升级与卸载
 
-[正式发布页](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)提供 Windows x64 安装包、macOS 和 Linux 的 arm64 与 x64 启动器开发包，以及 Windows 更新检查使用的 `update.json`。各平台的验收范围见[支持矩阵](support.md)。
+[正式发布页](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)提供各平台包和更新清单 `update.json`。包含便携模式的版本会同时提供 Windows x64 安装包和便携 ZIP。各平台的验收范围见[支持矩阵](support.md)。
 
 ## Windows
 
-下载 Windows x64 ZIP，完整解压后双击 `Install.cmd`，再正常重开 Kimi Code Desktop。自定义安装位置可传入 `Install.cmd --app "安装目录"`。
+| | Windows x64 便携启动器 | Windows x64 安装版 |
+| --- | --- | --- |
+| 发布包 | `*-windows-x64-portable.zip` | `*-windows-x64.zip` |
+| 启动 | 每次从 `Launch.cmd` 或当前用户的快捷方式打开 | 安装后使用官方 Kimi Code Desktop 入口 |
+| 官方安装目录 | 保留原文件，启动器无需提权 | 写入 XTools 入口，受保护的安装目录可能需要 Windows 授权 |
+| 更新 | 替换 XTools 便携包 | 检查、安装、重载与客户端升级后的离线修复 |
+| 远端原生终端 | 功能页显示不可用 | 终端入口通过兼容探测后可用 |
+
+### Windows x64 便携启动器
+
+1. 从官方菜单正常退出已经运行的 Kimi Code Desktop。如果目标客户端已写入 XTools 安装版入口，先使用同版本的 `Uninstall.cmd` 还原入口，再退出客户端。
+2. 完整解压 `*-windows-x64-portable.zip`，双击解压目录里的 `Launch.cmd`。客户端使用自己的账号、项目与会话。
+3. 启动器优先查找当前用户的安装位置，再检查系统安装位置，也识别 Canary 和 Preview。自定义安装可指定 EXE 或目录。
+
+```powershell
+.\Launch.cmd --app "D:\Apps\Kimi Code\Kimi Code.exe"
+.\Launch.cmd --status
+.\Launch.cmd --desktop-entry
+.\Launch.cmd --start-menu-entry
+```
+
+创建快捷方式时也可带上 `--app`。升级时正常退出客户端，换用新版便携包。目录变动后从新位置重新注册快捷方式。运行 `--remove-desktop-entry` 或 `--remove-start-menu-entry` 可移除相应入口，再删除解压目录即可卸载。便携模式将维护后台和安全状态保存在当前用户的 `~/.kimi-code-xtools/portable/` 下。
+
+`Launch.cmd --safe` 停止注入并释放便携后台，已打开的官方客户端可继续运行。调试端口随官方客户端退出而关闭。用 `Launch.cmd --enable` 解除安全模式，再从便携入口打开客户端。启动器只连接所启动且已验证归属的客户端回环端口。
+
+### Windows x64 安装版
+
+下载 `*-windows-x64.zip`，完整解压后双击 `Install.cmd`，再正常重开 Kimi Code Desktop。自定义安装位置可传入 `Install.cmd --app "安装目录"`。
 
 Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动。更新检查优先使用发布页附带的 `update.json`，应用前核对安装包和标签提交。官方客户端升级替换入口时，后台可用离线缓存恢复并验证。需要手动处理时，从对应版本的 ZIP 运行 `Repair.cmd` 或 `Uninstall.cmd`，再重开客户端。可用 `npm run desktop:status` 和 `npm run desktop:doctor` 检查状态。[更新与修复流程](feature-management.md#升级检查与恢复)
+
+维护进程异常退出时，独立恢复入口会尝试重启。打开 **XTools → 设置 → 版本与维护** 可查看状态，并在离线时使用 **恢复后台**。健康检查完成后，安装模式可继续检查更新。
 
 ## macOS 启动器开发包
 
@@ -29,7 +58,7 @@ Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动
 
 ## 从源码构建
 
-Windows 沿用 `npm ci` 和 `npm run desktop:install`。macOS/Linux 开发时可从仓库根目录运行以下命令。
+Windows 安装模式运行 `npm ci` 和 `npm run desktop:install`。Windows 便携模式和 macOS/Linux 启动器都可从仓库根目录构建共享运行时。
 
 ```sh
 npm ci
@@ -37,6 +66,15 @@ npm run runtime:build
 npm run runtime:launch -- --app "/path/to/Kimi Code"
 ```
 
-打包使用已校验的官方 Node 归档，成品自带运行时。目标机上运行 `npm run runtime:package -- /path/to/node-v24.23.0-平台-架构.tar.xz dist`。另一平台可追加 `--assemble-target darwin-arm64` 等目标组装开发包，并在目标机验收。支持的目标为 `darwin-arm64`、`darwin-x64`、`linux-arm64` 和 `linux-x64`。
+Windows 也可执行 `npm run runtime:launch` 自动查找客户端，或追加 `-- --app "D:\Apps\Kimi Code"` 指定位置。
+
+打包使用已校验的官方 Node 归档，成品自带运行时。Windows x64 使用 `npm run runtime:package -- .\node-v24.23.0-win-x64.zip dist`。macOS/Linux 使用相应架构的 `.tar.xz` 归档，可以追加 `--assemble-target darwin-arm64` 等目标来组装开发包。Windows 便携包在 Windows x64 上打包并用内置 Node 验证加载入口。
 
 macOS 打包脚本支持可选的 Developer ID 签名和公证。向目标 runner 的打包进程提供 `XTOOLS_MAC_SIGN_IDENTITY` 和 `XTOOLS_MAC_NOTARY_PROFILE`，可执行签名、校验、公证和贴票。凭据由 runner 的钥匙串提供。
+
+## Windows quick start
+
+- **Portable launcher.** Quit Desktop, extract the ZIP ending in `windows-x64-portable.zip`, and open `Launch.cmd`. Use `--app "D:\Apps\Kimi Code"` for a custom installation. If an installer patch is present, restore the official entry with `Uninstall.cmd` before switching.
+- **Shortcuts and safe mode.** Add or remove the current user's shortcuts with `--desktop-entry`, `--start-menu-entry`, `--remove-desktop-entry`, or `--remove-start-menu-entry`. Use `--safe` to stop the enhancement, and `--enable` before the next launcher start to resume. The portable launcher leaves Desktop's files intact and needs no administrator access.
+- **Installer.** Extract the ZIP ending in `windows-x64.zip`, open `Install.cmd`, and reopen Desktop. This mode supports native remote terminals, Release updates, and repair after Desktop upgrades.
+- **Maintenance.** The recovery launcher restarts a stopped maintenance process. In **XTools → Settings → Version & maintenance**, choose **Recover service** if the helper is disconnected. The updater becomes available after the helper passes its health check.

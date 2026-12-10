@@ -2,13 +2,56 @@
 
 [简体中文](README.md) · English
 
-An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtime diagnostics, and session productivity tools.
+**An open-source enhancement toolkit for Kimi Code Desktop.** On one computer, see live TPS, first response, and cache hit rates. Track cache drops, compaction, and 5-hour and weekly quota curves. Search Git diffs and chat history, insert reusable prompts, and import local CLI sessions. If you use several computers, continue remote conversations and see which sessions need attention from the same Desktop.
 
-**[Download XTools](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**. The current stable release includes the Windows x64 installer, development launchers for macOS and Linux on arm64 and x64, and the `update.json` manifest.
+**[Download XTools](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Choose an installation mode](docs/installation.md) · [Platform support](docs/support.md) · [Changelog](CHANGELOG.md)
 
-[Installation and upgrades](docs/installation.md) · [Platform support](docs/support.md) · [Changelog](CHANGELOG.md)
+> **Local processing and auditable MIT-licensed source.** XTools handles diagnostics, search, and handoff preparation on your computer. It does not upload chat transcripts or account credentials to third-party services.
+>
+> **Windows portable** runs from `Launch.cmd` without administrator access and leaves the official installation files intact. **The Windows installer** adds native remote terminals and repair after Desktop upgrades. Use `Uninstall.cmd` to restore the original entry or `npm run desktop:safe -- on` for hard safe mode. The macOS and Linux launchers preserve the official application bundles.
 
-![XTools workspace and remote hosts in the sidebar](docs/images/xtools-overview.png)
+## XTools in use
+
+These captures show Kimi Code Desktop running XTools with isolated sessions and sample data. Select an image to open it at full size.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Generation speed and prompt snippets</strong><br>
+      See estimated TPS while a reply streams. After it finishes, hover for measured TPS, first response, and cache hit rate. Insert reusable prompts next to the composer.<br>
+      <a href="docs/images/composer-tps-prompts.png"><img src="docs/images/composer-tps-prompts.png" alt="Generation metrics popover and prompt snippet entry in the composer" width="520"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Quota, context, and activity</strong><br>
+      See 5-hour and weekly consumption curves, Desktop's context breakdown, and an activity heatmap by model.<br>
+      <a href="docs/images/usage-overview.png"><img src="docs/images/usage-overview.png" alt="Context breakdown, two quota curves, and model activity heatmap" width="520"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Requests and errors</strong><br>
+      Spot cache drops, cold cache writes, and compaction. When both model fields are present, XTools highlights a mismatch.<br>
+      <a href="docs/images/request-anomalies.png"><img src="docs/images/request-anomalies.png" alt="Request rows marked for cache drops, compaction, cold cache writes, and model mismatch" width="520"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Git diffs and local text search</strong><br>
+      Search added, deleted, and context lines with Ctrl+F. Open a history match directly in its message or code block.<br>
+      <a href="docs/images/diff-history-search.png"><img src="docs/images/diff-history-search.png" alt="Highlighted matches in a conversation code block and a Git diff" width="520"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Remote hosts and attention</strong><br>
+      Expand remote projects in the sidebar and see running sessions or pending approvals in one view.<br>
+      <a href="docs/images/remote-attention.png"><img src="docs/images/remote-attention.png" alt="Remote projects in the sidebar and attention items from two sample devices" width="520"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Local CLI handoffs</strong><br>
+      Review the handoff with detectable credentials masked, then choose where to open the draft.<br>
+      <a href="docs/images/cli-import-preview.png"><img src="docs/images/cli-import-preview.png" alt="An import preview with a notice that potential credentials were masked" width="520"></a>
+    </td>
+  </tr>
+</table>
 
 ## Features
 
@@ -56,6 +99,10 @@ Open **XTools → Settings → Interface language** and choose **Follow Kimi Cod
 
 ## Installation
 
+### Use the Windows portable launcher
+
+Quit Kimi Code Desktop, extract the ZIP ending in `windows-x64-portable.zip`, and open `Launch.cmd`. If the installer patch is present, use `Uninstall.cmd` from that version before switching modes. See the [portable launcher guide](docs/installation.md#windows-x64-便携启动器) for custom paths, shortcuts, or running from source.
+
 ### Use the Windows installer
 
 Download the Windows x64 ZIP from the [stable release page](https://github.com/Arcueid77/kimi-code-xtools/releases/latest), extract it, double-click `Install.cmd`, and reopen Kimi Code Desktop. Starting at v0.2.0, use `Repair.cmd` from the installed version to restore the entry, or use `Uninstall.cmd` to remove XTools. For a custom installation path, run `Install.cmd --app "installation path"` in a terminal.
@@ -71,10 +118,10 @@ Copy this prompt into an agent that can run commands on your computer.
 ```text
 Install kimi-code-xtools on my Windows computer.
 
-1. Use the source already in the current workspace if available. Otherwise, get it from https://github.com/Arcueid77/kimi-code-xtools.
-2. Run npm ci, then npm run desktop:install from the source directory. If Kimi Code Desktop is installed in a custom directory, append -- --app "installation path" to the install command.
-3. Run npm run desktop:status to check the installation. Use the same argument if you specified a custom directory.
-4. Report the result. On success, remind me to restart Kimi Code Desktop. If permissions block the installation, give me the full command and working directory to use in an administrator terminal.
+1. Read docs/installation.md at https://github.com/Arcueid77/kimi-code-xtools. Keep the installer mode if it is already active.
+2. Prefer the no-admin Windows portable launcher. Download the Windows portable ZIP and extract it, then open Launch.cmd. If the current release has no portable ZIP, follow the guide to build and start it from source.
+3. Run Launch.cmd --status to check portable mode, or npm run desktop:status for an existing installer setup.
+4. Report the selected mode and launch result. Open portable mode through Launch.cmd. Reopen Desktop after upgrading an existing installer setup.
 ```
 
 ### Install on Windows from source

@@ -13,9 +13,10 @@ const original = '<title>Kimi Code</title><script type="module" src="/assets/mai
 
 async function exercise(bundle, app) {
   const from = (file) => import(pathToFileURL(join(bundle, 'payload', 'scripts', file)).href);
-  const [{ installPackage, removePackage }, { profileDirectory }, { inspectDesktop }, { probeRepair }, { liveBridge, bridgeRequest }, { checkForRelease }] =
+  const [{ installPackage, removePackage }, { profileDirectory }, { inspectDesktop }, { probeRepair },
+    { liveBridge, bridgeRequest }, { checkForRelease }, { liveSupervisor, stopSupervisor }] =
     await Promise.all([import(pathToFileURL(join(bundle, 'setup.mjs')).href), from('desktop-bridge-install.mjs'), from('desktop.mjs'),
-      from('repair-state.mjs'), from('update-state.mjs'), from('release-updater.mjs')]);
+      from('repair-state.mjs'), from('update-state.mjs'), from('release-updater.mjs'), from('maintenance-supervisor.mjs')]);
   const manifest = JSON.parse(await readFile(join(bundle, 'release.json'), 'utf8'));
   const base = profileDirectory();
   assert.equal(dirname(base), join(process.env.USERPROFILE, '.kimi-code-xtools'));
@@ -32,6 +33,7 @@ async function exercise(bundle, app) {
     assert.equal((await checkForRelease(base, { lookup: async () => manifest.release, force: true })).phase, 'current');
     const helper = await liveBridge(base);
     assert.equal(helper?.health.build, installed.bridgeBuild);
+    assert.equal((await liveSupervisor(base))?.build, installed.bridgeBuild);
     assert.ok((await readFile([...registrations][0], 'utf16le')).includes(process.execPath));
 
     await writeFile(index, original);
@@ -42,8 +44,11 @@ async function exercise(bundle, app) {
     await removePackage(undefined, { base, startup });
     assert.equal(await readFile(index, 'utf8'), original);
     assert.equal(await liveBridge(base), null);
+    assert.equal(await liveSupervisor(base), null);
     assert.equal(registrations.size, 0);
   } finally {
+    const supervisor = await liveSupervisor(base);
+    if (supervisor) await stopSupervisor(base, supervisor);
     const helper = await liveBridge(base);
     if (helper) await bridgeRequest(helper.endpoint, '/shutdown', 'POST').catch(() => {});
     for (let attempt = 0; helper && attempt < 20; attempt++) {

@@ -20,6 +20,23 @@ jobs:
       - run: npm ci --ignore-scripts
       # Keep PowerShell process inspection within its timeout on Windows runners.
       - run: npm test -- --test-concurrency=1
+      - name: Build and verify the Windows portable launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = node --input-type=module -e "import {runtimeNodeVersion} from './scripts/package-runtime.mjs'; process.stdout.write(runtimeNodeVersion)"
+          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not read the pinned Node version.' }
+          $file = "node-v$version-win-x64.zip"
+          $runtime = Join-Path $env:RUNNER_TEMP $file
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$version/$file" -OutFile $runtime
+          npm run runtime:package -- $runtime dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: kimi-xtools-win32-x64-development
+          path: dist/kimi-code-xtools-dev-win32-x64-*.zip
+          if-no-files-found: error
 
   launchers:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -79,7 +96,7 @@ jobs:
           New-Item -ItemType Directory -Path $output -Force | Out-Null
           $name = "kimi-code-xtools-$tag-windows-x64.zip"
           $zip = Join-Path $output $name
-          $launcherNames = "^kimi-code-xtools-$([regex]::Escape($tag))-(macos-(arm64|x64)\.zip|linux-(arm64|x64)\.tar\.gz)$"
+          $launcherNames = "^kimi-code-xtools-$([regex]::Escape($tag))-(windows-x64-portable\.zip|macos-(arm64|x64)\.zip|linux-(arm64|x64)\.tar\.gz)$"
           $existing = @($draft.assets | Where-Object { $_.name -ceq $name -or $_.name -cmatch $launcherNames })
           foreach ($asset in $existing) {
             gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $asset.name --dir $output
@@ -90,6 +107,7 @@ jobs:
           $launcherOutput = node scripts/stage-release-launchers.mjs $tag (Join-Path $env:RUNNER_TEMP 'xtools-launchers') $output
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $launchers = $launcherOutput | ConvertFrom-Json
+          $portableName = "kimi-code-xtools-$tag-windows-x64-portable.zip"
           if (!(Test-Path -LiteralPath $zip)) {
             $runtime = Join-Path $env:RUNNER_TEMP 'node-v24.23.0-win-x64.zip'
             Invoke-WebRequest -Uri 'https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip' -OutFile $runtime
@@ -112,15 +130,20 @@ jobs:
           }
           $downloads = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag"
           $updatePath = Join-Path $output 'update.json'
+          $entries = @($packages | ForEach-Object {
+            [ordered]@{ name = $_.name; url = "$downloads/$($_.name)"; size = $_.size; sha256 = $_.digest.Substring(7) }
+          })
+          $portable = @($entries | Where-Object name -ceq $portableName)
+          if ($portable.Count -ne 1) { throw 'The Windows portable launcher is missing.' }
           $update = [ordered]@{
             schema = 1
             repository = $env:GITHUB_REPOSITORY
             releaseId = [string]$draft.id
             tag = $tag
             commit = $sha
-            assets = @($packages | ForEach-Object {
-              [ordered]@{ name = $_.name; url = "$downloads/$($_.name)"; size = $_.size; sha256 = $_.digest.Substring(7) }
-            })
+            # Existing installers validate the exact five entries in schema 1.
+            assets = @($entries | Where-Object name -cne $portableName)
+            windowsPortable = $portable[0]
           }
           [IO.File]::WriteAllText($updatePath, ($update | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
           $updateHash = (Get-FileHash -LiteralPath $updatePath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -151,7 +174,7 @@ jobs:
           $notes = Join-Path $output 'release-notes.md'
           $download = "$downloads/$name"
           $hash = $packages[0].digest.Substring(7)
-          $links = ($launchers | ForEach-Object { "- [$($_.label)]($downloads/$($_.name))" }) -join "`n"
+          $links = ($launchers | Where-Object name -cne $portableName | ForEach-Object { "- [$($_.label)]($downloads/$($_.name))" }) -join "`n"
           $prefix = @"
           ## Windows x64 安装包 / Windows x64 installer
 
@@ -162,6 +185,14 @@ jobs:
           Extract the ZIP, double-click Install.cmd, and reopen Kimi Code Desktop. Repair.cmd and Uninstall.cmd are included.
 
           SHA-256 ``$hash``
+
+          ## Windows x64 便携启动器 / Windows x64 portable launcher
+
+          [下载 / Download]($downloads/$portableName)
+
+          退出官方客户端后，解压并运行 Launch.cmd。便携启动器无需提权。
+
+          Quit the official client, extract the ZIP, and run Launch.cmd. The launcher needs no administrator access.
 
           ## macOS 和 Linux 启动器开发包 / macOS and Linux development launchers
 

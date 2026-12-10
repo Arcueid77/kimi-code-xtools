@@ -6,6 +6,7 @@ const words = {
     auto: '自动', on: '开启', off: '关闭', recommended: '恢复推荐设置', probe: '重新探测',
     disable: '全部关闭', explainRestart: '更改启动期功能后请重开客户端。', dependencies: '依赖',
     safe: '进入硬安全模式', export: '导出诊断', failedSafe: '请在客户端外运行 npm run desktop:safe -- on。',
+    failedSafeLauncher: '请从 XTools 启动入口传入 --safe。',
     localOnly: '已保存在客户端。维护后台恢复后可重新保存。',
     running: '运行中', disabled: '已关闭', unsupported: '不兼容', degraded: '降级运行',
     'dependency-disabled': '依赖已停用', superseded: '已有官方功能', failed: '启动失败', 'restart-required': '需要重启',
@@ -40,6 +41,7 @@ const words = {
     auto: 'Auto', on: 'On', off: 'Off', recommended: 'Restore recommended', probe: 'Run compatibility checks',
     disable: 'Turn all off', explainRestart: 'Reopen Desktop after changing startup features.', dependencies: 'Requires',
     safe: 'Enter hard safe mode', export: 'Export diagnostics', failedSafe: 'Run npm run desktop:safe -- on outside Desktop.',
+    failedSafeLauncher: 'Run the XTools launcher with --safe.',
     localOnly: 'Saved in this client. Save again when the helper reconnects.',
     running: 'Running', disabled: 'Disabled', unsupported: 'Unsupported', degraded: 'Degraded',
     'dependency-disabled': 'Dependency disabled', superseded: 'Superseded', failed: 'Failed', 'restart-required': 'Restart required',
@@ -169,7 +171,8 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     disable.textContent = copy.disable;
     safe.textContent = copy.safe;
     download.textContent = copy.export;
-    info.textContent = copy[note] ?? (!value.stored ? copy.localOnly : '');
+    info.textContent = copy[note === 'failedSafe' && value.boot.runtime ? 'failedSafeLauncher' : note] ??
+      (!value.stored ? copy.localOnly : '');
     for (const [id, { title, detail, mode }] of rows) {
       const meta = definitions.get(id);
       const status = value.states[id];
@@ -177,9 +180,12 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
       mode.setAttribute('aria-label', title.textContent);
       for (const option of mode.options) option.textContent = copy[option.value];
       mode.value = value.settings.features[id];
+      const launcherTerminal = id === 'remote.terminal' && value.boot.runtime;
+      mode.disabled = Boolean(launcherTerminal);
       const remove = id === 'remote.terminal' && value.boot.terminal && mode.value === 'off';
       const deps = meta.dependencies.map((dependency) => definitions.get(dependency).title[zh ? 0 : 1]).join(', ');
-      detail.textContent = [copy[status.state], copy[remove ? 'terminal-remove' : status.reason] ??
+      detail.textContent = [copy[launcherTerminal ? 'unsupported' : status.state],
+      copy[launcherTerminal ? 'runtime-terminal-unavailable' : remove ? 'terminal-remove' : status.reason] ??
         (status.state === 'restart-required' ? copy.explainRestart : ''),
       deps ? `${copy.dependencies} ${deps}` : ''].filter(Boolean).join(' · ');
     }

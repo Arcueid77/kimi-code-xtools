@@ -84,11 +84,11 @@ Windows 默认 Stable。Beta 通过 GitHub API 发现 `vX.Y.Z-beta.N` 预发布�
 
 ## 生命周期和 Hook
 
-`runtime-bootstrap.mjs` 统一处理启动快照、安全状态与挂载。Windows 从 `xtools.mjs` 进入，启动器加载包含同一套源码和样式的 bundle。Feature Manager 按依赖顺序探测和启动，按逆序清理，拒绝循环依赖。每个模块以 `defineFeature` 声明风险、依赖、启动策略、`probe` 与 `start`。注册 DOM、Store、计时器或连接时，把撤销操作交给对应 scope。
+`runtime-bootstrap.mjs` 统一处理启动快照、安全状态与挂载。Windows 安装版从 `xtools.mjs` 进入，Windows 便携模式、macOS 和 Linux 启动器使用同一套源码与样式打包的运行时。Feature Manager 按依赖顺序探测和启动，按逆序清理，拒绝循环依赖。每个模块以 `defineFeature` 声明风险、依赖、启动策略、`probe` 与 `start`。注册 DOM、Store、计时器或连接时，把撤销操作交给对应 scope。
 
 Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口。具名处理器按优先级匹配，异常回退到上游。处理器已转发的请求复用同一次回执。套接字区分观察和所有权，关闭只影响该功能拥有的连接。新增功能通过管理器注册，避免直接给这三个全局对象赋值。
 
-维护后台的控制入口和远控代理各有独立描述文件。关闭远控总开关后，维护后台继续处理与远控无关的诊断。Windows 的安全模式恢复官方入口并停止维护后台，启动器的安全模式停止注入并释放后台。
+远控代理、维护服务和恢复入口各有独立描述文件。关闭远控总开关后，维护后台继续处理与远控无关的诊断。Windows 安装版的硬安全模式恢复官方入口，启动器的安全模式停止注入。两种模式都会停止各自的维护进程和恢复入口。
 
 ## 兼容探测
 
@@ -97,15 +97,18 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 - 原生主机目录提供账号设备的明确标记时，会话适配让出路由和列表。官方设备接口保留自己的请求处理。维护者应为新增原生标记补充测试用例。
 - 管理面板从官方资源的导出表定位 Vue 工厂与 Checkbox、Button、Input 和 Menu。控件接口变化时，管理面板报告降级，原生工作区与会话行仍负责导航。
 - 启动器只对它启动且验证归属的回环调试端点附加。读取官方渲染资源生成控件清单。未找到运行时原生终端接入点时，该功能显示为不可用。
+- Windows 便携启动器核对监听进程、父进程、启动时间和 EXE 路径。目标安装已写入 XTools 入口时会提示切换模式。便携状态与安装版分开保存，便携模式使用手动替换升级。[Electron 启动参数](https://www.electronjs.org/docs/latest/api/command-line-switches) · [Windows 监听端口查询](https://learn.microsoft.com/en-us/powershell/module/nettcpip/get-nettcpconnection)
 - 额度快照和请求历史按当前账号与空间读取。已知 Token 与字段齐全的样本分别计数，原生通知覆盖通过当前运行时的通知状态与事件核对。
 
 ## 升级检查与恢复
 
-[正式 Release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)提供 Windows x64 安装包、macOS 和 Linux 的 arm64 与 x64 启动器开发包，以及 `update.json`。开发包状态和目标平台的桌面验收范围见[平台支持矩阵](support.md)。
+[正式 Release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)提供各平台发布包和 `update.json`。开发包状态和目标平台的桌面验收范围见[平台支持矩阵](support.md)。
 
 Windows 自动更新优先读取 `/releases/latest/download/update.json`，核对安装包的大小、SHA-256、标签和提交后，用独立进程安装。旧 Release 缺少清单时会使用 GitHub REST API，API 限流期间仍可手动和定时检查静态清单。运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。macOS 和 Linux 从发布页下载新版启动器替换，步骤见[安装与升级说明](installation.md)。
 
-打正式版本标签后，发布工作流从该提交构建 Windows 安装包和四种 macOS、Linux 启动器开发包。Windows 安装、修复、卸载和同版本更新检测通过后，工作流把全部平台包和 `update.json` 附到 Release 草稿，回读核对各附件的大小和摘要，再公开为最新版。清单记录仓库、Release ID、标签和标签提交，以及五个平台包的版本化下载地址、大小和 SHA-256。
+打正式版本标签后，发布工作流从该提交构建 Windows 安装包、Windows 便携包和四个 macOS/Linux 启动器开发包。校验通过后，工作流上传全部包和 `update.json`，回读核对附件大小和摘要，再公开为最新版。兼容旧安装器的 `assets` 保留原来五项，`windowsPortable` 记录便携包的版本化下载地址、大小和 SHA-256。
+
+维护子进程退出时，独立的本机恢复入口负责重启与健康检查，连续失败时逐步延长重试间隔。**设置 → 版本与维护 → 恢复后台** 可直接请求该入口，健康通过且更新接口可读后才重新启用 **检查更新**。最近 20 次退出时间、退出码、信号及恢复结果保存在维护目录的 `maintenance-recovery.json`。安全模式、卸载和安装交接期间，恢复入口会与维护进程一同停止。
 
 1. 运行 `npm run desktop:doctor` 核对启动入口、资源摘要、后台、补丁状态及 Hook 冲突。
 2. 在功能页重新探测，检查受限功能的原因。分别验证本地会话、远端列表、附件、搜索和终端。

@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { installWindowsDesktop, runDesktop } from '../scripts/desktop.mjs';
+import { liveSupervisor, stopSupervisor } from '../scripts/maintenance-supervisor.mjs';
 import { checkInterval, downloadRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease, releaseStatus,
   startReleaseMonitor } from '../scripts/release-updater.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
@@ -119,6 +120,8 @@ async function fixture(context) {
     return child;
   };
   context.after(async () => {
+    const supervisor = await liveSupervisor(base);
+    if (supervisor) await stopSupervisor(base, supervisor);
     const bridge = await liveBridge(base);
     if (bridge) {
       await bridgeRequest(bridge.endpoint, '/shutdown', 'POST').catch(() => {});
@@ -150,6 +153,21 @@ test('discovers a legacy Release and Windows package digest when the manifest is
   assert.deepEqual(result, { ...release, tag, asset: { url, size: 30, sha256 } });
   assert.deepEqual(lookups, [manifestUrl, legacyUrl]);
   assert.equal(await latestRelease(origin, { fetcher: withoutManifest(async () => Response.json({ prerelease: true })) }), null);
+});
+
+test('installer updates still accept the five schema-1 assets when a separate Windows portable package is published', async () => {
+  const tag = 'v1.2.0';
+  const commit = 'a'.repeat(40);
+  const manifest = updateManifest(tag, commit, Buffer.from('fixture installer'));
+  const name = `kimi-code-xtools-${tag}-windows-x64-portable.zip`;
+  manifest.windowsPortable = { ...manifest.assets[0], name,
+    url: `https://github.com/${origin.repository}/releases/download/${tag}/${name}` };
+  const result = await latestRelease(origin, { fetcher: async (url) => {
+    assert.equal(url, manifestUrl);
+    return Response.json(manifest);
+  } });
+  assert.equal(result.commit, commit);
+  assert.equal(result.asset.url, manifest.assets[0].url);
 });
 
 test('honors GitHub rate-limit headers and keeps other forbidden responses distinct', async () => {

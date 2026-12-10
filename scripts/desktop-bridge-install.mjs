@@ -10,10 +10,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { bridgeRequest, liveBridge, readHelperEndpoint, writeAtomic } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 import { windowsLoader, windowsStartup } from './windows-startup.mjs';
+import { liveSupervisor, stopSupervisor } from './maintenance-supervisor.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
-  'feature-settings.mjs', 'control-host.mjs', 'request-history.mjs', 'cli-import.mjs', 'workflow-services.mjs', 'session-timing.mjs'];
+  'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'request-history.mjs', 'cli-import.mjs', 'workflow-services.mjs', 'session-timing.mjs'];
 const helperSource = ['feature-config.mjs', 'request-metrics.mjs', 'workspace.mjs', 'remote-identity.mjs', 'secret-redaction.mjs'];
 
 export function isWindowsDesktop(renderer) {
@@ -68,9 +69,9 @@ async function stopBridge(base, endpoint) {
 }
 
 async function waitForBridge(base, matches = () => true) {
-  for (let tries = 0; tries < 60; tries += 1) {
+  for (let tries = 0; tries < 110; tries += 1) {
     const live = await liveBridge(base);
-    if (live && matches(live)) return live;
+    if (live && await matches(live)) return live;
     await delay(100);
   }
   throw new Error('XTools 后台未在规定时间内就绪。');
@@ -108,13 +109,14 @@ export async function installBridge({ base = profileDirectory(), startup = windo
   if (realpathSync(dependency) !== dependency) throw new Error('XTools 后台依赖目录指向其他位置。');
   cpSync(ws, dependency, { recursive: true, force: false });
 
-  const entry = join(helpers, 'control-host.mjs');
+  const entry = join(helpers, 'maintenance-supervisor.mjs');
   const { loader, contents } = windowsLoader(base, entry, revision);
   const oldLoader = await readFile(loader).catch((error) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
   const prior = await liveBridge(base);
+  const priorSupervisor = await liveSupervisor(base);
   let child;
   let retired = false;
   let registered = false;
@@ -127,8 +129,8 @@ export async function installBridge({ base = profileDirectory(), startup = windo
     }
     if (registered && !oldLoader) startup.unregister();
     if (child) {
-      const current = await readHelperEndpoint(base);
-      if (current?.pid === child.pid) await stopBridge(base, current);
+      const current = await liveSupervisor(base);
+      if (current?.pid === child.pid) await stopSupervisor(base, current);
       else if (child.exitCode === null) child.kill();
     }
     if ((retired || child) && oldLoader) {
@@ -138,14 +140,16 @@ export async function installBridge({ base = profileDirectory(), startup = windo
   }
 
   try {
-    if (prior?.health.build !== revision) {
-      if (prior) {
-        await stopBridge(base, prior.endpoint);
+    if (priorSupervisor?.build !== revision) {
+      if (priorSupervisor || prior) {
+        if (priorSupervisor) await stopSupervisor(base, priorSupervisor);
+        else await stopBridge(base, prior.endpoint);
         retired = true;
       }
       child = background(process.execPath, [entry, base, revision]);
-      await waitForBridge(base, ({ endpoint, health }) => endpoint.pid === child.pid && health.build === revision);
     }
+    await waitForBridge(base, async ({ health }) => health.build === revision &&
+      (await liveSupervisor(base))?.pid === (child?.pid ?? priorSupervisor?.pid));
     startup.register(loader);
     registered = true;
     await writeAtomic(loader, contents);
@@ -161,6 +165,8 @@ export async function installBridge({ base = profileDirectory(), startup = windo
 
 export async function uninstallBridge({ base = profileDirectory(), startup = windowsStartup } = {}) {
   startup.unregister();
+  const supervisor = await liveSupervisor(base);
+  if (supervisor) await stopSupervisor(base, supervisor);
   const current = await liveBridge(base);
   if (current) await stopBridge(base, current.endpoint);
 }

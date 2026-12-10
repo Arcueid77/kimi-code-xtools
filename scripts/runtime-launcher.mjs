@@ -6,15 +6,16 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
-import { connectCdp, createRuntimeAttachment, localDebuggerAddress } from './runtime-cdp.mjs';
-import { discoverKimi, ownsDebugPort } from './runtime-platform.mjs';
+import { connectCdp, createRuntimeAttachment, isRendererTarget, localDebuggerAddress } from './runtime-cdp.mjs';
+import { discoverKimi, ownsDebugPort, sameWindowsPath, verifyPortableEntry, windowsDebugIdentity, windowsDesktopRunning } from './runtime-platform.mjs';
+import { setWindowsShortcut } from './runtime-shortcuts.mjs';
 import { desktopInstances, kimiDirectory } from './remote-auth.mjs';
-import { startControlHost } from './control-host.mjs';
+import { startMaintenanceSupervisor } from './maintenance-supervisor.mjs';
 import { diagnosticsPath, isSafeMode, readFeatures, setSafeMode } from './feature-settings.mjs';
-import { acquireProcessLock, liveBridge, readJson, writeAtomic, writeJson } from './update-state.mjs';
+import { acquireProcessLock, inspectProcessLock, liveBridge, readJson, writeAtomic, writeJson } from './update-state.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const runtimeHome = () => join(homedir(), '.kimi-code-xtools', 'remote');
+const runtimeHome = (platform = process.platform) => join(homedir(), '.kimi-code-xtools', ...(platform === 'win32' ? ['portable', 'remote'] : ['remote']));
 const launchFile = (base) => join(base, 'runtime-instance.json');
 const lockFile = (base) => join(base, 'runtime.pid');
 const safeOpen = '请正常退出 Kimi Code，再从 XTools 启动入口重开。';
@@ -26,7 +27,9 @@ export function desktopEntry(executable) {
     'Categories=Development;', 'StartupNotify=true', ''].join('\n');
 }
 
-async function setDesktopEntry(wrapper, install) {
+async function setDesktopEntry(wrapper, install, app, startMenu) {
+  if (process.platform === 'win32') return setWindowsShortcut({ wrapper, app, install, startMenu });
+  if (startMenu) throw new Error('此开始菜单入口适用于 Windows。');
   if (process.platform !== 'linux') throw new Error('.desktop 入口适用于 Linux。');
   const folder = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'applications');
   const path = join(folder, 'kimi-code-xtools.desktop');
@@ -51,7 +54,8 @@ function reportLauncherError(message) {
 
 async function privateDirectory(base) {
   await mkdir(base, { recursive: true, mode: 0o700 });
-  if (await realpath(base) !== base) throw new Error('XTools 运行目录指向其他位置。');
+  const path = await realpath(base);
+  if (process.platform === 'win32' ? !sameWindowsPath(path, base) : path !== base) throw new Error('XTools 运行目录指向其他位置。');
   if (process.getuid && (await stat(base)).uid !== process.getuid()) throw new Error('XTools 运行目录不属于当前用户。');
   if (process.platform !== 'win32') await chmod(base, 0o700);
 }
@@ -68,7 +72,7 @@ async function loadBundle(path, previous) {
 
 function launchNative(app) {
   const child = spawn(app.file, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--enable-logging=stderr'],
-    { cwd: dirname(app.file), stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    { cwd: dirname(app.file), stdio: ['ignore', 'ignore', 'pipe'], detached: app.format === 'windows', windowsHide: true });
   const exited = new Promise((resolve) => { child.once('exit', resolve); child.once('error', resolve); });
   const debugUrl = new Promise((resolve, reject) => {
     let buffer = '';
@@ -95,18 +99,21 @@ async function waitUntil(urlPromise, maxMs) {
   } finally { timer.abort(); }
 }
 
-async function reuse(base, app, revision, owns, log) {
+async function reuse(base, app, revision, platform, owns, log) {
+  const portable = platform === 'win32';
   for (let attempt = 0; attempt < 24; attempt++) {
     if (await isSafeMode(base)) throw new Error('XTools 正处于安全模式。');
     const state = await readJson(launchFile(base));
-    const lock = Number(await readFile(lockFile(base), 'utf8').catch(() => ''));
+    const lock = portable ? await inspectProcessLock(lockFile(base)) : { state: 'active',
+      pid: Number(await readFile(lockFile(base), 'utf8').catch(() => '')) };
     const endpoint = localDebuggerAddress(state?.url);
-    if (state?.launcher === lock && endpoint && state.file === app.file && await owns(state.pid, Number(endpoint.port))) {
+    const same = portable ? sameWindowsPath(state?.file, app.file) : state?.file === app.file;
+    if (lock.state === 'active' && state?.launcher === lock.pid && endpoint && same &&
+        await owns(state.pid, Number(endpoint.port), platform, { ...state, address: endpoint.hostname })) {
       const cdp = await connectCdp(endpoint.href);
       try {
         const { targetInfos } = await cdp.call('Target.getTargets');
-        const target = targetInfos.find((value) => value.type === 'page' &&
-          /^app:\/\/renderer\/(?:index\.html|sessions\/[^/?]+)?(?:[?#]|$)/.test(value.url));
+        const target = targetInfos.find((value) => isRendererTarget(value, true));
         if (target) {
           const { sessionId } = await cdp.call('Target.attachToTarget', { targetId: target.targetId, flatten: true });
           await cdp.call('Page.bringToFront', undefined, sessionId).catch(() => {});
@@ -120,29 +127,33 @@ async function reuse(base, app, revision, owns, log) {
   throw new Error('已有 XTools 启动器正在运行，但无法确认可复用的客户端。' + safeOpen);
 }
 
-export async function launchRuntime({ app, base = runtimeHome(), bundlePath = join(root, 'dist', 'runtime.js'),
-  owns = ownsDebugPort, launch = launchNative, instances = () => desktopInstances(kimiDirectory()), log = console.log,
-  signal, tickMs = 1500 } = {}) {
+export async function launchRuntime({ app, platform = process.platform, base = runtimeHome(platform),
+  bundlePath = join(root, 'dist', 'runtime.js'), owns = ownsDebugPort, launch = launchNative,
+  instances = () => desktopInstances(kimiDirectory()), log = console.log, signal, tickMs = 1500 } = {}) {
+  const portable = platform === 'win32';
+  if (portable) await verifyPortableEntry(app);
   await privateDirectory(base);
   const bundleFile = await realpath(bundlePath);
   let bundle = await loadBundle(bundleFile);
   if (await isSafeMode(base)) throw new Error('XTools 正处于安全模式。用启动器的 --enable 恢复增强。');
   const release = await acquireProcessLock(lockFile(base));
-  if (!release) return reuse(base, app, bundle.revision, owns, log);
+  if (!release) return reuse(base, app, bundle.revision, platform, owns, log);
   let helper, processState, client, attachment;
   let reported;
   let hasRun = false;
   const ended = new AbortController();
   const stop = AbortSignal.any([ended.signal, ...(signal ? [signal] : [])]);
   async function startHelper() {
-    if ((await liveBridge(base))?.endpoint.pid === process.pid) return;
-    if (helper) await helper.close();
-    helper = await startControlHost({ stateDir: base, build: bundle.revision, monitorUpdates: false, applySafety() {} });
+    if (helper) return;
+    helper = await startMaintenanceSupervisor({ stateDir: base, build: bundle.revision, launcher: true });
     if (!helper) throw new Error('无法启动这个用户的 XTools 后台。');
+    if (!await helper.recover()) throw new Error('XTools 维护后台未就绪。');
   }
   const report = (message) => { if (reported !== message) { reported = message; log(message); } };
   try {
-    if ((await instances()).length) throw new Error('Kimi Code 已经在普通模式下运行。' + safeOpen);
+    if ((portable && await windowsDesktopRunning(app.file)) || (await instances()).length > 0) {
+      throw new Error('Kimi Code 已在运行，当前窗口没有本启动器验证的调试端口。' + safeOpen);
+    }
     await startHelper();
     stop.throwIfAborted();
     processState = launch(app);
@@ -150,8 +161,15 @@ export async function launchRuntime({ app, base = runtimeHome(), bundlePath = jo
     void processState.exited.then(() => ended.abort());
     const raw = await waitUntil(processState.debugUrl, 25_000);
     const url = localDebuggerAddress(raw);
-    if (!url || !await owns(pid, Number(url.port))) throw new Error('未能验证本机调试端点的进程归属。' + safeOpen);
-    await writeJson(launchFile(base), { launcher: process.pid, pid, file: app.file, url: url.href, revision: bundle.revision });
+    const port = Number(url?.port);
+    const owner = { launcher: process.pid, pid, file: app.file, address: url?.hostname };
+    const identity = portable && url ? await windowsDebugIdentity({ ...owner, port }) : null;
+    if (!url || (portable ? !identity : !await owns(pid, port, platform))) {
+      throw new Error('未能验证本机调试端点的进程归属。' + safeOpen);
+    }
+    stop.throwIfAborted();
+    const record = { ...owner, url: url.href, started: identity?.started, revision: bundle.revision };
+    await writeJson(launchFile(base), record);
     while (!stop.aborted) {
       if (await isSafeMode(base)) { report('XTools 已停止增强，官方 Kimi Code 可继续运行。'); break; }
       try {
@@ -159,17 +177,18 @@ export async function launchRuntime({ app, base = runtimeHome(), bundlePath = jo
         const next = await loadBundle(bundleFile, bundle).catch(() => bundle);
         if (next !== bundle) {
           bundle = next;
-          await writeJson(launchFile(base), { launcher: process.pid, pid, file: app.file, url: url.href, revision: bundle.revision });
+          await writeJson(launchFile(base), { ...record, revision: bundle.revision });
         }
         if (!client?.open) {
-          if (!await owns(pid, Number(url.port))) throw new Error('调试端点已丢失。' + safeOpen);
+          if (portable) await verifyPortableEntry(app);
+          if (!await owns(pid, port, platform, record)) throw new Error('调试端点已丢失。' + safeOpen);
           client?.close();
           client = await connectCdp(url.href);
           attachment = createRuntimeAttachment(client);
         }
         const preferences = await readFeatures(base);
-        const states = await attachment.update(bundle.content, { revision: bundle.revision, desktopVersion: app.version,
-          runtime: true, terminal: false, settings: preferences.settings });
+        const states = await attachment.update(bundle.content, { revision: bundle.revision, desktopVersion: app.version ?? identity?.version,
+          runtime: true, portable, terminal: false, settings: preferences.settings });
         if (states.some((state) => state.phase === 'running')) {
           hasRun = true;
           report('Kimi Code 已加载 XTools ' + bundle.revision.slice(0, 8) + '。');
@@ -208,22 +227,24 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const app = take('--app');
     const bundle = take('--bundle') ?? join(root, 'dist', 'runtime.js');
     wrapper = take('--wrapper');
-    if (values.length > 1 || values.some((arg) => !['--enable', '--safe', '--status', '--verify-package', '--inspect', '--desktop-entry', '--remove-desktop-entry'].includes(arg))) {
-      throw new Error('用法：runtime-launcher [--app 路径] [--bundle 文件] [--enable | --safe | --status | --inspect | --desktop-entry | --remove-desktop-entry]');
+    const shortcut = values[0]?.match(/^--(remove-)?(desktop|start-menu)-entry$/);
+    if (values.length > 1 || (values.length && !shortcut && !['--enable', '--safe', '--status', '--verify-package', '--inspect'].includes(values[0]))) {
+      throw new Error('用法：runtime-launcher [--app 路径] [--bundle 文件] [--enable | --safe | --status | --inspect | --[remove-]desktop-entry | --[remove-]start-menu-entry]');
     }
     const base = runtimeHome();
     if (values.includes('--verify-package')) {
       const data = await loadBundle(bundle);
       console.log(JSON.stringify({ revision: data.revision, platform: process.platform, arch: process.arch }));
-    } else if (values.includes('--desktop-entry') || values.includes('--remove-desktop-entry')) {
-      console.log(await setDesktopEntry(wrapper, values.includes('--desktop-entry')));
+    } else if (shortcut) {
+      console.log(await setDesktopEntry(wrapper, !shortcut[1], app, shortcut[2] === 'start-menu'));
     } else if (values.includes('--safe') || values.includes('--enable')) {
       await privateDirectory(base);
       await setSafeMode(base, values.includes('--safe'));
       if (values.includes('--enable')) console.log('安全模式已关闭，从 XTools 启动入口重新打开客户端后生效。');
     } else if (values.includes('--status')) {
       const [state, diagnostics, helper] = await Promise.all([readJson(launchFile(base)), readJson(diagnosticsPath(base)), liveBridge(base)]);
-      console.log(JSON.stringify({ safe: await isSafeMode(base), launcher: state?.revision, renderer: diagnostics?.revision,
+      const renderer = state && helper && diagnostics?.revision === state.revision ? diagnostics.revision : undefined;
+      console.log(JSON.stringify({ safe: await isSafeMode(base), launcher: state?.revision, renderer,
         desktopVersion: diagnostics?.desktopVersion, helperReady: Boolean(helper) }));
     } else {
       const installation = await discoverKimi({ app });

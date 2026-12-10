@@ -6,19 +6,21 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { buildRuntime } from './build-runtime.mjs';
+import { windowsNode } from './package-windows.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const run = promisify(execFile);
 const require = createRequire(import.meta.url);
 export const runtimeNodeVersion = '24.23.0';
 const officialArchives = {
+  'win32-x64': windowsNode.zipSha256,
   'darwin-x64': '8013a7c72370838f725c1bd38ca6929b80c55feec57a0503b0eae0ed979558b0',
   'darwin-arm64': '4826b81554389e505b393282725544a0dbf3604701d6a1f3701810632200c017',
   'linux-x64': '2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369',
   'linux-arm64': '2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b',
 };
-const scripts = ['control-host.mjs', 'cli-import.mjs', 'feature-settings.mjs', 'native-ui.mjs', 'release-updater.mjs', 'remote-auth.mjs',
-  'remote-bridge.mjs', 'repair-state.mjs', 'request-history.mjs', 'runtime-cdp.mjs', 'runtime-launcher.mjs', 'runtime-platform.mjs',
+const scripts = ['control-host.mjs', 'maintenance-supervisor.mjs', 'cli-import.mjs', 'feature-settings.mjs', 'native-ui.mjs', 'release-updater.mjs', 'remote-auth.mjs',
+  'remote-bridge.mjs', 'repair-state.mjs', 'request-history.mjs', 'runtime-cdp.mjs', 'runtime-launcher.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs',
   'update-state.mjs', 'workflow-services.mjs', 'session-timing.mjs'];
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -61,6 +63,20 @@ const launcher = (relative) => [
   '',
 ].join('\n');
 
+const windowsLauncher = [
+  '@echo off',
+  'setlocal',
+  'set "NODE_OPTIONS="',
+  'set "NODE_PATH="',
+  'set "ELECTRON_RUN_AS_NODE="',
+  'chcp 65001 > nul',
+  '"%~dp0runtime\\bin\\node.exe" "%~dp0payload\\scripts\\runtime-launcher.mjs" --bundle "%~dp0runtime\\runtime.js" --wrapper "%~f0" %*',
+  'set "XTOOLS_LAUNCH_EXIT=%ERRORLEVEL%"',
+  'if not "%XTOOLS_LAUNCH_EXIT%"=="0" pause',
+  'exit /b %XTOOLS_LAUNCH_EXIT%',
+  '',
+].join('\r\n');
+
 function plist(version, arch) {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -86,6 +102,8 @@ export async function packageRuntime({ archive, output, platform = process.platf
   const target = platform + '-' + arch;
   const checksum = officialArchives[target];
   if (!checksum || (!assembleOnly && (platform !== process.platform || arch !== process.arch))) throw new Error('Build on the target platform or use unsigned assembly mode.');
+  const windows = platform === 'win32';
+  if (windows && assembleOnly) throw new Error('Build the portable launcher on Windows x64.');
   if (assembleOnly && (signingIdentity || notaryProfile)) throw new Error('Sign and notarize on the target macOS platform.');
   if ((signingIdentity || notaryProfile) && platform !== 'darwin') throw new Error('Signing flags apply to the macOS launcher.');
   if (notaryProfile && !signingIdentity) throw new Error('Notarization requires a Developer ID identity.');
@@ -101,14 +119,16 @@ export async function packageRuntime({ archive, output, platform = process.platf
   const content = mac ? join(app, 'Contents', 'Resources') : app;
   const runtime = join(content, 'runtime');
   const payload = join(content, 'payload');
-  const node = join(runtime, 'bin', 'node');
+  const nodeFile = windows ? 'node.exe' : 'bin/node';
+  const node = join(runtime, 'bin', windows ? 'node.exe' : 'node');
   await mkdir(join(runtime, 'bin'), { recursive: true });
   await mkdir(join(payload, 'scripts'), { recursive: true });
 
-  const official = 'node-v' + runtimeNodeVersion + '-' + target;
-  await run(tar, ['-xf', nodeArchive, '-C', work, official + '/bin/node', official + '/LICENSE']);
-  await cp(join(work, official, 'bin', 'node'), node);
+  const official = 'node-v' + runtimeNodeVersion + '-' + (windows ? 'win-x64' : target);
+  await run(tar, ['-xf', nodeArchive, '-C', work, official + '/' + nodeFile, official + '/LICENSE'], { windowsHide: true });
+  await cp(join(work, official, nodeFile), node);
   await cp(join(work, official, 'LICENSE'), join(runtime, 'NODE-LICENSE'));
+  if (windows && hash(await readFile(node)) !== windowsNode.sha256) throw new Error('Bundled node.exe checksum did not match.');
   if (!assembleOnly) {
     const versionCheck = await run(node, ['--version']);
     if (versionCheck.stdout.trim() !== 'v' + runtimeNodeVersion) throw new Error('Unexpected bundled Node version.');
@@ -122,7 +142,17 @@ export async function packageRuntime({ archive, output, platform = process.platf
   const bundle = join(runtime, 'runtime.js');
   await buildRuntime(bundle);
   const revision = hash(await readFile(bundle)).slice(0, 16);
-  if (mac) {
+  if (windows) {
+    await writeFile(join(app, 'Launch.cmd'), windowsLauncher);
+    await writeFile(join(app, 'START.txt'), [
+      '先正常退出 Kimi Code Desktop，再双击 Launch.cmd。便携启动器不修改官方安装目录。',
+      '使用 Launch.cmd --safe 暂停增强，用 Launch.cmd --enable 恢复。',
+      '',
+      'Quit Kimi Code Desktop, then open Launch.cmd. The portable launcher leaves the official installation files intact.',
+      'Run Launch.cmd --safe to disable the enhancement and Launch.cmd --enable to re-enable it.',
+      '',
+    ].join('\r\n'), 'utf8');
+  } else if (mac) {
     const binaries = join(app, 'Contents', 'MacOS');
     await mkdir(binaries);
     await writeFile(join(binaries, 'Kimi XTools'), launcher('../Resources'), { mode: 0o755 });
@@ -143,9 +173,10 @@ export async function packageRuntime({ archive, output, platform = process.platf
     await run(node, ['--version']);
   }
 
-  const artifact = join(destination, 'kimi-code-xtools-dev-' + target + '-' + revision + (mac ? '.zip' : '.tar.gz'));
+  const artifact = join(destination, 'kimi-code-xtools-dev-' + target + '-' + revision + (mac || windows ? '.zip' : '.tar.gz'));
   if (await stat(artifact).catch(() => null)) throw new Error('Artifact already exists: ' + artifact);
   if (assembleOnly) await portableArchive(work, app, artifact, mac);
+  else if (windows) await run(tar, ['-acf', artifact, '-C', work, basename(app)], { windowsHide: true, timeout: 120_000 });
   else if (mac) {
     await run('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, artifact]);
     if (notaryProfile) {
@@ -164,7 +195,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     const [archive, output = 'dist', flag, target] = process.argv.slice(2);
     if (!archive || (flag && (flag !== '--assemble-target' || !officialArchives[target]))) {
-      throw new Error('Usage: npm run runtime:package -- <official Node tar.xz> [output directory] [--assemble-target darwin-arm64]');
+      throw new Error('Usage: npm run runtime:package -- <official Node archive> [output directory] [--assemble-target darwin-arm64]');
     }
     const [platform, arch] = target ? target.split('-') : [process.platform, process.arch];
     console.log(JSON.stringify(await packageRuntime({ archive, output, platform, arch, assembleOnly: Boolean(target) })));

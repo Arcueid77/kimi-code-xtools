@@ -2,11 +2,12 @@ import { execFile } from 'node:child_process';
 import { access, readFile, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 const macNames = ['Kimi Code.app', 'Kimi Code Canary.app', 'Kimi Code Preview.app'];
+const windowsNames = ['Kimi Code', 'Kimi Code Canary', 'Kimi Code Preview'];
 const linuxImage = /^kimi[ -]code(?:[ -].+)?\.AppImage$/i;
 const linuxLocations = ['/opt/Kimi Code/kimi-code', '/opt/Kimi Code Canary/kimi-code-canary', '/usr/lib/kimi-code/kimi-code',
   '/usr/lib/kimi-code-desktop/kimi-code', '/usr/local/lib/kimi-code/kimi-code'];
@@ -35,8 +36,61 @@ async function macApp(bundle) {
   return file ? { file, bundle, version, format: 'app' } : null;
 }
 
-export async function discoverKimi({ app, platform = process.platform, home = homedir(), locations = linuxLocations } = {}) {
+export function sameWindowsPath(first, second) {
+  const key = (path) => path.replaceAll('/', '\\').toLowerCase();
+  return typeof first === 'string' && typeof second === 'string' && key(first) === key(second);
+}
+
+export function windowsPowerShell(script, { env = process.env, timeout = 8_000 } = {}) {
+  return execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+    Buffer.from("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ErrorActionPreference = 'Stop';\n" + script, 'utf16le').toString('base64')],
+  { env, timeout, windowsHide: true, maxBuffer: 512 * 1024 });
+}
+
+async function windowsRenderer(file) {
+  const directory = join(dirname(file), 'resources', 'desktop-dist');
+  const index = join(directory, 'index.html');
+  if (!sameWindowsPath(await realpath(index), index)) throw new Error('Kimi Code 渲染入口指向其他位置。');
+  const info = await stat(index);
+  if (!info.isFile() || info.size > 1024 * 1024) throw new Error('Kimi Code 渲染入口无效。');
+  return readFile(index, 'utf8');
+}
+
+function patchedRenderer(html) {
+  return /<!--\s*kimi-code-xtools:|id=["']xtools-bootstrap["']|(?:src|href)=["'][^"']*(?:\/kimi-code-xtools\/|\/assets\/kimi-code-xtools-terminal-)/i.test(html);
+}
+
+export async function verifyPortableEntry(app) {
+  const html = await windowsRenderer(app.file);
+  if (patchedRenderer(html)) {
+    throw new Error('目标客户端已安装 XTools 入口补丁。请使用安装模式，或运行 Uninstall.cmd 后再用便携启动器。');
+  }
+  if (!/<title>\s*Kimi Code(?: (?:Canary|Preview))?\s*<\/title>/i.test(html) ||
+      !/<script\b[^>]*\bsrc=["']\/assets\/main-[\w.-]+\.js["']/i.test(html)) {
+    throw new Error('找不到可识别的 Kimi Code Desktop 渲染入口。');
+  }
+}
+
+async function windowsApp(supplied, env) {
+  const roots = [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs'), env.ProgramW6432, env.ProgramFiles].filter(Boolean);
+  const inDirectory = (directory) => windowsNames.map((name) => join(directory, name + '.exe'));
+  const paths = supplied ? (/\.exe$/i.test(supplied) ? [supplied] : inDirectory(supplied))
+    : windowsNames.flatMap((name) => roots.flatMap((root) => inDirectory(join(root, name))));
+  for (const path of new Set(paths)) {
+    const file = await executable(path);
+    if (!file || !/\.exe$/i.test(file)) continue;
+    const html = await windowsRenderer(file).catch(() => null);
+    if (html && (patchedRenderer(html) || /<title>\s*Kimi Code(?: (?:Canary|Preview))?\s*<\/title>/i.test(html))) {
+      return { file, format: 'windows' };
+    }
+  }
+  throw new Error('找不到 Windows Kimi Code Desktop。用 --app 指定客户端 EXE 或安装目录。');
+}
+
+export async function discoverKimi({ app, platform = process.platform, home = homedir(), locations = linuxLocations,
+  env = process.env } = {}) {
   const supplied = app ? resolve(app) : undefined;
+  if (platform === 'win32') return windowsApp(supplied, env);
   if (platform === 'darwin') {
     const apps = supplied ? [supplied] : macNames.flatMap((name) => ['/Applications', join(home, 'Applications')].map((dir) => join(dir, name)));
     for (const bundle of apps) {
@@ -65,11 +119,54 @@ export async function discoverKimi({ app, platform = process.platform, home = ho
       if (images.length === 1) return { file: images[0], format: 'appimage' };
       if (images.length > 1) throw new Error('找到多个 Kimi Code AppImage。用 --app 指定要打开的文件。');
     }
-  } else {
-    throw new Error('Windows 请使用现有 XTools 安装方式。');
   }
   throw new Error(platform === 'darwin' ? '找不到官方 Kimi Code.app。用 --app 指定应用路径。' :
     '找不到官方 Kimi Code。用 --app 指定 AppImage 或桌面客户端二进制。');
+}
+
+export async function windowsDesktopRunning(file) {
+  const { stdout } = await windowsPowerShell(`
+    $session = (Get-Process -Id $PID).SessionId
+    [Console]::Write([int][bool](Get-Process | Where-Object {
+      $_.SessionId -eq $session -and $_.ProcessName -eq $env:XTOOLS_DESKTOP_IMAGE -and
+        (!$_.Path -or $_.Path -eq $env:XTOOLS_DESKTOP_PATH)
+    } | Select-Object -First 1))
+  `, { env: { ...process.env, XTOOLS_DESKTOP_IMAGE: basename(file).replace(/\.exe$/i, ''), XTOOLS_DESKTOP_PATH: file } });
+  if (!/^[01]$/.test(stdout)) throw new Error('无法确认 Kimi Code 客户端进程状态。');
+  return stdout === '1';
+}
+
+export function windowsListenerIdentity(snapshot, expected) {
+  if (!snapshot || snapshot.pid !== expected.pid || snapshot.parent !== expected.launcher ||
+      !sameWindowsPath(snapshot.file, expected.file) || !/^\d{17,19}$/.test(snapshot.started) ||
+      (expected.started && snapshot.started !== expected.started) || !Array.isArray(snapshot.listeners)) return null;
+  const address = expected.address === '[::1]' ? '::1' : expected.address;
+  const local = new Set(['127.0.0.1', '::1']);
+  if (!local.has(address) || !snapshot.listeners.some((item) => item.address === address) ||
+      snapshot.listeners.some(({ pid, address, port }) => pid !== expected.pid || !local.has(address) || port !== expected.port)) return null;
+  return { started: snapshot.started, version: typeof snapshot.version === 'string' ? snapshot.version : undefined };
+}
+
+export async function windowsDebugIdentity(expected) {
+  const { pid, port, launcher } = expected;
+  if (![pid, port, launcher].every((value) => Number.isSafeInteger(value) && value > 0) || port > 65535) return null;
+  const result = await windowsPowerShell(`
+    $before = Get-Process -Id ${pid}
+    $started = $before.StartTime.ToUniversalTime().Ticks.ToString()
+    $ancestry = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}'
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort ${port} | ForEach-Object {
+      @{pid=[int]$_.OwningProcess; address=$_.LocalAddress; port=[int]$_.LocalPort}
+    })
+    $after = Get-Process -Id ${pid}
+    if ($after.StartTime.ToUniversalTime().Ticks.ToString() -ne $started) { throw 'Process changed during verification' }
+    @{
+      pid=[int]$after.Id; parent=[int]$ancestry.ParentProcessId; file=$after.Path; started=$started;
+      version=$after.ProductVersion; listeners=$listeners
+    } | ConvertTo-Json -Depth 3 -Compress
+  `).catch(() => null);
+  if (!result) return null;
+  try { return windowsListenerIdentity(JSON.parse(result.stdout), expected); }
+  catch { return null; }
 }
 
 async function descendants(root) {
@@ -91,8 +188,9 @@ export function linuxDebugSockets(tables, port) {
   return listeners.map((fields) => 'socket:[' + fields[9] + ']');
 }
 
-export async function ownsDebugPort(pid, port, platform = process.platform) {
+export async function ownsDebugPort(pid, port, platform = process.platform, owner) {
   if (!Number.isInteger(pid) || pid < 1 || !Number.isInteger(port) || port < 1 || port > 65535) return false;
+  if (platform === 'win32') return Boolean(owner?.started && await windowsDebugIdentity({ ...owner, pid, port }));
   const pids = await descendants(pid).catch(() => []);
   if (!pids.length) return false;
   if (platform === 'darwin') {

@@ -69,11 +69,11 @@ function combineRecords(oldItems, newItems, key = 'id') {
 
 export function createRemoteAdapter(window, {
   patches = createPatchManager(window), observeFrame = () => {}, onChange = () => {},
-  onCapability = () => {}, onStatus = () => {}, onSessionsClosed = () => {}, legacy = false,
+  onCapability = () => {}, onStatus = () => {}, onSessionsClosed = () => {}, legacy = false, portable = false,
 } = {}) {
   const nativeFetch = patches.fetch;
-  const transport = createLocalClient(window, nativeFetch, 'endpoint.json');
-  const control = createControlClient(window, nativeFetch, () => core && transport);
+  const transport = createLocalClient(window, nativeFetch, 'endpoint.json', portable);
+  const control = createControlClient(window, nativeFetch, () => core && transport, portable);
   const localSockets = new Set();
   const connections = new Set();
   const pages = new Map();

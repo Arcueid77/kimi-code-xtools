@@ -29,7 +29,7 @@ async function applySafetyEntry(stateDir) {
 
 export async function startControlHost({
   stateDir = bridgeDirectory(), build, monitorUpdates = true, startBridge = startRemoteBridge,
-  applySafety = applySafetyEntry, updateWorker = launchUpdateWorker,
+  applySafety = applySafetyEntry, updateWorker = launchUpdateWorker, installerUpdates = true,
   loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true }),
   cliImportOptions, workflowOptions, timingHome = kimiDirectory(),
 } = {}) {
@@ -79,7 +79,7 @@ export async function startControlHost({
         return json(res, 200, { stopping: true });
       }
       if (req.url === '/health' && req.method === 'GET') return json(res, 200, {
-        version: bridgeVersion, build, rendererAt, releaseUpdates: monitorUpdates, remoteActive: Boolean(remote), featureManagement: true,
+        version: bridgeVersion, build, rendererAt, releaseUpdates: installerUpdates && monitorUpdates, remoteActive: Boolean(remote), featureManagement: true,
       });
       if (await isSafeMode(stateDir)) {
         res.once('finish', () => { void close(); });
@@ -202,6 +202,9 @@ export async function startControlHost({
         });
         return json(res, 200, { safe: true });
       }
+      if (!installerUpdates && /^\/updates(?:[/?]|$)/.test(req.url ?? '')) {
+        return req.method === 'GET' ? json(res, 200, { configured: false }) : json(res, 409, { error: 'update-unconfigured' });
+      }
       if (await handleUpdateRequest(req, res, stateDir, build, updateWorker)) return;
       return json(res, 404, { error: 'unknown-control-route' });
     } catch {
@@ -234,7 +237,7 @@ export async function startControlHost({
     });
     const endpoint = { version: bridgeVersion, port: server.address().port, secret, pid: process.pid, kind: 'control' };
     await writeJson(endpointFile, endpoint);
-    stopUpdates = monitorUpdates ? startReleaseMonitor(stateDir) : () => {};
+    stopUpdates = installerUpdates && monitorUpdates ? startReleaseMonitor(stateDir) : () => {};
     guard = setInterval(async () => {
       try {
         if (await isSafeMode(stateDir)) return void close();
@@ -255,8 +258,10 @@ export async function startControlHost({
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
-    const [stateDir, build] = process.argv.slice(2);
-    const host = await startControlHost({ stateDir, build, monitorUpdates: process.platform === 'win32' });
+    const [stateDir, build, mode] = process.argv.slice(2);
+    const launcher = mode === '--launcher';
+    const host = await startControlHost({ stateDir, build, monitorUpdates: !launcher && process.platform === 'win32',
+      installerUpdates: !launcher, ...(launcher ? { async applySafety() {} } : {}) });
     if (host) for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void host.close(); });
   } catch {
     process.exitCode = 1;

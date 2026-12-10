@@ -16,7 +16,7 @@ import { installProjectHandoff, projectCopyTargets } from './project-handoff.mjs
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createFeatureManager, createScope, defineFeature } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
-import { exportSettings, featureDefinitions, featurePreset, importSettings, normalizeFeatures,
+import { exportSettings, featureDefinitions, featurePreset, featureStorageKey, importSettings, normalizeFeatures,
   portableBookmarkAnchors, setFeatureMode, workflowOptions } from './feature-config.mjs';
 import { kapOrigin, localKap, readSafetyMarker } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
@@ -89,7 +89,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   const document = window.document;
   const lifecycle = createScope();
   const renderers = new Map();
-  const featureKey = 'kimi-code-xtools.features.v1';
+  const featureKey = featureStorageKey(boot.portable);
   let settings = initial;
   let manager;
   let stored = true;
@@ -175,7 +175,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   // The native app can connect before the helper's settings request resolves.
   if (['metrics.generation', 'metrics.requests'].some((id) => initial.features[id] !== 'off')) observeLocalMetrics();
   lifecycle.own(() => localMetrics?.());
-  const remote = createRemoteAdapter(window, { patches, observeFrame: metricsFeed.observe, onChange: schedule,
+  const remote = createRemoteAdapter(window, { patches, observeFrame: metricsFeed.observe, onChange: schedule, portable: boot.portable,
     onCapability: () => { void manager?.inspect(); },
     onStatus: () => { void manager?.inspect(); },
     onSessionsClosed: clearNativeRemoteState,
@@ -1425,7 +1425,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         lastReport = current;
       }
     } catch {
-      if (started && await readSafetyMarker(window, patches.fetch)) await close();
+      if (started && await readSafetyMarker(window, patches.fetch, boot.portable)) await close();
     }
   }
 

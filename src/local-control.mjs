@@ -33,19 +33,21 @@ export async function localKap(window, fetch, path, { body, signal, timeout = 12
   return envelope.data;
 }
 
-export async function readSafetyMarker(window, fetch) {
+const xtoolsDirectory = (portable) => portable ? '.kimi-code-xtools/portable' : '.kimi-code-xtools';
+
+export async function readSafetyMarker(window, fetch, portable = false) {
   const origin = kapOrigin(window);
   if (!origin) return false;
   const params = { headers: nativeHeaders(window), signal: AbortSignal.timeout(1200), cache: 'no-store' };
   try {
     const home = (await (await fetch(origin + '/api/v1/fs:home', params)).json()).data?.home;
     if (typeof home !== 'string') return false;
-    const path = `${home.replace(/[\\/]+$/, '')}/.kimi-code-xtools/disabled`;
+    const path = `${home.replace(/[\\/]+$/, '')}/${xtoolsDirectory(portable)}/disabled`;
     return (await fetch(`${origin}/api/v1/fs:content?${new URLSearchParams({ path })}`, params)).ok;
   } catch { return false; }
 }
 
-export function createLocalClient(window, fetch, filename) {
+export function createLocalClient(window, fetch, filename, portable = false) {
   let endpoint;
   let expires = 0;
   let request;
@@ -57,7 +59,7 @@ export function createLocalClient(window, fetch, filename) {
     const params = { headers: nativeHeaders(window), signal: AbortSignal.timeout(1800), cache: 'no-store' };
     const home = (await (await fetch(origin + '/api/v1/fs:home', params)).json()).data?.home;
     if (typeof home !== 'string' || !home) throw new Error('desktop-unavailable');
-    const file = `${home.replace(/[\\/]+$/, '')}/.kimi-code-xtools/remote/${filename}`;
+    const file = `${home.replace(/[\\/]+$/, '')}/${xtoolsDirectory(portable)}/remote/${filename}`;
     const response = await fetch(`${origin}/api/v1/fs:content?${new URLSearchParams({ path: file })}`, params);
     if (!response.ok) throw new Error('bridge-unavailable');
     const config = await response.json();
@@ -91,10 +93,12 @@ export function createLocalClient(window, fetch, filename) {
     async request(path, init = {}) {
       const value = await manifest();
       try {
-        return await fetch(value.url + path, {
+        const response = await fetch(value.url + path, {
           ...init, cache: 'no-store', signal: init.signal ?? AbortSignal.timeout(12_000),
           headers: { ...init.headers, authorization: `Bearer ${value.secret}` },
         });
+        if (response.status === 401 && endpoint === value) expires = 0;
+        return response;
       } catch (error) {
         if (endpoint === value) expires = 0;
         throw error;
@@ -103,8 +107,9 @@ export function createLocalClient(window, fetch, filename) {
   };
 }
 
-export function createControlClient(window, fetch, legacy) {
-  const client = createLocalClient(window, fetch, 'control.json');
+export function createControlClient(window, fetch, legacy, portable = false) {
+  const client = createLocalClient(window, fetch, 'control.json', portable);
+  const recovery = createLocalClient(window, fetch, 'recovery.json', portable);
   async function query(path, body, fallback = false, signal, timeout = 12_000) {
     const init = body === undefined ? {} : {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -120,6 +125,12 @@ export function createControlClient(window, fetch, legacy) {
     const value = await response.json();
     if (!response.ok) throw new Error(value.error ?? 'control-unavailable');
     return value;
+  }
+  async function recover(path, method) {
+    const response = await recovery.request(path, { method, signal: AbortSignal.timeout(method === 'POST' ? 12_000 : 2_500) });
+    const result = await response.json();
+    if (!response.ok || typeof result?.healthy !== 'boolean') throw new Error('recovery-unavailable');
+    return result;
   }
   return {
     settings: () => query('/features'),
@@ -137,6 +148,12 @@ export function createControlClient(window, fetch, legacy) {
     appearance: (kind, signal) => query('/workflow/' + kind, undefined, false, signal),
     workflowAction: (family, action, input, signal) => query('/workflow/' + family + '/' + action, input ?? {}, false, signal, 24_000),
     safe: () => query('/features/safe', {}),
+    maintenanceStatus: () => recover('/recovery', 'GET'),
+    async recoverMaintenance() {
+      const status = await recover('/recover', 'POST');
+      if (status.healthy) { client.clear(); legacy?.()?.clear(); }
+      return status;
+    },
     releaseStatus: (repair) => query(repair ? `/updates?${new URLSearchParams({ repair })}` : '/updates', undefined, true),
     checkForUpdate: () => query('/updates/check', {}, true),
     installUpdate: () => query('/updates/install', {}, true),

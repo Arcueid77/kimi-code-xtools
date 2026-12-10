@@ -14,6 +14,7 @@ const node = {
   zipSha256: '7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772',
   sha256: '1a86b01b32f129527aaf4226c334a8f75a0d318fd021c9f05112f3b8bac08c25',
 };
+export { node as windowsNode };
 
 const launchers = { 'Install.cmd': 'install', 'Repair.cmd': 'repair', 'Uninstall.cmd': 'uninstall' };
 const launcher = (action) => [

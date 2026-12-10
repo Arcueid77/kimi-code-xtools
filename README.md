@@ -2,13 +2,56 @@
 
 简体中文 · [English](README.en.md)
 
-Kimi Code Desktop 的增强工具箱，提供多主机工作台、运行诊断和会话效率工具。
+**Kimi Code Desktop 的开源增强工具箱。** 单机即可看实时 TPS、首响应和缓存命中率，追踪缓存骤降、上下文压缩、5 小时与每周额度曲线。也能搜索 Git Diff 和历史正文，插入提示词片段，导入本机 CLI 会话。使用多台电脑时，可从同一客户端继续远端会话并查看跨设备待处理。
 
-**[下载 XTools](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)**。当前正式 Release 提供 Windows x64 安装包、macOS 和 Linux 的 arm64 与 x64 启动器开发包，以及更新清单 `update.json`。
+**[下载 XTools](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [选择安装方式](docs/installation.md) · [平台支持](docs/support.md) · [更新记录](CHANGELOG.md)
 
-[安装与升级说明](docs/installation.md) · [平台支持矩阵](docs/support.md) · [更新记录](CHANGELOG.md)
+> **本机运行，MIT 开源可审计。** XTools 在本机处理诊断、搜索和交接准备，不向第三方服务上传对话正文或账号凭据。
+>
+> **Windows 便携启动器** 解压后运行 `Launch.cmd`，无需管理员权限，保留官方安装文件。**Windows 双击安装版** 支持原生远程终端和客户端升级后修复，可用 `Uninstall.cmd` 还原官方入口，或用 `npm run desktop:safe -- on` 进入硬安全模式。macOS 和 Linux 启动器保留官方应用包。
 
-![XTools 工作区与远程主机侧栏](docs/images/xtools-overview.png)
+## 功能实拍
+
+以下界面来自运行中的 Kimi Code Desktop，使用隔离会话和模拟样本。点击图片可查看原图。
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>生成速度与提示词片段</strong><br>
+      生成中看 ≈ TPS，完成后悬停查看实测 TPS、首响应和缓存命中率。从输入框旁插入常用片段。<br>
+      <a href="docs/images/composer-tps-prompts.png"><img src="docs/images/composer-tps-prompts.png" alt="Kimi Code 输入框的生成速度浮层与提示词入口" width="520"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>额度曲线和上下文</strong><br>
+      在概览查看 5 小时与每周额度曲线、原生上下文估算和按模型的活动热力图。<br>
+      <a href="docs/images/usage-overview.png"><img src="docs/images/usage-overview.png" alt="上下文构成、两条额度消耗曲线和按模型活动热力图" width="520"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>请求与错误</strong><br>
+      从请求列表定位缓存骤降、冷缓存写入和上下文压缩。请求和返回模型均有记录时，也会标出差异。<br>
+      <a href="docs/images/request-anomalies.png"><img src="docs/images/request-anomalies.png" alt="请求列表中的缓存骤降、上下文压缩、冷缓存写入和模型不一致标记" width="520"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>Git Diff 与本机正文搜索</strong><br>
+      用 Ctrl+F 查找新增行、删除行和上下文。从本机正文命中跳回对应的消息或代码块。<br>
+      <a href="docs/images/diff-history-search.png"><img src="docs/images/diff-history-search.png" alt="左侧会话代码块和右侧 Git Diff 同时突出显示匹配内容" width="520"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>多主机与待处理</strong><br>
+      从侧栏展开远端项目，在待处理里集中查看运行中和等待审批的会话。<br>
+      <a href="docs/images/remote-attention.png"><img src="docs/images/remote-attention.png" alt="远程项目侧栏和两台示例主机的待处理会话" width="520"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>本机 CLI 会话交接</strong><br>
+      先预览遮盖了常见凭据的交接文本，再选择项目并创建草稿。<br>
+      <a href="docs/images/cli-import-preview.png"><img src="docs/images/cli-import-preview.png" alt="CLI 会话导入的脱敏提示和交接预览" width="520"></a>
+    </td>
+  </tr>
+</table>
 
 ## 功能
 
@@ -58,6 +101,10 @@ XTools 远程主机使用当前登录账号。主机上的 Kimi Code Desktop 需
 
 ## 安装
 
+### 使用 Windows 便携启动器
+
+正常退出 Kimi Code Desktop。下载带 `windows-x64-portable.zip` 后缀的 ZIP，完整解压后双击 `Launch.cmd`。已启用安装版时，先用对应包里的 `Uninstall.cmd` 恢复原生入口。自定义路径、快捷方式和源码启动见[便携启动说明](docs/installation.md#windows-x64-便携启动器)。
+
 ### 使用 Windows 安装包
 
 从 [正式发布页](https://github.com/Arcueid77/kimi-code-xtools/releases/latest) 下载 Windows x64 ZIP，完整解压后双击 `Install.cmd`，再重开 Kimi Code Desktop。从 v0.2.0 起，使用对应版本包内的 `Repair.cmd` 可以修复入口，`Uninstall.cmd` 可以卸载。安装在自定义目录时，可在终端执行 `Install.cmd --app "安装目录"`。
@@ -71,12 +118,12 @@ XTools 远程主机使用当前登录账号。主机上的 Kimi Code Desktop 需
 将下面的提示词复制给能在本机运行命令的 Agent。
 
 ```text
-请在我的 Windows 电脑上安装 kimi-code-xtools。
+请在我的 Windows 电脑上设置 kimi-code-xtools，优先使用免提权的便携启动器。
 
-1. 优先使用当前工作区里已有的源码。如果没有，从 https://github.com/Arcueid77/kimi-code-xtools 获取。
-2. 在源码目录运行 npm ci，再运行 npm run desktop:install。若 Kimi Code Desktop 装在自定义目录，在安装命令末尾追加 -- --app "安装目录"。
-3. 运行 npm run desktop:status 确认安装状态。使用自定义目录时，传入相同的参数。
-4. 告诉我安装结果。成功后提醒我重启 Kimi Code Desktop。遇到权限错误时，请给出需要在管理员终端运行的完整命令和工作目录。
+1. 阅读 https://github.com/Arcueid77/kimi-code-xtools 的 docs/installation.md。如果官方客户端已应用安装版补丁，保留现有安装模式。
+2. 便携模式从正式 Release 下载 windows-x64-portable.zip，完整解压后从 Launch.cmd 打开客户端。如果当前发布还没有便携 ZIP，按文档从源码构建并启动。
+3. 使用 Launch.cmd --status 查看便携后台状态。已有安装版则使用 npm run desktop:status。
+4. 告诉我使用的模式和启动结果。便携模式此后从 Launch.cmd 打开。升级已有安装版时，安装完成后正常重开客户端。
 ```
 
 ### 从源码安装 Windows 版
