@@ -3,7 +3,8 @@ import test from 'node:test';
 import { importCliSession } from '../src/cli-import-session.mjs';
 import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 
-function desktop({ supported = true, disabledSend = false, occupied = false, rejectDirectory = false } = {}) {
+function desktop({ supported = true, disabledSend = false, occupied = false, rejectDirectory = false,
+  returnedWorkspace, returnedId = 'new-session', rejectUpload = false } = {}) {
   const directory = 'C:/fixture/project';
   const calls = [];
   const attachments = [];
@@ -11,10 +12,11 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
   let clicks = 0;
   let focused = false;
   let shown = false;
+  const send = { getClientRects: () => [{}], click() { clicks++; } };
   const composer = {
     querySelector(selector) {
       assert.equal(selector, 'button.send:not(:disabled)');
-      return disabledSend ? null : { getClientRects: () => [{}], click() { clicks++; } };
+      return (typeof disabledSend === 'function' ? disabledSend() : disabledSend) ? null : send;
     },
   };
   const editor = {
@@ -53,10 +55,11 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
       assert.equal(url.searchParams.get('path'), directory);
       return rejectDirectory ? Response.json({ code: 40001 }) : Response.json({ code: 0, data: { path: directory } });
     case '/api/v1/sessions':
-      return Response.json({ code: 0, data: { id: 'new-session', cwd: directory, environment_id: 'local' } });
+      return Response.json({ code: 0, data: { id: returnedId, cwd: directory, environment_id: 'local', workspace_id: returnedWorkspace } });
     case '/api/v1/files':
       assert.equal(options.body.get('file').name, 'session-handoff.md');
       assert.equal(await options.body.get('file').text(), 'Fixture transcript');
+      if (rejectUpload) return Response.json({ code: 40001 }, { status: 400 });
       return Response.json({ code: 0, data: { id: 'fixture-file', name: 'session-handoff.md', media_type: 'text/markdown', size: 18 } });
     default:
       assert.fail('Unexpected KAP operation: ' + url.pathname);
@@ -91,6 +94,42 @@ test('creates a local session through KAP, reuses its project and leaves a focus
   assert.match(fixture.editor.textContent, /Fixture transcript/);
   assert.equal(fixture.focused(), true);
   assert.equal(fixture.clicks(), 0);
+});
+
+test('a project copy verifies the selected project even when a different project has the same path', async () => {
+  const fixture = desktop({ returnedWorkspace: 'selected-project' });
+  const options = {
+    sourceId: 'original', workspace: 'selected-project', sendImmediately: true,
+    workspaces: { workspaces: ['other-project', 'selected-project'].map((id) => ({ id, root: fixture.directory })) },
+  };
+  assert.deepEqual(await fixture.import(options), { id: 'new-session', status: 'submitted' });
+  assert.equal(JSON.parse(fixture.calls.at(-1).body).workspace_id, 'selected-project');
+  assert.equal(fixture.clicks(), 1);
+  assert.match(fixture.editor.textContent, /another project[\s\S]*Fixture transcript/);
+  const wrong = desktop({ returnedWorkspace: 'other-project' });
+  await assert.rejects(wrong.import(options), { message: 'import-session-create-failed' });
+  assert.equal(wrong.clicks(), 0);
+  const source = desktop({ returnedWorkspace: 'selected-project', returnedId: 'original' });
+  await assert.rejects(source.import(options), { message: 'import-session-create-failed' });
+  assert.equal(source.clicks(), 0);
+});
+
+test('a failed project copy attachment does not create a session or submit a prompt', async () => {
+  const fixture = desktop({ rejectUpload: true });
+  await assert.rejects(fixture.import({ sourceId: 'original', workspace: 'native-project', sendImmediately: true,
+    prepared: { title: 'Fixture', text: 'Fixture transcript', mode: 'attachment' },
+  }), { message: 'import-attachment-failed' });
+  assert.deepEqual(fixture.calls.map(({ path }) => path), ['/api/v1/fs:browse', '/api/v1/files']);
+  assert.equal(fixture.clicks(), 0);
+});
+
+test('a project copy waits for the native send button after an attachment appears', async () => {
+  let checks = 0;
+  const fixture = desktop({ returnedWorkspace: 'native-project', disabledSend: () => ++checks === 1 });
+  assert.deepEqual(await fixture.import({ sourceId: 'original', workspace: 'native-project', sendImmediately: true,
+    prepared: { title: 'Fixture', text: 'Fixture transcript', mode: 'attachment' },
+  }), { id: 'new-session', status: 'submitted' });
+  assert.equal(fixture.clicks(), 1);
 });
 
 test('binds the uploaded Markdown by file ID and sends only on explicit opt-in', async () => {
@@ -143,6 +182,35 @@ test('uses the selected host for session creation and the forced Markdown attach
   assert.equal(fixture.attachments[0].fileId, file);
   assert.equal(fixture.focused(), true);
   assert.equal(fixture.clicks(), 0);
+});
+
+test('a remote project copy checks the chosen directory before upload and sends only in the returned scoped session', async () => {
+  const fixture = desktop();
+  const host = remoteHost('fixture', 'selected');
+  const workspace = remoteId(host, 'project');
+  const id = remoteId(host, 'new-session');
+  const calls = [];
+  const directory = '/projects/selected';
+  const options = { sourceId: 'original', host, workspace, directory, sendImmediately: true,
+    nativeFetch: () => assert.fail('used local KAP'),
+    async remoteRequest(owner, path, input) {
+      assert.equal(owner, host);
+      calls.push(path);
+      if (path === '/workspaces') return { items: [{ id: workspace, root: directory }] };
+      if (path === '/sessions') {
+        assert.equal(input.body.workspace_id, workspace);
+        return { id, workspace_id: workspace, cwd: directory };
+      }
+      assert.equal(path, '/files');
+      assert.equal(await input.form.get('file').text(), 'Fixture transcript');
+      return { id: remoteId(host, 'handoff'), name: 'session-handoff.md' };
+    },
+  };
+  await assert.rejects(fixture.import({ ...options, directory: '/projects/stale' }), { message: 'remote-import-project' });
+  assert.deepEqual(calls.splice(0), ['/workspaces']);
+  assert.deepEqual(await fixture.import(options), { id, status: 'submitted' });
+  assert.deepEqual(calls, ['/workspaces', '/files', '/sessions']);
+  assert.equal(fixture.clicks(), 1);
 });
 
 test('derives a standalone directory on the selected remote and rejects another host’s project', async () => {

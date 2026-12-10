@@ -12,6 +12,7 @@ import { installNativeWorkspaceHosts } from './native-workspace-hosts.mjs';
 import { installRemoteWorkspaceOrder } from './remote-workspace-order.mjs';
 import { createCliImportPage } from './cli-import-page.mjs';
 import { importCliSession } from './cli-import-session.mjs';
+import { installProjectHandoff, projectCopyTargets } from './project-handoff.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createFeatureManager, createScope, defineFeature } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
@@ -397,16 +398,21 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   const snippets = createSnippetLibrary(window.localStorage);
   const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule, terminal, nativeUi, store });
   const remoteManager = remoteSidebar.createManager();
+  let projectHandoff;
+  function createHandoffSession({ beforeOpen, ...options }) {
+    return importCliSession(window, app, {
+      ...options, language: language(), workspaces: store('kimi.workspaces'), nativeFetch: patches.fetch, activeSession,
+      openSession: remote.openSession, remoteRequest: remote.requestImport,
+      showChat() { beforeOpen?.(); workspacePage.close(); },
+    });
+  }
   const cliImportPage = createCliImportPage(window, {
     language, nativeUi, control,
     targets: remote.importTargets,
     download: (text, name) => download([text], 'text/markdown;charset=utf-8', name),
     openSession(id) { workspacePage.close(); remote.openSession(id); },
     async createSession(options) {
-      const result = await importCliSession(window, app, {
-        ...options, language: language(), workspaces: store('kimi.workspaces'), nativeFetch: patches.fetch, activeSession,
-        openSession: remote.openSession, remoteRequest: remote.requestImport, showChat: () => workspacePage.close(),
-      });
+      const result = await createHandoffSession(options);
       if (options.signal.aborted) return result;
       if (result.status === 'fallback') workspacePage.show('cli-import');
       if (result.status === 'draft-needs-send') {
@@ -494,7 +500,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   }
 
   function canReload() {
-    if (cliImportPage.importing) return false;
+    if (cliImportPage.importing || projectHandoff?.busy) return false;
     const sessions = store('kimi.sessions');
     if (!sessions) return false;
     const chat = sessions.sessions?.find((session) => session.id === sessions.activeSessionId);
@@ -1087,6 +1093,25 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       start({ scope }) {
         cliImportPage.enable(scope.signal);
         scope.own(() => cliImportPage.disable());
+      },
+    },
+    'chat.project-handoff': {
+      probe: () => kapOrigin(window) && window.HTMLDialogElement?.prototype?.showModal
+        ? storeProbe('kimi.workspaces', ['workspaceIdForSession'], 'native-projects-and-session-history')
+        : { state: 'unsupported', reason: 'missing-local-kap' },
+      start({ scope }) {
+        projectHandoff = installProjectHandoff(window, app, {
+          scope, language, nativeUi, readTurns: remote.readTurnPage, createSession: createHandoffSession,
+          targets(source, localName) {
+            const workspaces = store('kimi.workspaces');
+            const native = store('kimi.sessions')?.sessions?.find((session) => session.id === source.id);
+            const cwd = native?.cwd ?? source.cwd;
+            const workspaceId = source.workspaceId ?? native?.workspaceId ??
+              (typeof cwd === 'string' ? workspaces?.workspaceIdForSession?.({ cwd }) : undefined);
+            return projectCopyTargets(workspaces, remote.importTargets(), { ...source, workspaceId }, localName);
+          },
+        });
+        scope.own(() => { projectHandoff = undefined; });
       },
     },
     'chat.prompt-snippets': {

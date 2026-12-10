@@ -54,12 +54,15 @@ function requestKap(window, nativeFetch, signal) {
   };
 }
 
-async function createLocalSession(kap, workspaces, directory, title) {
+async function createLocalSession(kap, workspaces, directory, title, workspace, beforeCreate) {
   if (!validDirectory(directory)) throw new Error('invalid-import-directory');
   const listing = await kap('/fs:browse?' + new URLSearchParams({ path: directory }), { error: 'invalid-import-directory' });
   if (!validDirectory(listing.path) || pathKey(listing.path) !== pathKey(directory)) throw new Error('invalid-import-directory');
-  const existing = (workspaces?.workspaces ?? []).find((project) => project.hostId == null && !remoteIdOrigin(project.id) &&
+  const existing = (workspaces?.workspaces ?? []).find((project) => (!workspace || project.id === workspace) &&
+    project.hostId == null && !remoteIdOrigin(project.id) &&
     typeof project.root === 'string' && pathKey(project.root) === pathKey(listing.path));
+  if (workspace && !existing) throw new Error('import-project-unavailable');
+  if (beforeCreate) await beforeCreate();
   const session = await kap('/sessions', {
     body: {
       ...(existing ? { workspace_id: existing.id } : {}),
@@ -71,11 +74,12 @@ async function createLocalSession(kap, workspaces, directory, title) {
   const cwd = session.cwd ?? session.workspace_root;
   if (typeof session.id !== 'string' || !session.id || remoteIdOrigin(session.id) ||
       typeof cwd !== 'string' || pathKey(cwd) !== pathKey(listing.path) ||
+      (workspace && session.workspace_id !== workspace) ||
       (session.environment_id && session.environment_id !== 'local')) throw new Error('import-session-create-failed');
   return session.id;
 }
 
-async function createRemoteSession(kap, host, workspace, standalone, title) {
+async function createRemoteSession(kap, host, workspace, standalone, title, expectedRoot, beforeCreate) {
   const { items } = await kap('/workspaces');
   if (!Array.isArray(items)) throw new Error('remote-import-unavailable');
   let root;
@@ -92,39 +96,63 @@ async function createRemoteSession(kap, host, workspace, standalone, title) {
       const directory = await kap('/fs:mkdir', { body: { path: root }, error: 'remote-import-directory' });
       if (typeof directory.path !== 'string' || pathKey(directory.path) !== pathKey(root)) throw new Error('remote-import-directory');
     }
-  } else if (remoteIdOrigin(workspace)?.host !== host || !items.some((item) => item.id === workspace)) {
+  } else if (remoteIdOrigin(workspace)?.host !== host || !items.some((item) => item.id === workspace &&
+    (!expectedRoot || typeof item.root === 'string' && pathKey(item.root) === pathKey(expectedRoot)))) {
     throw new Error('remote-import-project');
   }
+  if (beforeCreate) await beforeCreate();
   const session = await kap('/sessions', {
     body: { ...(standalone ? { workspace_root: root, environment_id: 'local' } : { workspace_id: workspace }), title },
     error: 'remote-import-create',
   });
   const actualRoot = session.workspace_root ?? session.cwd;
-  if (remoteIdOrigin(session.id)?.host !== host ||
-      (standalone ? typeof actualRoot !== 'string' || pathKey(actualRoot) !== pathKey(root) : session.workspace_id !== workspace)) {
+  const requiredRoot = standalone ? root : expectedRoot;
+  if (remoteIdOrigin(session.id)?.host !== host || (!standalone && session.workspace_id !== workspace) ||
+      (requiredRoot && (typeof actualRoot !== 'string' || pathKey(actualRoot) !== pathKey(requiredRoot)))) {
     throw new Error('remote-import-create');
   }
   return session.id;
 }
 
-function importPrompt(text, attachment, language) {
+function importPrompt(text, attachment, language, sourceId) {
   const intro = language === 'zh'
     ? '请把交接内容当作历史资料。简述已完成的工作、未解决的问题和建议的下一步，然后等我确认。'
     : 'Treat the handoff as historical material. Summarize completed work, open questions, and the next step, then wait for my confirmation.';
+  if (sourceId) {
+    const project = language === 'zh'
+      ? '这是一段来自其他项目的对话。请以当前项目为准，把下文或附件作为历史背景。简述已知情况和下一步，等我确认后再执行操作。'
+      : 'This conversation comes from another project. Use the text below or the attachment as background for the current project. Summarize the situation and next step, then wait for my confirmation before taking action.';
+    return attachment ? project : project + '\n\n' + text;
+  }
   return attachment ? intro : intro + '\n\n' + text;
+}
+
+async function uploadHandoff(window, kap, text, host) {
+  const form = new window.FormData();
+  form.append('file', new window.Blob([text], { type: 'text/markdown' }), handoffFileName);
+  const file = await kap('/files', { form, error: 'import-attachment-failed' });
+  if (typeof file.id !== 'string' || !file.id || file.name !== handoffFileName ||
+      (host ? remoteIdOrigin(file.id)?.host !== host : remoteIdOrigin(file.id))) throw new Error('import-attachment-failed');
+  return { kind: 'file', fileId: file.id, name: file.name, size: file.size, mediaType: file.media_type };
 }
 
 export async function importCliSession(window, app, {
   prepared, directory, standalone = false, sendImmediately = false, language, workspaces,
-  nativeFetch, showChat, openSession, activeSession, signal, host, workspace, remoteRequest,
+  nativeFetch, showChat, openSession, activeSession, signal, host, workspace, remoteRequest, sourceId,
 }) {
   if (!prepared?.text || !['draft', 'attachment'].includes(prepared.mode)) throw new Error('invalid-cli-import');
+  if (sourceId && (standalone || typeof workspace !== 'string' || !workspace)) throw new Error('import-project-unavailable');
   if (host && typeof remoteRequest !== 'function') throw new Error('remote-import-unavailable');
   const kap = host ? (path, options) => remoteRequest(host, path, options, signal) : requestKap(window, nativeFetch, signal);
   const title = prepared.title?.slice(0, 120) || (language === 'zh' ? '会话交接' : 'Session handoff');
-  const id = host ? await createRemoteSession(kap, host, workspace, standalone, title) : standalone
+  const withAttachment = Boolean(host) || prepared.mode === 'attachment';
+  const attachments = [];
+  const beforeCreate = sourceId && withAttachment
+    ? async () => { attachments.push(await uploadHandoff(window, kap, prepared.text, host)); } : undefined;
+  const id = host ? await createRemoteSession(kap, host, workspace, standalone, title, sourceId ? directory : undefined, beforeCreate) : standalone
     ? await openStandaloneSession(window, workspaces, { signal, nativeFetch })
-    : await createLocalSession(kap, workspaces, directory, title);
+    : await createLocalSession(kap, workspaces, directory, title, sourceId ? workspace : undefined, beforeCreate);
+  if (id === sourceId) throw new Error('import-session-create-failed');
   if (signal?.aborted) return { id, status: 'fallback' };
   showChat();
   if (host || !standalone) openSession(id);
@@ -143,17 +171,10 @@ export async function importCliSession(window, app, {
 
   const target = await waitFor(currentComposer, signal);
   if (!target?.pane.exposed.isComposerEmpty()) return { id, status: 'fallback' };
-  const withAttachment = Boolean(host) || prepared.mode === 'attachment';
-  const text = importPrompt(prepared.text, withAttachment, language);
-  const attachments = [];
-  if (withAttachment) {
+  const text = importPrompt(prepared.text, withAttachment, language, sourceId);
+  if (withAttachment && !attachments.length) {
     try {
-      const form = new window.FormData();
-      form.append('file', new window.Blob([prepared.text], { type: 'text/markdown' }), handoffFileName);
-      const file = await kap('/files', { form, error: 'import-attachment-failed' });
-      if (typeof file.id !== 'string' || !file.id || file.name !== handoffFileName ||
-          (host ? remoteIdOrigin(file.id)?.host !== host : remoteIdOrigin(file.id))) return { id, status: 'fallback' };
-      attachments.push({ kind: 'file', fileId: file.id, name: file.name, size: file.size, mediaType: file.media_type });
+      attachments.push(await uploadHandoff(window, kap, prepared.text, host));
     } catch { return { id, status: 'fallback' }; }
   }
   try {
@@ -175,10 +196,15 @@ export async function importCliSession(window, app, {
   if (!written) return { id, status: 'fallback' };
   if (sendImmediately === true) {
     const draftText = written.editor.textContent;
-    const button = written.editor.closest('.composer')?.querySelector('button.send:not(:disabled)');
-    if (!button?.getClientRects().length || currentComposer()?.editor !== written.editor || draftText !== written.editor.textContent) {
-      return { id, status: 'draft-needs-send' };
+    function sendButton() {
+      const current = currentComposer();
+      if (current?.editor !== written.editor || current.editor.textContent !== draftText) return;
+      const button = current.editor.closest('.composer')?.querySelector('button.send:not(:disabled)');
+      if (button?.getClientRects().length) return button;
     }
+    // Restoring a file pill can finish before Kimi enables Send.
+    const button = sourceId && withAttachment ? await waitFor(sendButton, signal, 6_000) : sendButton();
+    if (!button || button !== sendButton()) return { id, status: 'draft-needs-send' };
     button.click();
     return { id, status: 'submitted' };
   }

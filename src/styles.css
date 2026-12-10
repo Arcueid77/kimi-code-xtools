@@ -315,6 +315,30 @@
   font: inherit;
 }
 .xtools-prompt-dialog textarea { resize: vertical; }
+.xtools-project-handoff select {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-2);
+  color: inherit;
+  background: var(--color-well);
+  border: var(--p-hairline) solid var(--color-line);
+  border-radius: var(--radius-md);
+  font: inherit;
+}
+.xtools-project-handoff select:focus-visible { outline: none; box-shadow: var(--p-focus-ring); }
+.xtools-project-handoff :is([data-target-path], [data-notice]) { overflow-wrap: anywhere; }
+.xtools-project-handoff [data-target-path]:empty { display: none; }
+.xtools-project-handoff .xtools-workflow-actions { justify-content: flex-end; }
+.xtools-project-handoff button[type="submit"]:not(:disabled) { background: var(--color-text); color: var(--color-bg); }
+.xtools-project-handoff button:disabled { opacity: .5; cursor: default; }
+.xtools-project-handoff-notice:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 2rem);
+  pointer-events: auto;
+}
 .xtools-prompt-dialog ul { display: grid; gap: var(--space-1); list-style: none; padding: 0; }
 .xtools-prompt-dialog li button:first-child { text-align: start; overflow-wrap: anywhere; }
 .xtools-prompt-dialog :is(button:not(:disabled), input, textarea):focus-visible, .xtools-prompt-trigger:focus-visible {

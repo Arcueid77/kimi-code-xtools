@@ -24,6 +24,7 @@ An enhancement toolkit for Kimi Code Desktop with a multi-host workspace, runtim
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Requests & errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
 | Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. |
+| Copy conversations to another project | Right-click a sidebar conversation, choose a destination project and host, then select **Create and send**. The user messages and Kimi replies become the first handoff prompt in a new conversation. |
 | Import sessions | Open **XTools → Import sessions** to search local CLI sessions and review a redacted handoff. Import locally or choose an online host you have enabled. Remote imports use a Markdown attachment and leave a draft by default. |
 | Prompt snippets | Use **Prompts** in the composer to search and insert short reusable text. The library can travel with settings exports or manual sync. |
 | Current account quota | See the remaining quota and reset times returned for the current account in **XTools → Overview**. |

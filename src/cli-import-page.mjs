@@ -63,6 +63,17 @@ const labels = {
 
 const sourceName = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', kimi: 'Kimi CLI' };
 
+export function setImportOptions(control, options, value) {
+  control.replaceChildren(...options.map(({ id, name, disabled }) => {
+    const option = control.ownerDocument.createElement('option');
+    option.value = id;
+    option.textContent = name;
+    option.disabled = Boolean(disabled);
+    return option;
+  }));
+  control.value = value;
+}
+
 export function createCliImportPage(window, { language, nativeUi, control, createSession, openSession, download, targets = () => [] }) {
   const document = window.document;
   const root = document.createElement('section');
@@ -256,17 +267,6 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     return target?.attachments && (project === noProject || target.projects.some((item) => item.id === project));
   }
 
-  function updateOptions(control, options, value) {
-    control.replaceChildren(...options.map(({ id, name, disabled }) => {
-      const option = document.createElement('option');
-      option.value = id;
-      option.textContent = name;
-      option.disabled = Boolean(disabled);
-      return option;
-    }));
-    control.value = value;
-  }
-
   function renderTarget(words) {
     const choices = targets();
     const target = choices.find((item) => item.id === host);
@@ -275,14 +275,14 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     const hostsKey = JSON.stringify(hostChoices);
     if (hostsKey !== renderedTargets) {
       renderedTargets = hostsKey;
-      updateOptions(field('host'), hostChoices, host);
+      setImportOptions(field('host'), hostChoices, host);
     } else field('host').value = host;
     const projectChoices = [{ id: '', name: words.selectProject }, { id: noProject, name: words.standalone },
       ...(target?.projects ?? []).map(({ id, name, root }) => ({ id, name: name || root || words.untitled }))];
     const projectsKey = JSON.stringify(projectChoices);
     if (projectsKey !== renderedProjects) {
       renderedProjects = projectsKey;
-      updateOptions(field('project'), projectChoices, project);
+      setImportOptions(field('project'), projectChoices, project);
     } else field('project').value = project;
     el('[data-host-choice]').hidden = !host && choices.length === 0;
     el('[data-project-choice]').hidden = !host;
