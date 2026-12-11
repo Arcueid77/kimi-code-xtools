@@ -1137,7 +1137,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
     },
     'chat.standalone': {
-      probe: () => storeProbe('kimi.workspaces', ['mkdirFs', 'browseFs', 'applyWorkspaceRename'], 'native-workspaces'),
+      probe: () => storeProbe('kimi.workspaces', ['applyWorkspaceRename'], 'native-workspaces'),
       start({ scope }) {
         standaloneScope = scope;
         draw(scope, 'standalone', renderStandalone, ['kimi.sessions', 'kimi.workspaces']);

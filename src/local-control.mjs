@@ -5,7 +5,7 @@ export function kapOrigin(window) {
     const raw = page.searchParams.get('kimi_origin') ?? window.sessionStorage.getItem('kimi-desktop-server-origin');
     const url = raw && new URL(raw);
     return url && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) &&
-      ['http:', 'https:'].includes(url.protocol) ? url.origin : null;
+      ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.origin : null;
   } catch { return null; }
 }
 
@@ -20,6 +20,7 @@ export function nativeHeaders(window) {
 }
 
 export async function localKap(window, fetch, path, { body, signal, timeout = 12_000 } = {}) {
+  signal?.throwIfAborted();
   const origin = kapOrigin(window);
   if (!origin || !path.startsWith('/') || path.startsWith('//')) throw new Error('local-kap-unavailable');
   const deadline = AbortSignal.timeout(timeout);
@@ -29,7 +30,11 @@ export async function localKap(window, fetch, path, { body, signal, timeout = 12
     body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   });
   const envelope = await response.json().catch(() => null);
-  if (!response.ok || envelope?.code !== 0 || envelope.data === undefined) throw new Error('local-kap-unavailable');
+  if (!response.ok || envelope?.code !== 0 || envelope.data === undefined) {
+    const error = new Error('local-kap-unavailable');
+    if (Number.isSafeInteger(envelope?.code) && envelope.code !== 0) error.code = envelope.code;
+    throw error;
+  }
   return envelope.data;
 }
 
