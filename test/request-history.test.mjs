@@ -96,17 +96,19 @@ test('does not mix sent-only timings, observed estimates, or incomplete token se
   assert.match(exportRequests([{ ...sent, project: '=formula()' }], 'csv'), /'\=formula\(\)/);
 });
 
-test('shows TPS only for the measured pair in live, replayed and stored records', async (t) => {
+test('requires live stream evidence in the composer and retains recorded request measurements', async (t) => {
   const parent = await realpath(tmpdir());
   const base = await mkdtemp(join(parent, 'xtools-streaming-'));
   t.after(async () => { if (dirname(base) === parent && await realpath(base) === base) await rm(base, { recursive: true }); });
   const now = Date.parse('2026-12-07T00:00:10Z');
   const records = [];
   const observer = createRequestObserver((entry) => records.push(entry), () => ({ account: 'local' }));
-  const meter = createTpsMeter(() => {});
+  let receivedAt;
+  const meter = createTpsMeter(() => {}, { clock: () => receivedAt });
   const replay = createTpsMeter(() => {});
   const context = { session_id: 's', agent_id: 'main' };
   const send = (event) => {
+    receivedAt = Date.parse(event.event_created_at ?? event.item?.created_at ?? event.step?.ended_at);
     const message = JSON.stringify({ ...context, ...event });
     observer.observe(message);
     meter.observe(message);
@@ -118,10 +120,16 @@ test('shows TPS only for the measured pair in live, replayed and stored records'
     const created_at = new Date(start + 400).toISOString();
     const ended_at = new Date(start + 400 + interval).toISOString();
     const turn_id = 'turn-' + index;
-    const item = { type: 'assistant_message', step_index: 1, created_at };
+    const item = { type: 'assistant_message', item_id: `07c5b1d6-fdf5-4bd0-962f-0db9616fc5e${index}:0`,
+      step_index: 1, created_at, text: 'abcd' };
     const step = { index: 1, started_at, ended_at, outcome: 'completed', usage: { output } };
     send({ type: 'item.started', turn_id, item });
     if (index === 2) {
+      for (const elapsed of [500, 1_000, 1_500, 2_000]) {
+        send({ type: 'item.delta', turn_id, item_id: item.item_id, field: 'text', delta: 'abcd',
+          event_created_at: new Date(start + 400 + elapsed).toISOString() });
+      }
+      item.text = 'abcd'.repeat(5);
       item.debug = { usage: { output }, timing: { stream_ms: interval, first_token_ms: 300 } };
       send({ type: 'item.ended', turn_id, event_created_at: ended_at, item });
     }
@@ -131,7 +139,8 @@ test('shows TPS only for the measured pair in live, replayed and stored records'
   const live = meter.history('s');
   assert.deepEqual(live.map((row) => [row.tokens, row.tps, row.firstTokenMs, row.firstTokenEstimated]),
     [[100, 50, 300, false], [1190, undefined, 400, true], [548, undefined, 400, true]]);
-  assert.deepEqual(replay.history('s'), live);
+  assert.deepEqual(replay.history('s').map((row) => [row.tokens, row.tps, row.firstTokenMs, row.firstTokenEstimated]),
+    [[100, undefined, 300, false], [1190, undefined, 400, true], [548, undefined, 400, true]]);
   assert.deepEqual(live.map((row) => formatTps(row.tps, 'zh')), ['50', '—', '—']);
 
   const ledger = createRequestHistory(base, () => now);

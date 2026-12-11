@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { measuredFields, outputSpeed } from '../src/request-metrics.mjs';
+import { measuredFields, unsuccessfulRequest } from '../src/request-metrics.mjs';
 
 const segment = /^[a-z0-9](?:[a-z0-9_-]|\.(?=[a-z0-9_-])){0,127}$/i;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -40,13 +40,20 @@ export async function readSessionTiming(home, { workspace, session, request, ste
       if (record?.type !== 'context.append_loop_event' || record.agentId !== 'main' ||
           event?.type !== 'step.end' || event.uuid !== request || event.step !== step) continue;
       const output = event.usage?.output;
-      if (!Number.isSafeInteger(output) || outputSpeed(output, event.llmStreamDurationMs) === undefined) return null;
-      // The only values sent to the renderer are numeric measurements from this record.
-      return { usage: { output }, timing: measuredFields({
-        stream_ms: event.llmStreamDurationMs,
+      const usage = Number.isSafeInteger(output) && output >= 0 ? { output } : {};
+      const timing = measuredFields({
         first_token_ms: event.llmFirstTokenLatencyMs,
         server_first_token_ms: event.llmServerFirstTokenMs,
-      }, ['stream_ms', 'first_token_ms', 'server_first_token_ms']) };
+      }, ['first_token_ms', 'server_first_token_ms']);
+      const unsuccessful = unsuccessfulRequest({ finish_reason: event.finishReason });
+      if (usage.output === undefined && !Object.keys(timing).length && !unsuccessful) return null;
+      // This interval measures receipt. The renderer corroborates it against the observed request.
+      const streamMs = event.llmStreamDurationMs;
+      return {
+        usage, timing,
+        ...(unsuccessful ? { unsuccessful } : {}),
+        ...(!unsuccessful && usage.output > 0 && Number.isFinite(streamMs) && streamMs > 0 ? { receivedStreamMs: streamMs } : {}),
+      };
     }
   } catch (error) {
     if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error.code)) throw error;

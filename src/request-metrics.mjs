@@ -42,6 +42,11 @@ export function firstResponse(record) {
   return record.sentFirst ?? record.first;
 }
 
+export function unsuccessfulRequest(report) {
+  return report?.outcome === 'failed' || report?.outcome === 'interrupted' ||
+    report?.finish_reason === 'error' || report?.finish_reason === 'interrupted';
+}
+
 export function inputTokens(usage) {
   const counts = usageFields.slice(0, 3).map((key) => measurement(usage?.[key]));
   return counts.every((value) => value !== undefined) ? counts.reduce((sum, value) => sum + value, 0) : undefined;

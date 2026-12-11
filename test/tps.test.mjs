@@ -1,6 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTpsMeter, observeKapSocket } from '../src/tps.mjs';
+import { createTpsMeter, formatMeasuredTps, observeKapSocket } from '../src/tps.mjs';
+
+const firstRequest = '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea';
+const secondRequest = 'ef095139-2be7-449d-be58-3ccc1ee9cb52';
+const baseAt = Date.parse('2026-12-04T00:00:00Z');
+const timeAt = (ms) => new Date(baseAt + ms).toISOString();
+
+function streamingFixture(meter, setClock, { session = 'a', turn = 'turn-1', request = firstRequest } = {}) {
+  const context = { session_id: session, agent_id: 'main', turn_id: turn };
+  const send = (ms, event, received = ms) => {
+    setClock(received);
+    meter.observe(JSON.stringify({ ...context, event_created_at: timeAt(ms), ...event }));
+  };
+  const item = (type, block) => ({ type, item_id: request + ':' + block, step_index: 1, status: 'running', text: '输出内容' });
+  const thought = item('reasoning', 0), answer = item('assistant_message', 1);
+  function emit({ arrived = (ms) => ms, debug, tools = false, omitFirstDelta = false, outcome = 'completed' } = {}) {
+    const push = (ms, event) => send(ms, event, arrived(ms));
+    push(0, { type: 'turn.started', turn: { turn_id: turn, status: 'running' } });
+    push(100, { type: 'item.started', item: { ...thought, created_at: timeAt(100) } });
+    if (!omitFirstDelta) push(600, { type: 'item.delta', item_id: thought.item_id, field: 'text', delta: thought.text });
+    push(900, { type: 'item.ended', item: { ...thought, status: 'ended', text: thought.text.repeat(2) } });
+    push(1_100, { type: 'item.started', item: { ...answer, created_at: timeAt(1_100) } });
+    push(1_600, { type: 'item.delta', item_id: answer.item_id, field: 'text', delta: answer.text });
+    push(2_100, { type: 'item.delta', item_id: answer.item_id, field: 'text', delta: answer.text });
+    if (tools) push(2_150, { type: 'item.ended', item: { type: 'tool_call', item_id: 'tool', step_index: 1, status: 'ended' } });
+    push(2_210, { type: 'item.ended', item: { ...answer, status: 'ended', text: answer.text.repeat(3), debug } });
+    const step = { index: 1, started_at: timeAt(0), ended_at: timeAt(2_220), outcome,
+      usage: { output: debug?.usage?.output ?? 100, input_other: 60, input_cache_creation: 0, input_cache_read: 40 } };
+    push(2_220, { type: 'turn.updated', step });
+    push(2_230, { type: 'turn.ended', turn: { turn_id: turn, status: 'ended', steps: [step] } });
+  }
+  return { send, thought, answer, emit };
+}
 
 function completed({ sessionId = 'a', agent = 'main', turn = 'turn-a', itemId = 'reply', output = 45, stream = 1_500,
   time = '2026-12-04T00:00:01Z', firstTokenMs, input = {} } = {}) {
@@ -18,13 +50,13 @@ test('isolates histories, excludes subagent samples and removes deleted turns', 
   meter.observe(JSON.stringify(completed({ sessionId: 'b', output: 60 })));
   meter.observe(JSON.stringify({ type: 'turns', session_id: 'a', agent_id: 'main',
     turns: [{ turn_id: 'old', items: [completed({ output: 150, time: '2026-12-03T00:00:00Z' }).item] }] }));
-  assert.equal(meter.sample('a').tps, 30);
-  assert.equal(meter.sample('b').tps, 40);
+  assert.equal(meter.sample('a').tokens, 45);
+  assert.equal(meter.sample('b').tokens, 60);
   meter.observe(JSON.stringify(completed({ itemId: 'another-item' })));
-  assert.deepEqual(meter.history('a').map((item) => item.tps), [30, 100]);
-  assert.deepEqual(meter.history('b').map((item) => item.tps), [40]);
+  assert.deepEqual(meter.history('a').map((item) => item.tokens), [45, 150]);
+  assert.deepEqual(meter.history('b').map((item) => item.tokens), [60]);
   meter.observe(JSON.stringify({ type: 'turns.removed', session_id: 'a', agent_id: 'main', turn_ids: ['turn-a'] }));
-  assert.equal(meter.sample('a').tps, 100);
+  assert.equal(meter.sample('a').tokens, 150);
   meter.observe(JSON.stringify({ type: 'turns.removed', session_id: 'a', agent_id: 'main', turn_ids: ['old'] }));
   assert.deepEqual(meter.history('a'), []);
 });
@@ -45,11 +77,12 @@ test('reads completed requests only on the native local WebSocket', () => {
   assert.equal(meter.sample('a'), undefined);
   const local = new window.WebSocket('ws://127.0.0.1:9999/api/v1/ws?client_id=test');
   local.dispatchEvent(new MessageEvent('message', { data: frame }));
-  assert.equal(meter.sample('a').tps, 30);
+  assert.equal(meter.sample('a').tokens, 45);
+  assert.equal(meter.sample('a').tps, undefined);
   assert.ok(local instanceof Socket);
 });
 
-test('updates a live estimate from new text deltas and switches to measured TPS after the request', () => {
+test('updates the live estimate from fresh deltas and drops it at the end of the request', () => {
   let elapsed = 0;
   const meter = createTpsMeter(() => {}, { clock: () => elapsed });
   const context = { session_id: 'a', agent_id: 'main', turn_id: 'turn-a' };
@@ -76,14 +109,15 @@ test('updates a live estimate from new text deltas and switches to measured TPS 
   meter.expireLive();
   assert.equal(meter.live('a')?.tps, undefined);
   delta(4_500, 'x'.repeat(80));
-  delta(5_500, 'x'.repeat(120));
+  delta(5_000, 'x'.repeat(40));
+  delta(5_500, 'x'.repeat(80));
   assert.equal(meter.live('a').tps, 30);
   push({ type: 'turn.updated', step: { index: 1, ended_at: '2026-12-04T00:00:06Z', usage: { output: 100 } } });
   assert.equal(meter.live('a'), undefined);
   assert.equal(meter.sample('a').tps, undefined);
   push(completed({ output: 100, stream: 2_000, time: '2026-12-04T00:00:06Z' }));
-  assert.equal(meter.sample('a').tps, 50);
-  assert.deepEqual(meter.history('a').map(({ tps }) => tps), [50]);
+  assert.equal(meter.sample('a').tokens, 100);
+  assert.equal(meter.sample('a').tps, undefined);
 });
 
 test('reconnect uses fresh deltas without counting replayed text and retries clear the old estimate', () => {
@@ -97,8 +131,10 @@ test('reconnect uses fresh deltas without counting replayed text and retries cle
   const delta = (text) => push('item.delta', { item_id: 'reply', field: 'text', delta: text,
     event_created_at: new Date(Date.parse('2026-12-04T00:00:00Z') + elapsed).toISOString() });
   delta('abcd');
+  elapsed = 500;
+  delta('x'.repeat(20));
   elapsed = 1_000;
-  delta('x'.repeat(40));
+  delta('x'.repeat(20));
   assert.equal(meter.live('remote-chat')?.tps, 10);
   push('turn.updated', { retry: { attempt: 1 } });
   assert.equal(meter.live('remote-chat'), undefined);
@@ -108,7 +144,7 @@ test('reconnect uses fresh deltas without counting replayed text and retries cle
   assert.deepEqual(meter.history('remote-chat'), []);
 });
 
-test('retains ordinary KAP metrics and adds TPS only when a measured pair arrives', () => {
+test('preserves ordinary KAP output, first response and cache without a corroborated stream', () => {
   const meter = createTpsMeter(() => {});
   const context = { session_id: 'a', agent_id: 'main', turn_id: 'turn-a' };
   const requestId = '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea';
@@ -124,7 +160,7 @@ test('retains ordinary KAP metrics and adds TPS only when a measured pair arrive
   assert.equal(meter.sample('a').firstTokenEstimated, true);
   assert.equal(meter.sample('a').cacheHitRate, 60);
   meter.observe(JSON.stringify(completed({ time: '2026-12-04T00:00:02Z' })));
-  assert.equal(meter.sample('a').tps, 30);
+  assert.equal(meter.sample('a').tps, undefined);
   assert.equal(meter.sample('a').firstTokenMs, 400);
   assert.equal(meter.sample('a').cacheHitRate, 60);
   meter.observe(JSON.stringify(completed({ time: '2026-12-04T00:00:02Z', firstTokenMs: 256 })));
@@ -158,30 +194,104 @@ test('distinguishes a cache miss from missing input metrics', () => {
 });
 
 test('a local timing lookup only fills the current matching request in its own session', () => {
-  const meter = createTpsMeter(() => {});
-  const first = '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea', second = 'ef095139-2be7-449d-be58-3ccc1ee9cb52';
-  const measured = { usage: { output: 100 }, timing: { stream_ms: 2_000, first_token_ms: 110 } };
-  function turn(session, request, endedAt) {
-    meter.observe(JSON.stringify({ type: 'turn.ended', session_id: session, agent_id: 'main',
-      turn: { turn_id: 'turn-1', ended_at: endedAt,
-        steps: [{ index: 1, started_at: '2026-12-04T00:00:00Z', ended_at: endedAt,
-          usage: { output: 100, input_other: 60, input_cache_creation: 0, input_cache_read: 40 } }],
-        items: [{ type: 'assistant_message', item_id: request + ':0', step_index: 1, created_at: '2026-12-04T00:00:00.300Z' }],
-      },
-    }));
-  }
-  turn('b', second, '2026-12-04T00:00:03Z');
-  turn('a', first, '2026-12-04T00:00:03Z');
-  meter.applyTiming('b', first, measured);
-  meter.applyTiming('a', first, { ...measured, usage: { output: 101 } });
+  let clock = 0;
+  const meter = createTpsMeter(() => {}, { clock: () => clock });
+  const measured = { usage: { output: 100 }, timing: { first_token_ms: 110 }, receivedStreamMs: 2_000 };
+  const setClock = (now) => { clock = now; };
+  streamingFixture(meter, setClock, { session: 'b', request: secondRequest }).emit();
+  streamingFixture(meter, setClock).emit();
+  meter.applyTiming('b', firstRequest, measured);
+  meter.applyTiming('a', firstRequest, { ...measured, usage: { output: 101 } });
   assert.equal(meter.sample('b').tps, undefined);
   assert.equal(meter.sample('a').tps, undefined);
-  meter.applyTiming('a', first, measured);
+  meter.applyTiming('a', firstRequest, measured);
   assert.equal(meter.sample('a').tps, 50);
   assert.equal(meter.sample('a').cacheHitRate, 40);
   assert.equal(meter.sample('a').firstTokenMs, 110);
-  turn('a', second, '2026-12-04T00:00:06Z');
-  meter.applyTiming('a', first, measured);
+  streamingFixture(meter, setClock, { request: secondRequest, turn: 'turn-2' }).emit();
+  meter.applyTiming('a', firstRequest, measured);
   assert.equal(meter.sample('a').tps, undefined);
-  assert.equal(meter.sample('a').firstTokenMs, 300);
+  assert.equal(meter.sample('a').firstTokenMs, 100);
+});
+
+test('does not turn nearly simultaneous reasoning and answer batches into measured TPS', () => {
+  for (const [output, receivedStreamMs] of [[516, 202], [497, 76]]) {
+    let clock = 0;
+    const meter = createTpsMeter(() => {}, { clock: () => clock });
+    const fixture = streamingFixture(meter, (now) => { clock = now; });
+    const debug = { usage: { output }, timing: { first_token_ms: 930, stream_ms: receivedStreamMs } };
+    fixture.send(0, { type: 'turn.started', turn: { turn_id: 'turn-1', status: 'running' } });
+    fixture.send(930, { type: 'item.started', item: { ...fixture.thought, created_at: timeAt(930) } });
+    fixture.send(940, { type: 'item.started', item: { ...fixture.answer, created_at: timeAt(940) } });
+    assert.equal(meter.live('a')?.tps, undefined);
+    fixture.send(945, { type: 'item.ended', item: { ...fixture.thought, status: 'ended' } });
+    fixture.send(950, { type: 'item.ended', item: { ...fixture.answer, status: 'ended', debug } });
+    fixture.send(1_200, { type: 'turn.ended', turn: { turn_id: 'turn-1', status: 'ended' } });
+    meter.applyTiming('a', firstRequest, debug);
+    meter.applyTiming('a', firstRequest, { usage: debug.usage, timing: { first_token_ms: 930 }, receivedStreamMs });
+    assert.equal(meter.sample('a').tps, undefined);
+    assert.equal(meter.sample('a').tokens, output);
+    assert.equal(meter.sample('a').firstTokenMs, 930);
+    assert.equal(meter.running('a'), false);
+  }
+});
+
+test('corroborates a native 100-token, two-second sample and refuses late delivery, missing text, and tool output', () => {
+  const debug = { usage: { output: 100 }, timing: { stream_ms: 2_000, first_token_ms: 100 } };
+  for (const [options, expected] of [
+    [{}, 50], [{ arrived: () => 2_250 }, undefined], [{ arrived: (ms) => ms < 1_100 ? 100 : 2_100 }, undefined],
+    [{ tools: true }, undefined],
+    [{ omitFirstDelta: true }, undefined], [{ debug: { ...debug, timing: { ...debug.timing, stream_ms: 4_000 } } }, undefined],
+  ]) {
+    let clock = 0;
+    const meter = createTpsMeter(() => {}, { clock: () => clock });
+    streamingFixture(meter, (now) => { clock = now; }).emit({ debug, ...options });
+    assert.equal(meter.sample('a').tps, expected);
+    assert.equal(meter.sample('a').tokens, 100);
+  }
+});
+
+test('uses the post-first-token interval and CC Switch output and rate limits for measured speed', () => {
+  for (const [output, firstTokenMs, speed] of [
+    [99, 100, undefined],
+    [100, 100, 50],
+    [100, 0, 50],
+    [100, undefined, undefined],
+    [20_000, 100, 10_000],
+    [20_001, 100, undefined],
+  ]) {
+    let clock = 0;
+    const meter = createTpsMeter(() => {}, { clock: () => clock });
+    streamingFixture(meter, (now) => { clock = now; }).emit({
+      debug: { usage: { output }, timing: { first_token_ms: firstTokenMs, stream_ms: 2_000 } },
+    });
+    assert.equal(meter.sample('a').tps, speed);
+    assert.equal(meter.sample('a').firstTokenMs, firstTokenMs ?? 100);
+    assert.equal(meter.sample('a').tokens, output);
+    assert.equal(meter.sample('a').cacheHitRate, 40);
+  }
+  assert.equal(formatMeasuredTps(50.6), '51');
+  assert.equal(formatMeasuredTps(0.43), '0.4');
+});
+
+test('keeps counts and first response but removes speed when the same request fails or is interrupted', () => {
+  const debug = { usage: { output: 100 }, timing: { first_token_ms: 100, stream_ms: 2_000 } };
+  for (const [completion, wireFailure] of [
+    [{ outcome: 'failed' }, false], [{ outcome: 'interrupted' }, false],
+    [{ debug: { ...debug, finish_reason: 'error' } }, false], [{}, true],
+  ]) {
+    let clock = 0;
+    const meter = createTpsMeter(() => {}, { clock: () => clock });
+    streamingFixture(meter, (now) => { clock = now; }).emit({ debug, ...completion });
+    if (wireFailure) {
+      assert.equal(meter.sample('a').tps, 50);
+      meter.applyTiming('a', firstRequest, { usage: debug.usage, timing: debug.timing, unsuccessful: true });
+    }
+    // A late helper response without outcome cannot restore this request's speed.
+    meter.applyTiming('a', firstRequest, debug);
+    assert.equal(meter.sample('a').tps, undefined);
+    assert.equal(meter.sample('a').streamMs, undefined);
+    assert.equal(meter.sample('a').tokens, 100);
+    assert.equal(meter.sample('a').firstTokenMs, 100);
+  }
 });

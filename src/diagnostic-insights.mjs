@@ -119,13 +119,15 @@ const copy = {
     observed: '已观察压缩次数', current: '当前会话的请求异常', none: '已收集的样本中暂无标记', unavailable: '暂无可用请求记录',
     heat: '最近 14 天按模型活动（UTC）', heatNote: '每格为已观察的步骤数 / 已知 Token，不完整样本只计已知值。',
     device: '已观察的设备汇总', local: '本机', dev: '远程设备', quota: '额度消耗曲线', noQuota: '等待有恢复时间的额度快照。',
-    limit5h: '5 小时', limit7d: '每周', pace: '虚线为按窗口均匀消耗的参考，不代表预测。' },
+    limit5h: '5 小时', limit7d: '每周', resets: '恢复时间', noActivity: '最近 14 天暂无已观察的步骤。',
+    pace: '虚线为按窗口均匀消耗的参考，不代表预测。' },
   en: { title: 'Diagnostics & usage', model: 'Model', context: 'Context breakdown', estimate: 'Composition is estimated by Kimi and may include rounding.',
     missingContext: 'Native context breakdown is unavailable for this chat.', observed: 'Observed compactions', current: 'Current chat anomalies',
     none: 'No flags in the collected samples', unavailable: 'Request history is unavailable',
     heat: 'Activity by model, last 14 days (UTC)', heatNote: 'Each cell has observed steps / known tokens. Partial samples contribute known fields only.',
     device: 'Observed usage by device', local: 'This computer', dev: 'Remote device', quota: 'Quota consumption',
     noQuota: 'Waiting for quota snapshots with a reset time.', limit5h: '5 hours', limit7d: 'Weekly',
+    resets: 'Resets', noActivity: 'No observed steps in the last 14 days.',
     pace: 'The dashed line shows an even consumption rate for reference.' },
 };
 
@@ -161,14 +163,18 @@ export function createDiagnosticInsights(window, { language, identity, session, 
 
   function chart(curve, text) {
     const figure = element('figure');
-    figure.append(element('figcaption', text[curve.key] + ' · ' + new Date(curve.resetAt).toLocaleString(language())));
+    const caption = element('figcaption');
+    const used = new Intl.NumberFormat(language(), { style: 'percent', maximumFractionDigits: 1 }).format(curve.points.at(-1).used);
+    caption.append(element('strong', text[curve.key]), element('span', used));
+    figure.append(caption);
     const svg = (tag, props) => {
       const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
       for (const [name, value] of Object.entries(props)) node.setAttribute(name, value);
       return node;
     };
     const canvas = svg('svg', { viewBox: '0 0 240 88', role: 'img', 'aria-label': text[curve.key] + ' · ' + text.quota });
-    canvas.append(svg('path', { d: 'M8,80 H232 M8,80 L232,8', class: 'xtools-quota-reference' }),
+    canvas.append(svg('path', { d: 'M8,8 H232 M8,44 H232 M8,80 H232', class: 'xtools-quota-grid' }),
+      svg('path', { d: 'M8,80 L232,8', class: 'xtools-quota-reference' }),
       svg('polyline', { points: curve.points.map(p => (8 + 224 * p.elapsed) + ',' + (80 - 72 * p.used)).join(' '),
         class: 'xtools-quota-line' }));
     for (const point of curve.points) {
@@ -178,8 +184,15 @@ export function createDiagnosticInsights(window, { language, identity, session, 
       circle.append(tip);
       canvas.append(circle);
     }
-    figure.append(canvas);
+    figure.append(canvas, element('p', text.resets + ' · ' + new Date(curve.resetAt).toLocaleString(language())));
     return figure;
+  }
+
+  function panel(title, ...children) {
+    const section = element('section');
+    section.className = 'xtools-insight-panel';
+    section.append(element('h4', title), ...children);
+    return section;
   }
 
   function paint() {
@@ -191,30 +204,53 @@ export function createDiagnosticInsights(window, { language, identity, session, 
     const visible = session();
     const matching = (rows ?? []).filter(r => r.session === visible?.session && r.device === visible?.device);
     const flags = [...new Set([...requestAnomalies(matching).values()].flat())];
-    const nodes = [element('h3', text.title), element('h4', text.current),
-      element('p', rows ? flags.map(key => anomalyLabels[locale]?.[key] ?? anomalyLabels.en[key]).join(' · ') || text.none : text.unavailable),
-      element('p', text.observed + ' · ' + (matching.length ? observedCompactions(matching) : '—')), element('h4', text.context)];
+    const nodes = [element('h3', text.title)];
+    const sessionPanels = element('div');
+    sessionPanels.className = 'xtools-insight-session';
+    const anomalies = flags.length ? element('div') : element('p', rows ? text.none : text.unavailable);
+    if (flags.length) {
+      anomalies.className = 'xtools-request-flags';
+      anomalies.append(...flags.map(key => element('span', (anomalyLabels[locale] ?? anomalyLabels.en)[key])));
+    }
+    sessionPanels.append(panel(text.current, anomalies,
+      element('p', text.observed + ' · ' + (matching.length ? observedCompactions(matching) : '—'))));
     if (context) {
-      nodes.push(element('p', format(context.used) + ' / ' + format(context.max) + ' Token · ' + text.estimate));
+      const usage = element('strong', format(context.used) + ' / ' + format(context.max) + ' Token');
+      usage.className = 'xtools-context-usage';
       const list = element('ul');
-      list.append(...context.groups.map(row => element('li', (roleNames[locale] ?? roleNames.en)[row.role] + ' · ≈ ' + format(row.tokens))));
-      nodes.push(list);
-    } else nodes.push(element('p', text.missingContext));
-    nodes.push(element('h4', text.quota));
+      list.className = 'xtools-context-breakdown';
+      const bar = element('div');
+      bar.className = 'xtools-context-bar';
+      bar.setAttribute('aria-hidden', 'true');
+      for (const row of context.groups) {
+        const item = element('li');
+        item.dataset.contextRole = row.role;
+        item.append(element('span', (roleNames[locale] ?? roleNames.en)[row.role]), element('strong', '≈ ' + format(row.tokens)));
+        list.append(item);
+        if (row.tokens > 0) {
+          const part = element('span');
+          part.dataset.contextRole = row.role;
+          part.style.flexGrow = String(row.tokens);
+          bar.append(part);
+        }
+      }
+      sessionPanels.append(panel(text.context, usage, bar, list, element('p', text.estimate)));
+    } else sessionPanels.append(panel(text.context, element('p', text.missingContext)));
+    nodes.push(sessionPanels);
     const account = identity();
     const curves = account ? quotaCurves(samples(JSON.stringify([account.account, account.space ?? null]))) : [];
     if (curves.length) {
       const group = element('div');
       group.className = 'xtools-quota-curves';
       group.append(...curves.map(curve => chart(curve, text)));
-      nodes.push(group, element('p', text.pace));
-    } else nodes.push(element('p', text.noQuota));
+      nodes.push(panel(text.quota, group, element('p', text.pace)));
+    } else nodes.push(panel(text.quota, element('p', text.noQuota)));
     const today = new Date().setUTCHours(0, 0, 0, 0), since = today - 13 * day;
     const dateKey = at => new Date(at).toISOString().slice(0, 10);
     const days = Array.from({ length: 14 }, (_, i) => dateKey(since + i * day));
     const cells = usageBuckets(rows ?? [], since, (row, at) => JSON.stringify([row.model ?? '—', dateKey(at)]));
     const models = [...new Set([...cells.keys()].map(key => JSON.parse(key)[0]))].slice(0, 25);
-    nodes.push(element('h4', text.heat), element('p', text.heatNote));
+    const activity = panel(text.heat, element('p', text.heatNote));
     if (models.length) {
       const table = element('table'), head = element('tr');
       head.append(element('th', text.model), ...days.map(d => element('th', d.slice(5))));
@@ -234,18 +270,21 @@ export function createDiagnosticInsights(window, { language, identity, session, 
       table.append(h, b);
       const scroll = element('div');
       scroll.className = 'xtools-usage-heatmap';
+      scroll.tabIndex = 0;
+      scroll.setAttribute('role', 'region');
+      scroll.setAttribute('aria-label', text.heat);
       scroll.append(table);
-      nodes.push(scroll);
-    }
+      activity.append(scroll);
+    } else activity.append(element('p', text.noActivity));
+    nodes.push(activity);
     if (deviceSummary()) {
       const byDevice = usageBuckets(rows ?? [], since, row => row.device ?? '');
       const names = new Map((rows ?? []).filter(row => row.device && row.deviceName).map(row => [row.device, row.deviceName]));
-      nodes.push(element('h4', text.device));
       const list = element('ul');
       let index = 0;
       for (const [device, values] of byDevice) list.append(element('li',
         (device ? names.get(device) ?? text.dev + ' ' + ++index : text.local) + ' · ' + format(values.requests) + ' / ' + format(values.tokens) + ' Token'));
-      nodes.push(list);
+      nodes.push(panel(text.device, list));
     }
     root.replaceChildren(...nodes);
   }

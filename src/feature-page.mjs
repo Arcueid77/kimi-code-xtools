@@ -2,6 +2,8 @@ import { featureDefinitions, modes, profiles } from './feature-config.mjs';
 
 const words = {
   zh: {
+    search: '查找功能', noMatches: '没有匹配的功能。',
+    usage: '诊断与用量', conversation: '会话与编辑', devices: '远程主机与提醒', preferences: '外观与配置',
     profile: '预设', standard: '标准', compatible: '兼容', full: '完整', custom: '自定义',
     auto: '自动', on: '开启', off: '关闭', recommended: '恢复推荐设置', probe: '重新探测',
     disable: '全部关闭', explainRestart: '更改启动期功能后请重开客户端。', dependencies: '依赖',
@@ -37,6 +39,8 @@ const words = {
     'hook-conflict': '网络接口已被其他工具替换。',
   },
   en: {
+    search: 'Find a feature', noMatches: 'No matching features.',
+    usage: 'Diagnostics and usage', conversation: 'Chat and editing', devices: 'Remote hosts and alerts', preferences: 'Appearance and configuration',
     profile: 'Preset', standard: 'Standard', compatible: 'Compatible', full: 'Full', custom: 'Custom',
     auto: 'Auto', on: 'On', off: 'Off', recommended: 'Restore recommended', probe: 'Run compatibility checks',
     disable: 'Turn all off', explainRestart: 'Reopen Desktop after changing startup features.', dependencies: 'Requires',
@@ -73,6 +77,11 @@ const words = {
   },
 };
 
+const groupByModule = {
+  metrics: 'usage', chat: 'conversation', sidebar: 'conversation',
+  remote: 'devices', attention: 'devices', appearance: 'preferences', settings: 'preferences',
+};
+
 export function createFeaturePage(document, api, language, nativeUi, details = {}) {
   const definitions = new Map(featureDefinitions.map((feature) => [feature.id, feature]));
   const root = document.createElement('div');
@@ -81,7 +90,18 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
   info.className = 'xtools-workspace-note';
   info.setAttribute('role', 'status');
   const table = document.createElement('div');
-  table.className = 'xtools-workspace-group xtools-feature-list';
+  table.className = 'xtools-feature-catalog';
+  const searchField = document.createElement('label');
+  searchField.className = 'xtools-feature-search';
+  const searchLabel = document.createElement('span');
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.maxLength = 120;
+  searchField.append(searchLabel, search);
+  const noMatches = document.createElement('p');
+  noMatches.className = 'xtools-workspace-note xtools-empty-state';
+  noMatches.setAttribute('role', 'status');
+  const groups = new Map();
   const diagnostics = document.createElement('div');
   const output = document.createElement('pre');
   output.className = 'xtools-feature-diagnostics';
@@ -121,7 +141,7 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
   const safe = button(async () => { if (!(await api.safe())) { note = 'failedSafe'; render(); } });
   summary.className = 'xtools-feature-actions';
   summary.append(profile, recommended, probe, disable);
-  root.append(summary, table, info);
+  root.append(searchField, summary, info, table, noMatches);
   const download = button(() => {
     const url = URL.createObjectURL(new Blob([output.textContent], { type: 'application/json' }));
     const anchor = document.createElement('a');
@@ -135,6 +155,18 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
   actions.append(download, safe);
   diagnostics.append(actions, output);
 
+  for (const group of new Set(Object.values(groupByModule))) {
+    const section = document.createElement('section');
+    const heading = document.createElement('h3');
+    heading.id = 'xtools-feature-group-' + group;
+    section.setAttribute('aria-labelledby', heading.id);
+    const list = document.createElement('div');
+    list.className = 'xtools-workspace-group xtools-feature-list';
+    section.append(heading, list);
+    table.append(section);
+    groups.set(group, { section, heading, list });
+  }
+
   for (const { id } of featureDefinitions) {
     const row = document.createElement('div');
     row.className = 'xtools-workspace-row';
@@ -145,16 +177,30 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     caption.append(title, detail);
     const mode = select(modes, (value) => void api.mode(id, value));
     row.append(caption, mode);
+    let entry = row;
     if (details[id]) {
       const panel = document.createElement('section');
       panel.className = 'xtools-feature-panel';
       panel.dataset.xtoolsFeature = id;
       panel.setAttribute('aria-labelledby', title.id);
       panel.append(row, details[id]);
-      table.append(panel);
-    } else table.append(row);
-    rows.set(id, { title, detail, mode });
+      entry = panel;
+    }
+    groups.get(groupByModule[id.split('.')[0]] ?? 'preferences').list.append(entry);
+    rows.set(id, { title, detail, mode, entry });
   }
+
+  function filter(copy) {
+    const terms = search.value.normalize('NFKC').toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+    for (const [id, { title, detail, entry }] of rows) {
+      const haystack = (title.textContent + ' ' + detail.textContent + ' ' + id).normalize('NFKC').toLocaleLowerCase();
+      entry.hidden = !terms.every((term) => haystack.includes(term));
+    }
+    for (const { section, list } of groups.values()) section.hidden = ![...list.children].some((child) => !child.hidden);
+    noMatches.hidden = [...groups.values()].some(({ section }) => !section.hidden);
+    noMatches.textContent = noMatches.hidden ? '' : copy.noMatches;
+  }
+  search.oninput = () => filter(words[language()] ?? words.en);
 
   function render() {
     const value = api.snapshot();
@@ -163,6 +209,8 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     const key = JSON.stringify([value, zh, note]);
     if (updated === key && (!nativeUi.available || buttons.every(({ view }) => view))) return;
     updated = key;
+    searchLabel.textContent = copy.search;
+    for (const [group, { heading }] of groups) heading.textContent = copy[group];
     profileLabel.textContent = copy.profile;
     preset.value = value.settings.profile;
     for (const option of preset.options) option.textContent = copy[option.value];
@@ -184,11 +232,13 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
       mode.disabled = Boolean(launcherTerminal);
       const remove = id === 'remote.terminal' && value.boot.terminal && mode.value === 'off';
       const deps = meta.dependencies.map((dependency) => definitions.get(dependency).title[zh ? 0 : 1]).join(', ');
-      detail.textContent = [copy[launcherTerminal ? 'unsupported' : status.state],
+      detail.dataset.state = launcherTerminal ? 'unsupported' : status.state;
+      detail.textContent = [copy[detail.dataset.state],
       copy[launcherTerminal ? 'runtime-terminal-unavailable' : remove ? 'terminal-remove' : status.reason] ??
         (status.state === 'restart-required' ? copy.explainRestart : ''),
       deps ? `${copy.dependencies} ${deps}` : ''].filter(Boolean).join(' · ');
     }
+    filter(copy);
     const { desktopVersion, bundle, bundleHash, revision, terminal } = value.boot;
     output.textContent = JSON.stringify({ desktopVersion, bundle, bundleHash, revision, terminal,
       profile: value.settings.profile, features: value.states, hookConflicts: value.hookConflicts }, null, 2);

@@ -1,4 +1,4 @@
-import { createTpsMeter, observeKapSocket } from './tps.mjs';
+import { createTpsMeter, formatMeasuredTps, generationSpeedUnavailable, observeKapSocket } from './tps.mjs';
 import { findStandaloneWorkspace, hasStandaloneDefaultName, isRemoteStandaloneWorkspace, openStandaloneSession, standaloneRoot } from './workspace.mjs';
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
@@ -57,20 +57,23 @@ const copy = {
   zh: {
     noProject: '不关联项目', chooseProject: '选择项目', addProject: '添加项目',
     standaloneGroup: '无项目会话',
-    speed: '生成速度', firstToken: '主机首响应', cacheHit: '缓存命中率', waiting: '当前会话还没有速度样本。',
+    speed: '生成速度', firstToken: '主机首响应', cacheHit: '缓存命中率', outputTokens: '输出 Token', waiting: '当前会话还没有速度样本。',
     liveSpeed: '实时估算', waitingForStream: '正在等待足够的流式输出…',
     liveDetail: '根据收到的回答和思考文本估算。',
-    measurement: (tokens, ms) => `最近一次模型请求输出 ${tokens} Token，流式生成 ${(ms / 1_000).toFixed(2)} 秒。`,
-    output: (tokens) => `输出 ${tokens} Token`,
+    previous: '上一请求', previousSpeed: '上一请求生成速度',
+    measurement: (ms) => `从首字到请求结束用时 ${(ms / 1_000).toFixed(2)} 秒。`,
+    unmeasuredDetail: '实测速率需要成功完成的连续流式请求，且至少输出 100 Token。',
   },
   en: {
     noProject: 'No project', chooseProject: 'Select project', addProject: 'New project',
     standaloneGroup: 'No project',
-    speed: 'Generation speed', firstToken: 'Host first response', cacheHit: 'Cache hit rate', waiting: 'No speed sample for this chat yet.',
+    speed: 'Generation speed', firstToken: 'Host first response', cacheHit: 'Cache hit rate', outputTokens: 'Output tokens',
+    waiting: 'No speed sample for this chat yet.',
     liveSpeed: 'Live estimate', waitingForStream: 'Waiting for enough streaming output…',
     liveDetail: 'Estimated from streamed answers and reasoning text.',
-    measurement: (tokens, ms) => `The last model request generated ${tokens} tokens in ${(ms / 1_000).toFixed(2)} seconds.`,
-    output: (tokens) => `${tokens} output tokens`,
+    previous: 'Previous request', previousSpeed: 'Previous request speed',
+    measurement: (ms) => `${(ms / 1_000).toFixed(2)} seconds from first output to request end.`,
+    unmeasuredDetail: 'Measured speed requires a successful continuous stream with at least 100 output tokens.',
   },
 };
 
@@ -564,30 +567,34 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     const locale = language();
     const labels = copy[locale];
     const live = meter?.live(id);
-    if (live) {
-      const estimated = live.tps !== undefined;
-      const badge = estimated ? `≈ ${formatTps(live.tps, locale)} TPS` : '— TPS';
-      const speed = estimated ? `${badge} · ${labels.liveSpeed}` : labels.waitingForStream;
-      const detail = estimated ? labels.liveDetail : labels.waitingForStream;
-      return { badge, speed, detail, sampleDetail: estimated ? detail : undefined, firstToken: '—', cacheHit: '—', history };
-    }
     const sample = meter?.sample(id);
-    const badge = `${formatTps(sample?.tps, locale)} TPS`;
-    const missing = missingStreamingTiming(locale);
-    if (!sample) return { badge, speed: `— · ${missing}`, detail: labels.waiting, firstToken: '—', cacheHit: '—', history };
+    const active = store('kimi.sessions')?.sessions?.find((entry) => entry.id === id);
+    const generating = live !== undefined || meter?.running(id) || active?.activity === 'turn' ||
+      (id && store('kimi.sessionViews')?.isMainTurnActive?.(id, active?.mainTurnActive)) || active?.mainTurnActive;
+    const empty = { badge: '— TPS', speedLabel: labels.speed, firstToken: '—', cacheHit: '—', tokens: '—', history };
+    if (live?.tps !== undefined) {
+      const badge = `≈ ${formatTps(live.tps, locale)} TPS`;
+      return { ...empty, badge, speed: `${badge} · ${labels.liveSpeed}`, detail: labels.liveDetail, sampleDetail: labels.liveDetail };
+    }
+    if (generating && sample?.tps === undefined) {
+      return { ...empty, speed: labels.waitingForStream, detail: labels.waitingForStream };
+    }
+    if (!sample) return { ...empty, speed: `— · ${missingStreamingTiming(locale)}`, detail: labels.waiting };
     const measured = sample.tps !== undefined;
-    const sampleDetail = measured ? labels.measurement(sample.tokens, sample.streamMs)
-      : sample.tokens === undefined ? '' : labels.output(sample.tokens);
+    const speed = measured ? `${formatMeasuredTps(sample.tps)} TPS` : generationSpeedUnavailable(locale);
+    const sampleDetail = measured ? labels.measurement(sample.streamMs) : labels.unmeasuredDetail;
     const ms = sample.firstTokenMs;
     const latency = ms === undefined ? '—' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(2)} s`;
     return {
-      badge,
-      speed: measured ? badge : `— · ${missing}`,
+      badge: generating ? `${labels.previous} · ${speed}` : speed,
+      speedLabel: generating ? labels.previousSpeed : labels.speed,
+      speed,
       sampleDetail,
-      detail: measured ? sampleDetail : [missing, sampleDetail].filter(Boolean).join(' · '),
+      detail: sampleDetail,
       firstToken: ms !== undefined && sample.firstTokenEstimated ? `≈ ${latency}` : latency,
       firstTokenLabel: timingLabel(sample.firstKind, locale),
       cacheHit: sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`,
+      tokens: sample.tokens === undefined ? '—' : new Intl.NumberFormat(locale).format(sample.tokens),
       history,
     };
   }
@@ -604,7 +611,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     }
 
     const labels = text();
-    const { badge, speed, sampleDetail, firstToken, firstTokenLabel, cacheHit } = readout();
+    const { badge, speedLabel, speed, sampleDetail, firstToken, firstTokenLabel, cacheHit, tokens } = readout();
     for (const anchor of anchors) {
       let indicator = anchor.previousElementSibling;
       if (!indicator?.classList.contains('xtools-tps')) {
@@ -620,15 +627,17 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
               <span class="xtools-tps-label"></span><strong class="xtools-tps-speed"></strong>
               <span class="xtools-first-token-label"></span><strong class="xtools-first-token"></strong>
               <span class="xtools-cache-hit-label"></span><strong class="xtools-cache-hit"></strong>
+              <span class="xtools-output-tokens-label"></span><strong class="xtools-output-tokens"></strong>
             </span>
             <span class="xtools-tps-detail"></span>
           </span>`;
         anchor.before(indicator);
       }
       for (const [name, value] of [
-        ['tps-value', badge], ['tps-label', labels.speed], ['tps-speed', speed],
+        ['tps-value', badge], ['tps-label', speedLabel], ['tps-speed', speed],
         ['first-token-label', firstTokenLabel ?? labels.firstToken], ['first-token', firstToken],
-        ['cache-hit-label', labels.cacheHit], ['cache-hit', cacheHit], ['tps-detail', sampleDetail ?? ''],
+        ['cache-hit-label', labels.cacheHit], ['cache-hit', cacheHit],
+        ['output-tokens-label', labels.outputTokens], ['output-tokens', tokens], ['tps-detail', sampleDetail ?? ''],
       ]) {
         const field = indicator.querySelector('.xtools-' + name);
         if (field.textContent !== value) field.textContent = value;
@@ -1008,9 +1017,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           refreshSpeedBadges();
           const session = activeSession();
           const sample = generation.sample(session);
-          const workspace = sample?.requestId && sample.tps === undefined && isLocal(session)
+          const needsTiming = sample && (sample.tps === undefined || sample.firstTokenMs === undefined || sample.firstTokenEstimated);
+          const workspace = sample?.requestId && needsTiming && isLocal(session)
             ? store('kimi.sessions')?.sessions?.find((entry) => entry.id === session)?.workspaceId : undefined;
-          const key = workspace && JSON.stringify([session, workspace, sample.requestId]);
+          const key = workspace && JSON.stringify([session, workspace, sample.stepIndex, sample.requestId]);
           if (lastLookup === key) return;
           lastLookup = key;
           pending?.abort();
@@ -1027,7 +1037,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
             }
             if (value && !signal.aborted && activeSession() === session) generation.applyTiming(session, request, value);
           })().catch(() => {});
-        }, ['kimi.sessions']);
+        }, ['kimi.sessions', 'kimi.sessionViews']);
         scope.own(() => {
           pending?.abort();
           meter = undefined;

@@ -9,12 +9,13 @@ const copy = {
   zh: { title: '请求与错误', device: '设备', project: '项目', model: '模型', period: '时间', result: '状态', all: '全部',
     today: '最近 24 小时', week: '最近 7 天', slow: '首响应 ≥ 5 秒', time: '开始时间', first: '主机首响应', stream: '流式耗时', output: '输出 Token',
     completed: '完成', interrupted: '已中断', failed: '失败', running: '进行中', unknown: '未确认', delivery: '发送', offline: '设备未连接',
-    turn: '会话轮次', local: '本机', open: '打开会话', refresh: '刷新记录', previous: '上一页', next: '下一页', empty: '当前范围暂无记录。',
+    turn: '会话轮次', local: '本机', open: '打开会话', actions: '操作', refresh: '刷新记录', refreshing: '正在刷新…',
+    previous: '上一页', next: '下一页', empty: '当前范围暂无记录。', scopeDetails: '统计范围与异常规则',
     unavailable: '无法读取请求记录。', coverage: '仅统计这个客户端已观察的模型步骤。完整采集比例未知。', oldest: '最早记录',
     started: '开始采集', expired: '过期淘汰', evicted: '达到条数上限淘汰', writeFailed: '部分记录尚未保存', dropped: '缓冲区丢弃',
     requests: '已观察模型步骤', errors: '失败记录', tokens: '已知 Token 合计', cache: '加权缓存命中率', complete: 'Token 字段齐全',
     reverted: '已撤回', approximate: '≈ ', timing: '计时口径', details: '详情', close: '关闭详情',
-    attempt: '整次模型调用吞吐', streamRate: '流式 TPS', trends: '首响应与流式速度', samples: '样本',
+    attempt: '整次模型调用吞吐', streamRate: '流式 TPS', unmeasured: '未实测', trends: '首响应与流式速度', samples: '样本',
     bucket: '时间段', trendFirst: '首响应 P50', trendP95: '首响应 P95', exactStream: '流式 TPS',
     scope: '会话 / Agent / 轮次 / 步骤', input: '已知输入', updated: '更新时间', source: '来源',
     live: '实时事件', replay: '回放补全', legacy: '旧记录', partial: '未观察到开始', late: '运行时加载',
@@ -25,12 +26,13 @@ const copy = {
   en: { title: 'Requests & errors', device: 'Device', project: 'Project', model: 'Model', period: 'Period', result: 'Status', all: 'All',
     today: 'Last 24 hours', week: 'Last 7 days', slow: 'First response ≥ 5 s', time: 'Started', first: 'Host first response', stream: 'Streaming', output: 'Output tokens',
     completed: 'Completed', interrupted: 'Interrupted', failed: 'Failed', running: 'Running', unknown: 'Unconfirmed', delivery: 'Delivery', offline: 'Device disconnected',
-    turn: 'Conversation turn', local: 'This computer', open: 'Open chat', refresh: 'Refresh records', previous: 'Previous', next: 'Next', empty: 'No records in this range.',
+    turn: 'Conversation turn', local: 'This computer', open: 'Open chat', actions: 'Actions', refresh: 'Refresh records', refreshing: 'Refreshing…',
+    previous: 'Previous', next: 'Next', empty: 'No records in this range.', scopeDetails: 'Coverage and anomaly rules',
     unavailable: 'Could not load request history.', coverage: 'Counts model steps observed by this client. Total collection coverage is unknown.', oldest: 'Oldest record',
     started: 'Collection started', expired: 'Expired records', evicted: 'Evicted at record limit', writeFailed: 'Some records have not been saved', dropped: 'Dropped from buffer',
     requests: 'Observed model steps', errors: 'Failed records', tokens: 'Known tokens', cache: 'Weighted cache hit rate', complete: 'Complete token fields',
     reverted: 'Reverted', approximate: '≈ ', timing: 'Timing basis', details: 'Details', close: 'Close details',
-    attempt: 'Whole model call throughput', streamRate: 'Streaming TPS', trends: 'First response and streaming speed', samples: 'samples',
+    attempt: 'Whole model call throughput', streamRate: 'Streaming TPS', unmeasured: 'Unmeasured', trends: 'First response and streaming speed', samples: 'samples',
     bucket: 'Interval', trendFirst: 'First response P50', trendP95: 'First response P95', exactStream: 'Streaming TPS',
     scope: 'Session / Agent / Turn / Step', input: 'Known input', updated: 'Updated', source: 'Source',
     live: 'Live event', replay: 'Filled from replay', legacy: 'Legacy record', partial: 'Start unobserved', late: 'Runtime attachment',
@@ -162,14 +164,19 @@ export function createRequestPage({ window, language, identity, read, describeDe
   root.dataset.xtoolsSection = 'requests';
   root.hidden = true;
   root.setAttribute('aria-labelledby', 'xtools-requests-title');
-  root.innerHTML = '<h2 id="xtools-requests-title"></h2><p class="xtools-workspace-note" data-coverage></p>' +
-    '<div class="xtools-request-filters"></div><p class="xtools-workspace-note" data-anomaly-coverage hidden></p><dl class="xtools-workspace-metrics xtools-request-totals"></dl>' +
+  root.innerHTML = '<header class="xtools-page-heading"><h2 id="xtools-requests-title"></h2>' +
+    '<button type="button" class="xtools-workspace-button" data-refresh></button></header>' +
+    '<dl class="xtools-workspace-metrics xtools-request-totals"></dl><div class="xtools-request-filters"></div>' +
+    '<details class="xtools-request-coverage"><summary data-coverage-title></summary>' +
+    '<p class="xtools-workspace-note" data-coverage></p><p class="xtools-workspace-note" data-anomaly-coverage hidden></p></details>' +
     '<details class="xtools-workspace-group xtools-request-trends"><summary></summary><ul></ul>' +
-    '<div class="xtools-request-table"><table><thead><tr></tr></thead><tbody></tbody></table></div></details>' +
-    '<p class="xtools-workspace-note" data-status role="status"></p><div class="xtools-workspace-group xtools-request-detail" hidden></div>' +
-    '<div class="xtools-workspace-group xtools-request-table"><table><thead><tr></tr></thead><tbody></tbody></table></div>' +
-    '<div class="xtools-request-footer"><button type="button" data-previous></button><button type="button" data-next></button>' +
-    '<button type="button" data-refresh></button><button type="button" data-export-json></button><button type="button" data-export-csv></button></div>';
+    '<div class="xtools-request-table" role="region" tabindex="0"><table><thead><tr></tr></thead><tbody></tbody></table></div></details>' +
+    '<p class="xtools-workspace-note" data-status role="status"></p><div id="xtools-request-detail" class="xtools-workspace-group xtools-request-detail" hidden></div>' +
+    '<div class="xtools-workspace-group xtools-request-table" role="region" tabindex="0" aria-labelledby="xtools-requests-title">' +
+    '<table><thead><tr></tr></thead><tbody></tbody></table></div>' +
+    '<div class="xtools-request-footer"><div class="xtools-request-pagination"><button type="button" data-previous></button>' +
+    '<span data-page-position></span><button type="button" data-next></button></div>' +
+    '<div class="xtools-request-export"><button type="button" data-export-json></button><button type="button" data-export-csv></button></div></div>';
   const find = (selector) => root.querySelector(selector);
   const element = (tag, text) => { const node = document.createElement(tag); node.textContent = text; return node; };
   const button = (label, action) => {
@@ -198,12 +205,13 @@ export function createRequestPage({ window, language, identity, read, describeDe
   let visible = false;
   let timer;
   let page = 0;
-  let readKey;
+  let readKey, readSnapshot;
   let error;
   let pending;
   let painted;
   let revision = 0;
   let flaggedRevision, flagsByRow, hasModelPair;
+  const rowButtons = new Map();
 
   function paintDetail(row, strings, locale, display, duration, date) {
     const panel = find('.xtools-request-detail');
@@ -235,7 +243,20 @@ export function createRequestPage({ window, language, identity, read, describeDe
     if (row.confirmedAt !== undefined) notes.push([strings.confirmed, date(row.confirmedAt)]);
     const data = document.createElement('dl');
     for (const [label, value] of notes) data.append(element('dt', label), element('dd', value));
-    panel.replaceChildren(element('h3', slower || strings.details), button(strings.close, () => { detailKey = undefined; paint(); }), data);
+    const title = element('h3', slower || strings.details);
+    title.tabIndex = -1;
+    title.dataset.requestAction = 'detail-heading';
+    const close = button(strings.close, () => {
+      const original = detailKey;
+      detailKey = undefined;
+      paint();
+      rowButtons.get(original)?.details.focus();
+    });
+    close.dataset.requestAction = 'close';
+    const header = document.createElement('header');
+    header.className = 'xtools-page-heading';
+    header.append(title, close);
+    panel.replaceChildren(header, data);
   }
 
   function paint() {
@@ -255,12 +276,18 @@ export function createRequestPage({ window, language, identity, read, describeDe
     if (!hasModelPair && filters.anomaly === 'model') delete filters.anomaly;
     const chosen = filterRequests(rows, filters, Date.now(), flags);
     const writes = writeStatus();
-    const key = JSON.stringify([locale, revision, [...deviceState], chosen.length, page, filters, error, detailKey, writes, useAnomalies]);
+    const refreshButton = find('[data-refresh]');
+    refreshButton.textContent = pending ? strings.refreshing : strings.refresh;
+    refreshButton.setAttribute('aria-busy', String(Boolean(pending)));
+    const key = JSON.stringify([locale, revision, [...deviceState], chosen.length, page, filters, error, detailKey, writes,
+      useAnomalies, Boolean(pending && !chosen.length)]);
     if (key === painted) return;
     painted = key;
     const fmt = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
     const display = (value) => measurement(value) === undefined ? '—' : fmt.format(value);
     const date = (at) => measurement(at) === undefined ? '—' : new Date(at).toLocaleString(locale);
+    const calendarDay = new Intl.DateTimeFormat(locale, { dateStyle: 'short' });
+    const clockTime = new Intl.DateTimeFormat(locale, { timeStyle: 'medium' });
     const duration = (value) => value ? (value.estimated ? strings.approximate : '') + display(value.value) + ' ms' : '—';
     const choices = (key) => [...new Set(rows.map((row) => row[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b)).map((value) => [value, value]);
     const options = { device: [...deviceState].map(([id, device]) => [id, device.name]), project: choices('project'), model: choices('model'),
@@ -283,12 +310,13 @@ export function createRequestPage({ window, language, identity, read, describeDe
       }
     }
     find('h2').textContent = strings.title;
+    find('[data-coverage-title]').textContent = strings.scopeDetails;
     find('[data-anomaly-coverage]').hidden = !useAnomalies;
     find('[data-anomaly-coverage]').textContent = useAnomalies ? anomalyCoverage(locale) : '';
     find('[data-coverage]').textContent = [strings.coverage, strings.oldest + ' · ' + date(coverage.oldestAt),
       strings.started + ' · ' + date(coverage.startedAt), coverage.expired && strings.expired + ' ' + coverage.expired,
       coverage.evicted && strings.evicted + ' ' + coverage.evicted].filter(Boolean).join(' · ');
-    find('[data-status]').textContent = [error ? strings.unavailable : chosen.length ? '' : strings.empty,
+    find('[data-status]').textContent = [error ? strings.unavailable : chosen.length ? '' : pending ? strings.refreshing : strings.empty,
       (writes.failed || coverage.writeFailed) && strings.writeFailed, writes.dropped && strings.dropped + ' ' + writes.dropped].filter(Boolean).join(' · ');
     const totals = summarizeRequests(chosen);
     find('.xtools-request-totals').replaceChildren(...[
@@ -297,6 +325,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
     ].map(([label, value]) => { const card = document.createElement('div'); card.append(element('dt', strings[label]), element('dd', value)); return card; }));
     const trends = requestTrends(chosen);
     find('.xtools-request-trends summary').textContent = strings.trends;
+    find('.xtools-request-trends [role="region"]').setAttribute('aria-label', strings.trends);
     find('.xtools-request-trends ul').replaceChildren(
       ...trends.first.map((entry) => element('li', timingLabel(entry.kind, locale) + ' · ' + entry.count + ' ' + strings.samples +
         ' · P50 ' + display(entry.median) + ' ms · P95 ' + display(entry.p95) + ' ms')),
@@ -314,41 +343,86 @@ export function createRequestPage({ window, language, identity, read, describeDe
         latency.p95 === undefined ? '—' : display(latency.p95) + ' ms', ...streams.map(speed)].map((value) => element('td', value)));
       return row;
     }));
+    const focused = document.activeElement?.dataset?.requestAction;
+    const focusedRow = document.activeElement?.closest('[data-request-row]')?.dataset.requestRow;
     paintDetail(chosen.find((row) => detailKey === keyOf(row)), strings, locale, display, duration, date);
-    find(':scope > .xtools-request-table thead tr').replaceChildren(...['time', 'device', 'project', 'model', 'result', 'first', 'stream', 'output', 'open'].map((key) => element('th', strings[key])));
+    find(':scope > .xtools-request-table thead tr').replaceChildren(...['time', 'device', 'project', 'model', 'result', 'first', 'stream', 'output', 'actions']
+      .map((key) => { const header = element('th', strings[key]); header.scope = 'col'; return header; }));
+    rowButtons.clear();
     page = Math.min(page, Math.max(0, Math.ceil(chosen.length / pageSize) - 1));
     find(':scope > .xtools-request-table tbody').replaceChildren(...chosen.slice(page * pageSize, (page + 1) * pageSize).map((row) => {
       const tr = document.createElement('tr');
+      const rowKey = keyOf(row);
+      tr.dataset.requestRow = rowKey;
       const anomalous = flags?.get(row);
       if (anomalous?.length) tr.dataset.xtoolsAnomaly = '';
       const device = deviceState.get(row.device ?? '@local');
-      const result = [row.kind !== 'step' ? strings[row.kind] : '', strings[row.outcome] ?? strings.unknown,
-        row.errorCode ?? row.reason, row.http ? 'HTTP ' + row.http : '', row.reverted ? strings.reverted : ''].filter(Boolean).join(' · ');
+      const result = [row.kind !== 'step' ? strings[row.kind] : '', strings[row.outcome] ?? strings.unknown].filter(Boolean).join(' · ');
+      const explanation = [row.errorCode ?? row.reason, row.http ? 'HTTP ' + row.http : '', row.reverted ? strings.reverted : '']
+        .filter(Boolean).join(' · ');
       const first = filters.timing ? timingFor(row, filters.timing) : firstResponse(row);
       const speed = requestSpeed(row.stream);
       const stream = speed === undefined ? undefined : row.stream;
-      for (const value of [date(rowTime(row)), device.name, row.project ?? '—', row.model ?? '—',
-        result, duration(first), duration(stream), display(stream?.output ?? row.usage?.output)]) tr.append(element('td', value));
+      for (const value of ['—', device.name, row.project ?? '—', row.model ?? '—',
+        '', duration(first), duration(stream), display(stream?.output ?? row.usage?.output)]) tr.append(element('td', value));
+      const started = new Date(rowTime(row) ?? NaN);
+      if (Number.isFinite(started.getTime())) {
+        const at = element('time', clockTime.format(started));
+        at.dateTime = started.toISOString();
+        tr.children[0].replaceChildren(at, element('small', calendarDay.format(started)));
+      }
+      const outcome = element('span', result);
+      outcome.className = 'xtools-status-label';
+      outcome.dataset.tone = row.outcome ?? 'muted';
+      tr.children[4].append(outcome);
+      if (explanation) tr.children[4].append(element('small', explanation));
       if (first) tr.children[5].append(element('small', timingLabel(first.kind ?? 'legacy', locale)));
-      if (anomalous?.length) tr.children[4].append(element('small',
-        anomalous.map(flag => (anomalyLabels[locale] ?? anomalyLabels.en)[flag]).join(' · ')));
-      if (row.kind === 'step') tr.children[6].append(element('small', speed === undefined ? missingStreamingTiming(locale) : display(speed) + ' TPS'));
+      if (anomalous?.length) {
+        const list = document.createElement('div');
+        list.className = 'xtools-request-flags';
+        list.append(...anomalous.map((flag) => element('span', (anomalyLabels[locale] ?? anomalyLabels.en)[flag])));
+        tr.children[4].append(list);
+      }
+      if (row.kind === 'step') {
+        const note = element('small', speed === undefined ? strings.unmeasured : display(speed) + ' TPS');
+        if (speed === undefined) note.title = missingStreamingTiming(locale);
+        tr.children[6].append(note);
+      }
       const cell = document.createElement('td');
       const jump = button(strings.open, () => {
         if (scopeKey() === readKey) openSession(row.device ? remoteId(remoteHost(row.account, row.device), row.session) : row.session);
       });
       jump.disabled = Boolean(row.device && !device.online);
       if (jump.disabled) jump.title = strings.offline;
-      cell.append(jump, button(strings.details, () => { if (scopeKey() === readKey) { detailKey = keyOf(row); paint(); } }));
+      const details = button(strings.details, () => {
+        if (scopeKey() !== readKey) return;
+        detailKey = rowKey;
+        paint();
+        find('#xtools-request-detail h3')?.focus();
+      });
+      jump.dataset.requestAction = 'open';
+      details.dataset.requestAction = 'details';
+      details.setAttribute('aria-controls', 'xtools-request-detail');
+      details.setAttribute('aria-expanded', String(detailKey === rowKey));
+      const actions = document.createElement('div');
+      actions.className = 'xtools-request-row-actions';
+      actions.append(details, jump);
+      cell.append(actions);
       tr.append(cell);
+      rowButtons.set(rowKey, { open: jump, details });
       return tr;
     }));
-    for (const [key, label] of [['previous', 'previous'], ['next', 'next'], ['refresh', 'refresh'], ['export-json', 'exportJson'], ['export-csv', 'exportCsv']]) {
+    if (focusedRow) rowButtons.get(focusedRow)?.[focused]?.focus({ preventScroll: true });
+    else if (focused === 'close') find('#xtools-request-detail [data-request-action="close"]')?.focus({ preventScroll: true });
+    else if (focused === 'detail-heading') find('#xtools-request-detail h3')?.focus({ preventScroll: true });
+    const pageCount = Math.max(1, Math.ceil(chosen.length / pageSize));
+    find('[data-page-position]').textContent = page + 1 + ' / ' + pageCount;
+    find('.xtools-request-pagination').hidden = pageCount === 1;
+    for (const [key, label] of [['previous', 'previous'], ['next', 'next'], ['export-json', 'exportJson'], ['export-csv', 'exportCsv']]) {
       const control = find('[data-' + key + ']');
       control.className = 'xtools-workspace-button';
       control.textContent = strings[label];
-      control.disabled = key === 'previous' ? page === 0 : key === 'next' ? (page + 1) * pageSize >= chosen.length :
-        key.startsWith('export-') ? !chosen.length : false;
+      control.disabled = key === 'previous' ? page === 0 : key === 'next' ? (page + 1) * pageSize >= chosen.length : !chosen.length;
     }
   }
 
@@ -361,6 +435,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
     if (key !== readKey) {
       stop();
       readKey = key;
+      readSnapshot = undefined;
       rows = [];
       coverage = {};
       page = 0;
@@ -372,13 +447,18 @@ export function createRequestPage({ window, language, identity, read, describeDe
     if (!scope || pending) return;
     const request = new AbortController();
     pending = request;
+    paint();
     try {
       const data = await read(scope, request.signal);
       if (pending !== request || scopeKey() !== key) return;
-      rows = data.rows;
-      coverage = data.coverage ?? {};
+      const snapshot = JSON.stringify([data.rows, data.coverage]);
+      if (snapshot !== readSnapshot) {
+        readSnapshot = snapshot;
+        rows = data.rows;
+        coverage = data.coverage ?? {};
+        revision++;
+      }
       error = false;
-      revision++;
     } catch {
       if (pending === request && scopeKey() === key) error = true;
     } finally {

@@ -12,43 +12,43 @@
 
 ## 功能实拍
 
-以下界面来自运行中的 Kimi Code Desktop，使用隔离会话和模拟样本。点击图片可查看原图。
+以下配图实拍自 Kimi Code Desktop 的简体中文界面，使用隔离会话和模拟样本。点击图片可查看原图。
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <strong>生成速度与提示词片段</strong><br>
       生成中看 ≈ TPS，完成后悬停查看实测 TPS、首响应和缓存命中率。从输入框旁插入常用片段。<br>
-      <a href="docs/images/composer-tps-prompts.png"><img src="docs/images/composer-tps-prompts.png" alt="Kimi Code 输入框的生成速度浮层与提示词入口" width="520"></a>
+      <a href="docs/images/zh/composer-tps-prompts.png"><img src="docs/images/zh/composer-tps-prompts.png" alt="Kimi Code 输入框的生成速度浮层与提示词入口" width="520"></a>
     </td>
     <td width="50%" valign="top">
       <strong>额度曲线和上下文</strong><br>
       在概览查看 5 小时与每周额度曲线、原生上下文估算和按模型的活动热力图。<br>
-      <a href="docs/images/usage-overview.png"><img src="docs/images/usage-overview.png" alt="上下文构成、两条额度消耗曲线和按模型活动热力图" width="520"></a>
+      <a href="docs/images/zh/usage-overview.png"><img src="docs/images/zh/usage-overview.png" alt="上下文构成、两条额度消耗曲线和按模型活动热力图" width="520"></a>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>请求与错误</strong><br>
       从请求列表定位缓存骤降、冷缓存写入和上下文压缩。请求和返回模型均有记录时，也会标出差异。<br>
-      <a href="docs/images/request-anomalies.png"><img src="docs/images/request-anomalies.png" alt="请求列表中的缓存骤降、上下文压缩、冷缓存写入和模型不一致标记" width="520"></a>
+      <a href="docs/images/zh/request-anomalies.png"><img src="docs/images/zh/request-anomalies.png" alt="请求列表中的缓存骤降、上下文压缩、冷缓存写入和模型不一致标记" width="520"></a>
     </td>
     <td width="50%" valign="top">
       <strong>Git Diff 与本机正文搜索</strong><br>
       用 Ctrl+F 查找新增行、删除行和上下文。从本机正文命中跳回对应的消息或代码块。<br>
-      <a href="docs/images/diff-history-search.png"><img src="docs/images/diff-history-search.png" alt="左侧会话代码块和右侧 Git Diff 同时突出显示匹配内容" width="520"></a>
+      <a href="docs/images/zh/diff-history-search.png"><img src="docs/images/zh/diff-history-search.png" alt="左侧会话代码块和右侧 Git Diff 同时突出显示匹配内容" width="520"></a>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>多主机与待处理</strong><br>
       从侧栏展开远端项目，在待处理里集中查看运行中和等待审批的会话。<br>
-      <a href="docs/images/remote-attention.png"><img src="docs/images/remote-attention.png" alt="远程项目侧栏和两台示例主机的待处理会话" width="520"></a>
+      <a href="docs/images/zh/remote-attention.png"><img src="docs/images/zh/remote-attention.png" alt="远程项目侧栏和两台示例主机的待处理会话" width="520"></a>
     </td>
     <td width="50%" valign="top">
       <strong>本机 CLI 会话交接</strong><br>
       先预览遮盖了常见凭据的交接文本，再选择项目并创建草稿。<br>
-      <a href="docs/images/cli-import-preview.png"><img src="docs/images/cli-import-preview.png" alt="CLI 会话导入的脱敏提示和交接预览" width="520"></a>
+      <a href="docs/images/zh/cli-import-preview.png"><img src="docs/images/zh/cli-import-preview.png" alt="CLI 会话导入的脱敏提示和交接预览" width="520"></a>
     </td>
   </tr>
 </table>
@@ -83,7 +83,7 @@
 
 回退只适用于已验证原生接口的空闲本机会话。确认后会移除所选轮次及其后续历史。文件修改需单独处理。出站通知发送匿名状态摘要。WebDAV 同步可移植设置、SSH 简单别名和书签锚点。外发配置使用 Windows DPAPI、macOS 钥匙串或 Linux Secret Service。[功能开关与边界](docs/feature-management.md)
 
-生成过程中，徽标根据收到的回答和思考增量显示「≈ TPS」实时估算。请求结束后，TPS 按同一次请求的输出 Token 数和实测流式耗时计算。普通本机会话的事件缺少计时时，维护后台可按请求 ID 读取当前会话近期记录中的数值。请求结束后仍缺少可配对计时时，徽标显示「— TPS」。首响应和缓存命中率独立显示，估算的首响应带「≈」。
+生成过程中，徽标根据连续收到的回答和思考增量显示「≈ TPS」。等待连续输出时，若显示上一次的数值，会标注「上一请求」。实测 TPS 用同一次请求的输出 Token 数除以首字到结束的时间，需要至少 100 个输出 Token 和可验证的完整流式记录。仅有批量结果时显示「生成速度不可测」，浮层仍显示已知的输出 Token、首响应和缓存命中率。
 
 请求记录在本机最多保留 30 天、5,000 条。汇总显示已知 Token 和字段齐全的样本数。记录区分调用开始至首片段、请求发出至首片段和基于会话事件的估算。缓存命中率按输入字段齐全的样本加权。
 

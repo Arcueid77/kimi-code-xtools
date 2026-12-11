@@ -101,13 +101,17 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
   const heading = document.createElement('h2'), form = document.createElement('form');
   const input = document.createElement('input'), submit = document.createElement('button'), more = document.createElement('button');
   const coverage = document.createElement('p'), status = document.createElement('p'), results = document.createElement('div');
+  heading.id = 'xtools-local-search-title';
+  root.setAttribute('aria-labelledby', heading.id);
   input.type = 'search';
   input.maxLength = 160;
   input.required = true;
   submit.type = 'submit';
   more.type = 'button';
   more.hidden = true;
-  submit.className = more.className = 'xtools-workspace-button';
+  submit.className = 'xtools-workspace-button xtools-workspace-primary';
+  more.className = 'xtools-workspace-button';
+  coverage.className = status.className = 'xtools-workspace-note';
   status.setAttribute('role', 'status');
   form.className = 'xtools-workflow-form';
   form.append(input, submit, more);

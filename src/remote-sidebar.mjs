@@ -7,6 +7,7 @@ const messages = {
     offline: '离线', online: '在线', disconnected: '未连接', unknown: '状态未知',
     lastOnline: '上次在线', lastOffline: '上次离线', loading: '正在加载…', noDevices: '暂无可接入的设备',
     connecting: '正在获取设备…', failure: '远控后台未连接', terminal: '终端', ssh: 'SSH 地址', save: '保存', cancel: '取消',
+    sshBound: '已绑定 SSH',
     loadFailed: '未能加载项目和会话', empty: '暂无项目和会话', noCache: '暂无缓存', retry: '重试',
     invalidSsh: '请输入 SSH 别名、user@host 或 ssh://user@host:port。',
     cached: (time) => `上次缓存 ${time}`,
@@ -18,6 +19,7 @@ const messages = {
     offline: 'Offline', online: 'Online', disconnected: 'Disconnected', unknown: 'Status unknown',
     lastOnline: 'Last seen online', lastOffline: 'Last seen offline', loading: 'Loading…', noDevices: 'No devices to connect',
     connecting: 'Finding devices…', failure: 'Remote Control is disconnected', terminal: 'Terminal', ssh: 'SSH address', save: 'Save', cancel: 'Cancel',
+    sshBound: 'SSH binding saved',
     loadFailed: 'Could not load projects and chats', empty: 'No projects or chats', noCache: 'No cached projects or chats', retry: 'Retry',
     invalidSsh: 'Enter an SSH alias, user@host, or ssh://user@host:port.',
     cached: (time) => `Last cached at ${time}`,
@@ -116,7 +118,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
           selected && terminal.available ? nativeButton(api, h('span', { class: 'xtools-rc-terminal-label' }, label.terminal), {
             class: 'xtools-rc-terminal-edit', icon: 'terminal', title: binding ?? label.ssh,
             'data-bound': binding ? '' : undefined, 'aria-expanded': editing === host,
-            'aria-label': binding ? `${label.terminal} ✓` : label.terminal,
+            'aria-label': binding ? `${label.terminal} · ${label.sshBound}` : label.terminal,
             onClick(event) {
               if (editing === host) return closeEditor();
               editing = host;

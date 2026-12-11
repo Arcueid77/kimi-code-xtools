@@ -1,11 +1,11 @@
 const viewKey = 'kimi-code-xtools.workspace-view';
 import { createFeaturePage } from './feature-page.mjs';
-import { formatTps, missingStreamingTiming } from './request-metrics.mjs';
+import { formatMeasuredTps, generationSpeedUnavailable } from './tps.mjs';
 import { timingLabel } from './request-page.mjs';
 
 const views = ['overview', 'requests', 'attention', 'sessions', 'local-search', 'cli-import', 'remote', 'features', 'diagnostics', 'settings'];
-const viewIcons = { overview: 'list', requests: 'list', attention: 'bell', sessions: 'folder', 'cli-import': 'file-plus',
-  'local-search': 'search', remote: 'server', features: 'sliders', diagnostics: 'info', settings: 'settings' };
+const viewIcons = { overview: 'histogram', requests: 'list', attention: 'bell', sessions: 'archive', 'cli-import': 'file-plus',
+  'local-search': 'search', remote: 'server', features: 'sliders', diagnostics: 'microscope', settings: 'settings' };
 const repository = 'https://github.com/Arcueid77/kimi-code-xtools';
 
 const labels = {
@@ -15,6 +15,7 @@ const labels = {
     sessions: '会话工具',
     reloadWaiting: '更新已就绪，待刷新', reloadNow: '立即刷新', completionNotifications: '完成提醒',
     attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
+    navigation: 'XTools 导航',
     approval: '等待审批', question: '等待回复', running: '对话运行中', background: '后台任务运行中', online: '在线', offline: '离线',
     disconnected: '未连接', unknown: '状态未知', attentionEmpty: '暂无待处理或运行中的会话',
     attentionError: '无法获取会话状态', partialAttention: '会话列表未完整读取', partialEmpty: '已读取的会话中暂无待处理',
@@ -52,6 +53,7 @@ const labels = {
     sessions: 'Conversation tools',
     reloadWaiting: 'Update ready, awaiting reload', reloadNow: 'Reload now', completionNotifications: 'Completion reminders',
     attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
+    navigation: 'XTools navigation',
     approval: 'Needs approval', question: 'Needs an answer', running: 'Conversation running', background: 'Background tasks running', online: 'Online', offline: 'Offline',
     disconnected: 'Disconnected', unknown: 'Status unknown', attentionEmpty: 'No running sessions or items needing attention',
     attentionError: 'Could not read session status', partialAttention: 'Some sessions were not loaded',
@@ -143,12 +145,20 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     if (node.textContent !== value) node.textContent = value;
   }
 
-  function select(key) {
-    if (current === key) return;
-    current = key;
-    storeView();
-    render();
-    onChange();
+  function select(key, focus = false) {
+    if (current !== key) {
+      current = key;
+      storeView();
+      render();
+      onChange();
+    }
+    if (focus) {
+      const heading = node('[data-xtools-section="' + current + '"] h2');
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus();
+      }
+    }
   }
 
   function close(restoreFocus = false) {
@@ -175,17 +185,23 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
           <button type="button" class="xtools-workspace-back"></button>
         </header>
         <div class="xtools-workspace-layout">
-          <nav class="xtools-workspace-nav" aria-label="XTools">
-            <button type="button" data-xtools-view="overview"></button>
-            <button type="button" data-xtools-view="requests"></button>
-            <button type="button" data-xtools-view="attention"></button>
-            <button type="button" data-xtools-view="sessions"></button>
-            <button type="button" data-xtools-view="local-search" data-requires="chat.full-search"></button>
-            <button type="button" data-xtools-view="cli-import"></button>
-            <button type="button" data-xtools-view="remote"></button>
-            <button type="button" data-xtools-view="features"></button>
-            <button type="button" data-xtools-view="diagnostics"></button>
-            <button type="button" data-xtools-view="settings"></button>
+          <nav class="xtools-workspace-nav">
+            <div class="xtools-workspace-nav-group">
+              <button type="button" data-xtools-view="overview"></button>
+              <button type="button" data-xtools-view="requests"></button>
+              <button type="button" data-xtools-view="attention"></button>
+            </div>
+            <div class="xtools-workspace-nav-group">
+              <button type="button" data-xtools-view="sessions"></button>
+              <button type="button" data-xtools-view="local-search" data-requires="chat.full-search"></button>
+              <button type="button" data-xtools-view="cli-import"></button>
+              <button type="button" data-xtools-view="remote"></button>
+            </div>
+            <div class="xtools-workspace-nav-group">
+              <button type="button" data-xtools-view="features"></button>
+              <button type="button" data-xtools-view="diagnostics"></button>
+              <button type="button" data-xtools-view="settings"></button>
+            </div>
           </nav>
           <div class="xtools-workspace-content">
             <section data-xtools-section="overview" aria-labelledby="xtools-overview-title">
@@ -222,10 +238,14 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
               <h2 id="xtools-attention-title" data-copy="attention"></h2>
               <div class="xtools-workspace-group">
                 <div class="xtools-workspace-row xtools-attention-controls">
-                  <span id="xtools-attention-notifications" data-copy="notifications"></span>
-                  <button type="button" class="xtools-switch" data-action="notifications" role="switch" aria-labelledby="xtools-attention-notifications"></button>
-                  <span id="xtools-completion-notifications" data-copy="completionNotifications"></span>
-                  <button type="button" class="xtools-switch" data-action="completionNotifications" role="switch" aria-labelledby="xtools-completion-notifications"></button>
+                  <div class="xtools-attention-reminder">
+                    <span id="xtools-attention-notifications" data-copy="notifications"></span>
+                    <button type="button" class="xtools-switch" data-action="notifications" role="switch" aria-labelledby="xtools-attention-notifications"></button>
+                  </div>
+                  <div class="xtools-attention-reminder">
+                    <span id="xtools-completion-notifications" data-copy="completionNotifications"></span>
+                    <button type="button" class="xtools-switch" data-action="completionNotifications" role="switch" aria-labelledby="xtools-completion-notifications"></button>
+                  </div>
                   <button type="button" class="xtools-workspace-button" data-action="refreshAttention"></button>
                 </div>
               </div>
@@ -345,20 +365,21 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     register(main.querySelector('.xtools-workspace-back'), () => close(true), (copy) => ({ label: copy.back, icon: 'chevron-left' }));
     for (const item of main.querySelectorAll('[data-xtools-view]')) {
       const key = item.dataset.xtoolsView;
-      register(item, () => select(key), (copy) => ({ label: copy[key], icon: viewIcons[key], selected: key === current,
-        hidden: (key === 'cli-import' && (!cliImportPage || (features && !features.active('chat.cli-import')))) ||
+      register(item, () => select(key, true), (copy) => ({ label: copy[key], icon: viewIcons[key], selected: key === current,
+        hidden: (key === 'local-search' && !features?.active('chat.full-search')) ||
+          (key === 'cli-import' && (!cliImportPage || (features && !features.active('chat.cli-import')))) ||
           (key === 'requests' && !requestPage) || (key === 'sessions' && (!sessionTools || (features && !features.active('chat.session-tools')))) || (features && ((key === 'remote' && !features.active('remote.sidebar')) ||
           (key === 'attention' && !features.active('remote.attention')) || (key === 'requests' && !features.active('metrics.requests')))) }));
     }
     register(main.querySelector('[data-action="standalone"]'), openStandalone, (copy) => ({
       label: overview().opening ? copy.opening : copy.standalone, disabled: overview().opening, variant: 'primary',
-      hidden: Boolean(features && !features.active('chat.standalone')),
+      hidden: Boolean(features && !features.active('chat.standalone')), icon: 'chat-new',
     }));
     register(main.querySelector('[data-action="export"]'), () => void runExport(), (copy) => ({
-      label: exporting ? copy.exporting : copy.exportMarkdown, disabled: exporting || !activeSession(), variant: 'secondary',
+      label: exporting ? copy.exporting : copy.exportMarkdown, disabled: exporting || !activeSession(), variant: 'secondary', icon: 'download',
     }));
     register(main.querySelector('[data-action="refreshAttention"]'), () => void attention.refresh(), (copy) => ({
-      label: copy.refreshAttention, disabled: attention.describe().loading, variant: 'secondary',
+      label: copy.refreshAttention, disabled: attention.describe().loading, variant: 'secondary', icon: 'refresh',
     }));
     register(main.querySelector('[data-action="notifications"]'), (value) => void attention.notifications(
       typeof value === 'boolean' ? value : !attention.describe().notify), (copy) => ({
@@ -482,7 +503,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       const first = sample.firstTokenMs === undefined ? '—' :
         `${sample.firstTokenEstimated ? '≈ ' : ''}${Math.round(sample.firstTokenMs)} ms · ${timingLabel(sample.firstKind, locale) ?? ''}`;
       const cache = sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`;
-      const speed = sample.tps === undefined ? `— / ${missingStreamingTiming(locale)}` : formatTps(sample.tps, locale);
+      const speed = sample.tps === undefined ? generationSpeedUnavailable(locale) : formatMeasuredTps(sample.tps);
       for (const value of [at, speed, first, cache, String(sample.tokens ?? '—')]) {
         const cell = document.createElement('td');
         setText(cell, value);
@@ -502,7 +523,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     else if (group.status === 'failed') note = copy.attentionError;
     else if (group.status === 'ready' && !group.rows.length) note = group.partial ? copy.partialEmpty : copy.attentionEmpty;
     else if (group.partial) note = copy.partialAttention;
-    return { name, status, note };
+    return { name, status, note, tone: unavailable ? 'muted' : 'online' };
   }
 
   function paintAttention(copy) {
@@ -511,19 +532,24 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     const summary = state.notice ? copy[state.notice] : state.loading ? copy.loading : '';
     setText(node('[data-value="attentionStatus"]'), summary);
 
-    const rowDescription = (row, strings) => [row.project, row.stale ? strings.lastObserved + ' · ' + strings[row.kind] : strings[row.kind],
-      row.observedAt ? strings.observed + ' ' + new Date(row.observedAt).toLocaleString(language()) : ''].filter(Boolean).join(' · ');
+    const rowDescription = (row, strings) => [row.project,
+      row.observedAt ? (row.stale ? strings.lastObserved : strings.observed) + ' ' + new Date(row.observedAt).toLocaleString(language()) : '',
+    ].filter(Boolean).join(' · ');
     const key = JSON.stringify([language(), state.groups]);
     if (!attentionView && nativeUi.has('MenuItem')) attentionView = nativeUi.mount(list, ({ vnode: h, MenuItem }) => {
       const strings = labels[language()] ?? labels.en;
       return attention.describe().groups.map((group) => {
-        const { name, status, note } = attentionDevice(group, strings);
-        return h('section', { key: group.hostId ?? 'local', 'aria-label': name }, [
-          h('div', { class: 'xtools-attention-device' }, [h('h3', null, name), status && h('span', null, status)]),
-          group.rows.length ? h('div', { class: 'xtools-workspace-group' }, group.rows.map((row) => h(MenuItem, {
+        const { name, status, note, tone } = attentionDevice(group, strings);
+        return h('section', { key: group.hostId ?? 'local', class: 'xtools-attention-group', 'aria-label': name }, [
+          h('div', { class: 'xtools-attention-device' }, [h('h3', null, name),
+            status && h('span', { class: 'xtools-device-status', 'data-tone': tone }, status)]),
+          group.rows.length ? h('div', null, group.rows.map((row) => h(MenuItem, {
             key: row.id + ':' + row.kind, role: 'button', class: 'xtools-attention-item',
             description: rowDescription(row, strings), disabled: row.stale, onClick: () => attention.open(row),
-          }, { default: () => row.title || strings.unnamedChat }))) : null,
+          }, { default: () => [
+            h('span', { class: 'xtools-attention-title', title: row.title }, row.title || strings.unnamedChat),
+            h('span', { class: 'xtools-status-label', 'data-tone': row.stale ? 'muted' : row.kind }, strings[row.kind]),
+          ] }))) : null,
           note && h('p', { class: 'xtools-workspace-note' }, note),
         ]);
       });
@@ -531,8 +557,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     if (key === attentionListKey && attentionView) return;
     if (attentionView) attentionView.update();
     else if (attentionListKey !== key) list.replaceChildren(...state.groups.map((group) => {
-      const { name, status, note } = attentionDevice(group, copy);
+      const { name, status, note, tone } = attentionDevice(group, copy);
       const device = document.createElement('section');
+      device.className = 'xtools-attention-group';
       device.setAttribute('aria-label', name);
       const header = document.createElement('div');
       header.className = 'xtools-attention-device';
@@ -541,6 +568,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       header.append(title);
       if (status) {
         const badge = document.createElement('span');
+        badge.className = 'xtools-device-status';
+        badge.dataset.tone = tone;
         badge.textContent = status;
         header.append(badge);
       }
@@ -549,7 +578,16 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         const row = document.createElement('button');
         row.type = 'button';
         row.className = 'xtools-attention-item xtools-project-menu-item';
-        row.textContent = [item.title || copy.unnamedChat, rowDescription(item, copy)].filter(Boolean).join(' · ');
+        const heading = document.createElement('span');
+        heading.className = 'xtools-attention-title';
+        heading.textContent = item.title || copy.unnamedChat;
+        const badge = document.createElement('span');
+        badge.className = 'xtools-status-label';
+        badge.dataset.tone = item.stale ? 'muted' : item.kind;
+        badge.textContent = copy[item.kind];
+        const description = document.createElement('small');
+        description.textContent = rowDescription(item, copy);
+        row.append(heading, badge, description);
         row.disabled = item.stale;
         row.addEventListener('click', () => attention.open(item));
         device.append(row);
@@ -711,6 +749,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       if (locale !== previousLanguage) {
         previousLanguage = locale;
         page.lang = locale === 'zh' ? 'zh-CN' : 'en';
+        node('.xtools-workspace-nav').setAttribute('aria-label', copy.navigation);
         for (const element of page.querySelectorAll('[data-copy]')) setText(element, copy[element.dataset.copy]);
       }
       paintControls(copy);

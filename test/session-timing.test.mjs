@@ -12,7 +12,7 @@ import { bridgeRequest, readHelperEndpoint } from '../scripts/update-state.mjs';
 const selection = { workspace: 'wm_local.fixture', session: 'session_fixture',
   request: '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea', step: 1 };
 const other = 'ef095139-2be7-449d-be58-3ccc1ee9cb52';
-const measured = { usage: { output: 100 }, timing: { stream_ms: 2_000, first_token_ms: 110 } };
+const timing = { usage: { output: 100 }, timing: { first_token_ms: 110 }, receivedStreamMs: 2_000 };
 
 function event(fields = {}, agentId = 'main') {
   return JSON.stringify({ type: 'context.append_loop_event', agentId, event: {
@@ -41,21 +41,40 @@ test('reads a bounded, numeric sample from one matching local main-agent request
     event({ llmStreamDurationMs: 1 }).trimEnd(),
   ].join('');
   await writeFile(wire, text);
-  assert.deepEqual(await readSessionTiming(home, selection), measured);
+  assert.deepEqual(await readSessionTiming(home, selection), timing);
   assert.equal(await readSessionTiming(home, { ...selection, session: 'session_other' }), null);
   assert.equal(await readFile(wire, 'utf8'), text);
 });
 
-test('rejects missing pairs and directories outside the selected session', async (context) => {
+test('retains output and first response independently and rejects paths outside the selected session', async (context) => {
   const { home, wire } = await fixture(context);
   await writeFile(wire, event({ llmStreamDurationMs: undefined }) + event({ uuid: other, usage: undefined }));
-  assert.equal(await readSessionTiming(home, selection), null);
+  assert.deepEqual(await readSessionTiming(home, selection), { usage: { output: 100 }, timing: { first_token_ms: 110 } });
+  await writeFile(wire, event({ usage: undefined, llmStreamDurationMs: 202 }));
+  assert.deepEqual(await readSessionTiming(home, selection), { usage: {}, timing: { first_token_ms: 110 } });
   assert.equal(await readSessionTiming(home, { ...selection, workspace: '../other' }), null);
   assert.equal(await readSessionTiming(home, { ...selection, workspace: selection.workspace + '.' }), null);
   await writeFile(wire, event());
   const alias = join(home, 'sessions', 'wm_link');
   await symlink(join(home, 'sessions', selection.workspace), alias, 'junction');
   assert.equal(await readSessionTiming(home, { ...selection, workspace: 'wm_link' }), null);
+});
+
+test('returns short receipt intervals as unverified candidates with their original output and first response', async (context) => {
+  const { home, wire } = await fixture(context);
+  for (const [output, receivedStreamMs] of [[516, 202], [497, 76]]) {
+    await writeFile(wire, event({ usage: { output }, llmStreamDurationMs: receivedStreamMs, llmFirstTokenLatencyMs: 870 }));
+    assert.deepEqual(await readSessionTiming(home, selection), { usage: { output }, timing: { first_token_ms: 870 }, receivedStreamMs });
+  }
+});
+
+test('does not supply a speed interval for unsuccessful native requests', async (context) => {
+  const { home, wire } = await fixture(context);
+  for (const finishReason of ['error', 'interrupted']) {
+    await writeFile(wire, event({ finishReason }));
+    assert.deepEqual(await readSessionTiming(home, selection), { usage: { output: 100 },
+      timing: { first_token_ms: 110 }, unsuccessful: true });
+  }
 });
 
 test('the timing route follows renderer authentication, the generation switch and safe mode', async (context) => {
@@ -74,7 +93,7 @@ test('the timing route follows renderer authentication, the generation switch an
       method: 'POST', headers: { origin: 'app://renderer', authorization: 'Bearer ' + endpoint.secret, 'content-type': 'application/json' },
       body: JSON.stringify(setFeatureMode(settings, 'metrics.generation', 'on')),
     });
-    assert.deepEqual(await (await bridgeRequest(endpoint, path)).json(), measured);
+    assert.deepEqual(await (await bridgeRequest(endpoint, path)).json(), timing);
     await setSafeMode(stateDir, true);
     assert.deepEqual(await (await bridgeRequest(endpoint, path)).json(), { safe: true });
   } finally {

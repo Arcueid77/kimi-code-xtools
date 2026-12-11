@@ -17,7 +17,8 @@ const labels = {
     redacted: (count) => '生成交接时已屏蔽 ' + count.toLocaleString('zh-CN') + ' 处疑似敏感信息。请预览后继续。',
     thinking: '包含源会话中已记录的推理', turns: '最近轮次', mode: '交接方式',
     auto: '自动选择', draft: '输入框草稿', attachment: 'Markdown 附件', prepare: '生成交接预览',
-    preview: '交接预览', send: '导入并立即发送让 Kimi 总结确认', sendHint: '勾选后，创建会话时会使用当前模型额度。',
+    preview: '交接预览', handoffContent: '交接内容', targetConversation: '目标会话',
+    send: '导入并立即发送让 Kimi 总结确认', sendHint: '勾选后，创建会话时会使用当前模型额度。',
     create: '创建会话并保留草稿', sendNow: '创建会话并发送', copy: '复制交接文本', download: '下载 Markdown',
     open: '打开新会话', copied: '已复制交接文本。', copyFailed: '已选中交接文本，可按 Ctrl+C 复制。',
     unavailable: '无法读取本机会话。请确认 XTools 维护后台已更新并运行。',
@@ -46,7 +47,8 @@ const labels = {
     redacted: (count) => 'Masked ' + count.toLocaleString('en') + ' possible secrets while preparing this handoff. Review the preview before continuing.',
     thinking: 'Include reasoning recorded in the source session', turns: 'Recent turns', mode: 'Delivery',
     auto: 'Automatic', draft: 'Composer draft', attachment: 'Markdown attachment', prepare: 'Preview handoff',
-    preview: 'Handoff preview', send: 'Import and send immediately for a Kimi summary', sendHint: 'Sending uses your current model allowance.',
+    preview: 'Handoff preview', handoffContent: 'Handoff content', targetConversation: 'Destination chat',
+    send: 'Import and send immediately for a Kimi summary', sendHint: 'Sending uses your current model allowance.',
     create: 'Create session with draft', sendNow: 'Create session and send', copy: 'Copy handoff text', download: 'Download Markdown',
     open: 'Open new session', copied: 'Handoff copied.', copyFailed: 'Handoff selected. Press Ctrl+C to copy.',
     unavailable: 'Could not read local sessions. Check that the XTools maintenance helper is updated and running.',
@@ -99,22 +101,30 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
           '<h3 id="xtools-cli-selection-title" data-selection-title tabindex="-1"></h3>' +
           '<p class="xtools-workspace-note" data-selection-path hidden></p>' +
         '</header>' +
-        '<label data-host-choice hidden><span id="xtools-cli-host" data-label="host"></span><select data-field="host" aria-labelledby="xtools-cli-host"></select></label>' +
-        '<label data-project-choice hidden><span id="xtools-cli-project" data-label="project"></span><select data-field="project" aria-labelledby="xtools-cli-project"></select></label>' +
-        '<label data-local-choice><span data-label="directory"></span><input data-field="directory" maxlength="2048"></label>' +
-        '<label class="xtools-cli-check" data-local-choice><input type="checkbox" data-field="standalone"><span data-label="standalone"></span></label>' +
-        '<p class="xtools-workspace-note" data-target-note hidden></p>' +
-        '<div class="xtools-cli-options">' +
-          '<label><span data-label="turns"></span><input data-field="turns" type="number" min="1" max="60" value="12"></label>' +
-          '<label><span data-label="mode"></span><select data-field="mode"><option value="auto" data-label="auto"></option><option value="draft" data-label="draft"></option><option value="attachment" data-label="attachment"></option></select></label>' +
-        '</div>' +
-        '<label class="xtools-cli-check"><input type="checkbox" data-field="tools" checked><span data-label="tools"></span></label>' +
-        '<label class="xtools-cli-check"><input type="checkbox" data-field="thinking"><span data-label="thinking"></span></label>' +
-        '<button type="button" class="xtools-workspace-button" data-action="prepare"></button>' +
+        '<section class="xtools-cli-flow" aria-labelledby="xtools-cli-handoff-content">' +
+          '<h4 id="xtools-cli-handoff-content" data-label="handoffContent"></h4>' +
+          '<div class="xtools-cli-options">' +
+            '<label><span data-label="turns"></span><input data-field="turns" type="number" min="1" max="60" value="12"></label>' +
+          '</div>' +
+          '<label class="xtools-cli-check"><input type="checkbox" data-field="tools" checked><span data-label="tools"></span></label>' +
+          '<label class="xtools-cli-check"><input type="checkbox" data-field="thinking"><span data-label="thinking"></span></label>' +
+          '<button type="button" class="xtools-workspace-button" data-action="prepare"></button>' +
+        '</section>' +
         '<div class="xtools-cli-preview" data-preview hidden>' +
           '<p class="xtools-cli-redacted" data-redacted role="status" hidden></p>' +
           '<label><span data-label="preview"></span><textarea data-text readonly wrap="soft"></textarea></label>' +
           '<p class="xtools-workspace-note" data-stats></p>' +
+        '</div>' +
+        '<section class="xtools-cli-flow xtools-cli-target" aria-labelledby="xtools-cli-target-conversation">' +
+          '<h4 id="xtools-cli-target-conversation" data-label="targetConversation"></h4>' +
+          '<label data-host-choice hidden><span id="xtools-cli-host" data-label="host"></span><select data-field="host" aria-labelledby="xtools-cli-host"></select></label>' +
+          '<label data-project-choice hidden><span id="xtools-cli-project" data-label="project"></span><select data-field="project" aria-labelledby="xtools-cli-project"></select></label>' +
+          '<label data-local-choice><span data-label="directory"></span><input data-field="directory" maxlength="2048"></label>' +
+          '<label class="xtools-cli-check" data-local-choice><input type="checkbox" data-field="standalone"><span data-label="standalone"></span></label>' +
+          '<label><span data-label="mode"></span><select data-field="mode"><option value="auto" data-label="auto"></option><option value="draft" data-label="draft"></option><option value="attachment" data-label="attachment"></option></select></label>' +
+          '<p class="xtools-workspace-note" data-target-note hidden></p>' +
+        '</section>' +
+        '<div class="xtools-cli-submit" data-delivery hidden>' +
           '<label class="xtools-cli-check"><input type="checkbox" data-field="send" aria-describedby="xtools-cli-send-hint"><span data-label="send"></span></label>' +
           '<p id="xtools-cli-send-hint" class="xtools-workspace-note" data-label="sendHint"></p>' +
           '<div class="xtools-cli-options">' +
@@ -213,19 +223,24 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   }
 
   function prepare() {
-    if (!current || !field('turns').reportValidity()) return;
+    if (pending || !current || !field('turns').reportValidity()) return;
     resetPreview();
     void run('preparing', async (signal) => {
       const result = await control.prepareCliImport({
         source: current.source, sessionId: current.sessionId, maxRecentTurns: Number(field('turns').value),
         includeToolsSummary: field('tools').checked, includeThinking: field('thinking').checked,
-        mode: host ? 'attachment' : field('mode').value, language: language(),
+        mode: 'auto', language: language(),
       }, signal);
       signal.throwIfAborted();
       if (!result?.text || !['draft', 'attachment'].includes(result.mode)) throw new Error('invalid-cli-import');
       prepared = result;
       status = undefined;
-    });
+    }).then(() => { if (prepared && !root.hidden) preview.focus(); });
+  }
+
+  function deliveryMode() {
+    const choice = field('mode').value;
+    return host ? 'attachment' : choice === 'auto' ? prepared?.mode : choice;
   }
 
   function create() {
@@ -237,7 +252,8 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     const sendImmediately = field('send').checked;
     field('send').checked = false;
     void run('opening', async (signal) => {
-      const result = await createSession({ prepared, directory, standalone, sendImmediately, signal, host, workspace: project });
+      const result = await createSession({ prepared: { ...prepared, mode: deliveryMode() },
+        directory, standalone, sendImmediately, signal, host, workspace: project });
       signal.throwIfAborted();
       created = result.id;
       status = result.status === 'draft' ? 'drafted' : result.status === 'draft-needs-send' ? 'needsSend' : result.status;
@@ -245,20 +261,22 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   }
 
   el('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
-  for (const key of ['turns', 'tools', 'thinking', 'mode']) field(key).addEventListener('change', () => { resetPreview(); render(); });
-  for (const key of ['standalone', 'directory', 'send']) field(key).addEventListener('change', () => {
-    if (key !== 'send') field('send').checked = false;
+  for (const key of ['turns', 'tools', 'thinking']) field(key).addEventListener('change', () => { resetPreview(); render(); });
+  for (const key of ['mode', 'standalone', 'directory', 'send']) field(key).addEventListener('change', () => {
+    if (key !== 'send') { field('send').checked = false; created = undefined; }
     render();
   });
   field('host').addEventListener('change', () => {
     host = field('host').value;
     labelForHost = targets().find((target) => target.id === host)?.name ?? '';
     project = '';
-    resetPreview();
+    created = undefined;
+    field('send').checked = false;
     render();
   });
   field('project').addEventListener('change', () => {
     project = field('project').value;
+    created = undefined;
     field('send').checked = false;
     render();
   });
@@ -332,29 +350,38 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     if (selectionPath.textContent !== pathText) selectionPath.textContent = pathText;
     selectionPath.hidden = !current?.cwd;
     el('[data-preview]').hidden = !prepared;
+    el('[data-delivery]').hidden = !prepared;
     const redacted = el('[data-redacted]');
     const count = Number.isSafeInteger(prepared?.redactedCount) ? prepared.redactedCount : 0;
     redacted.hidden = count < 1;
     redacted.textContent = count > 0 ? words.redacted(count) : '';
     if (preview.value !== (prepared?.text ?? '')) preview.value = prepared?.text ?? '';
     el('[data-stats]').textContent = prepared ?
-      words.stats(prepared, words[prepared.mode]) + (prepared.truncated ? ' · ' + words.truncated : '') : '';
+      words.stats(prepared, words[deliveryMode()]) + (prepared.truncated ? ' · ' + words.truncated : '') : '';
     for (const input of root.querySelectorAll('[data-field]')) input.disabled = Boolean(pending) ||
       (input === field('directory') && field('standalone').checked) || (input === field('send') && (!prepared || destinationUnavailable));
     for (const control of controls) {
       const { key, node, action, label } = control;
       const hidden = key === 'open' && !created;
+      const primary = key === 'create' || (key === 'prepare' && !prepared);
       const disabled = Boolean(pending) || (key === 'create' && (Boolean(created) || destinationUnavailable));
       control.disabled = disabled;
+      control.variant = primary ? 'primary' : 'secondary';
       if (!control.view && nativeUi.available && node.isConnected && key !== 'search') {
         control.view = nativeUi.replace(node, 'Button', (api) => api.vnode(api.Button, {
-          type: 'button', size: 'sm', variant: key === 'create' ? 'primary' : 'secondary',
+          type: 'button', size: 'sm', variant: control.variant,
+          icon: { back: 'arrow-left', create: 'chat-new', copy: 'copy', download: 'download' }[key],
           class: 'xtools-workspace-button', 'data-action': key, hidden: key === 'open' && !created,
           disabled: control.disabled, onClick: action,
         }, { default: () => label(copy()) }));
       }
       if (control.view) control.view.update();
-      else { node.textContent = label(words); node.hidden = hidden; node.disabled = disabled; }
+      else {
+        node.textContent = label(words);
+        node.hidden = hidden;
+        node.disabled = disabled;
+        node.classList.toggle('xtools-workspace-primary', primary);
+      }
     }
     if (rendered !== list || renderedLocale !== language()) {
       rendered = list;
