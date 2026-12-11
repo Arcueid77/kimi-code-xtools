@@ -204,3 +204,8 @@ If the status says the repair is waiting for a refresh, reopen Kimi Code or navi
 ## License
 
 [MIT](LICENSE)
+
+## Community
+
+- Community discussion: [LINUX DO](https://linux.do/)
+- Issue tracker: [GitHub Issues](https://github.com/Arcueid77/kimi-code-xtools/issues)

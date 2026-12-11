@@ -211,3 +211,8 @@ Windows 安装器会在客户端目录外保存离线缓存。Kimi Code 升级�
 ## 许可证
 
 [MIT](LICENSE)
+
+## 社区与交流
+
+- 社区交流：[LINUX DO](https://linux.do/) - 新的理想型社区
+- 问题反馈：[GitHub Issues](https://github.com/Arcueid77/kimi-code-xtools/issues)
