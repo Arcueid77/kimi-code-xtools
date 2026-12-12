@@ -38,6 +38,7 @@ export const featureDefinitions = [
   { id: 'appearance.tuning', title: ['紧凑排版与文字样式', 'Compact layout and typography'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'appearance.user-css', title: ['本地自定义 CSS', 'Local custom CSS'], risk: 'medium', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
   { id: 'appearance.user-scripts', title: ['本地外观脚本', 'Local appearance scripts'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
+  { id: 'settings.config-repair', title: ['配置异常检测与修复', 'Config deprecation repair'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'settings.webdav', title: ['WebDAV 设置同步', 'WebDAV settings sync'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
 ];
 

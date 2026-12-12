@@ -152,6 +152,8 @@ export function createControlClient(window, fetch, legacy, portable = false) {
     workflowStatus: (signal) => query('/workflow/status', undefined, false, signal),
     appearance: (kind, signal) => query('/workflow/' + kind, undefined, false, signal),
     workflowAction: (family, action, input, signal) => query('/workflow/' + family + '/' + action, input ?? {}, false, signal, 24_000),
+    inspectConfigRepair: (signal) => query('/config-repair/inspect', undefined, false, signal),
+    applyConfigRepair: (signal) => query('/config-repair/apply', {}, false, signal),
     safe: () => query('/features/safe', {}),
     maintenanceStatus: () => recover('/recovery', 'GET'),
     async recoverMaintenance() {

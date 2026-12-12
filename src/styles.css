@@ -433,7 +433,22 @@
 .xtools-project-handoff .xtools-workflow-actions { justify-content: flex-end; }
 .xtools-project-handoff textarea { inline-size: 100%; box-sizing: border-box; }
 .xtools-project-handoff [data-copy="draft"]:not(:disabled) { background: var(--color-text); color: var(--color-bg); }
-.xtools-project-handoff button:disabled { opacity: .5; cursor: default; }
+.xtools-project-handoff button:disabled,
+.xtools-config-repair-dialog button:disabled { opacity: .5; cursor: default; }
+.xtools-config-repair-dialog .xtools-workflow-actions { justify-content: flex-end; margin-block-start: var(--space-3); }
+.xtools-config-repair-description { margin: var(--space-2) 0; color: var(--color-text-muted); overflow-wrap: anywhere; }
+.xtools-config-repair-list { margin: var(--space-2) 0; }
+.xtools-config-repair-list li {
+  display: block;
+  padding: var(--space-2);
+  border: var(--p-hairline) solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-well);
+}
+.xtools-config-repair-list code { font-family: var(--font-mono, monospace); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.xtools-config-repair-notice { margin: var(--space-2) 0 0; font-size: var(--text-xs); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.xtools-config-repair-notice[data-tone="success"] { color: var(--color-success); }
+.xtools-config-repair-notice[data-tone="error"] { color: var(--color-danger); }
 .xtools-project-handoff-notice:not([hidden]) {
   display: flex;
   flex-wrap: wrap;

@@ -37,6 +37,7 @@ import { applyTuning, createAppearance } from './appearance.mjs';
 import { createWorkflowPage } from './workflow-page.mjs';
 import { createSnippetLibrary, installPromptSnippets, previewSnippetImport } from './prompt-snippets.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
+import { createConfigRepair } from './config-repair.mjs';
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
 const composerToolbar = '.toolbar-right';
 const contextUsage = '.ctx-group';
@@ -481,6 +482,13 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     },
     previewPortable: value => previewPreferences(value, true),
   });
+  const configRepair = createConfigRepair(window, app, {
+    language,
+    inspect: control.inspectConfigRepair,
+    apply: control.applyConfigRepair,
+    warningsStore: () => store('kimi.warnings'),
+    onStatusChange: schedule,
+  });
   const workspacePage = createWorkspacePage({
     app, language, nativeUi, remote: { ...control, refresh: remote.refresh, hosts: () => remote.describe().hosts }, manager: remoteManager,
     onChange: schedule,
@@ -488,7 +496,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation'),
       wideReading: manager.active('chat.reading-width') }),
     activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, localSearch, bookmarks, quotaCard,
-    insights: diagnostics, workflowPage, openSession: remote.openSession,
+    insights: diagnostics, workflowPage, configRepair, openSession: remote.openSession,
     revision: boot.revision, runtimeMode: boot.runtime,
     updateWaiting: () => updateWaiting, reloadNow: () => reload?.reloadNow(),
     openStandalone: openNewChat,
@@ -1413,6 +1421,12 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     },
     'appearance.user-css': { probe: () => appearanceProbe(false), start: ({ scope }) => appearance.start('css', scope) },
     'appearance.user-scripts': { probe: () => appearanceProbe(true), start: ({ scope }) => appearance.start('script', scope) },
+    'settings.config-repair': {
+      probe: () => typeof window.HTMLDialogElement?.prototype?.showModal === 'function'
+        ? { state: 'supported', reason: 'capabilities-available', evidence: 'local-config-repair' }
+        : { state: 'unsupported', reason: 'missing-dialog-api' },
+      start({ scope }) { configRepair.start(scope); },
+    },
     'settings.webdav': { probe: secureProbe, start() {} },
   };
   manager = createFeatureManager(featureDefinitions.map((feature) => defineFeature({ ...feature, ...implementations[feature.id] })), initial, { changed: schedule });

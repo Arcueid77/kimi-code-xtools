@@ -35,6 +35,7 @@ const words = {
     'workflow-helper-unavailable': '新版维护后台未就绪。',
     'secure-storage-unavailable': '本机系统凭据库不可用。请确认凭据库已解锁，Linux 还需可用的 Secret Service。',
     'style-sandbox-unavailable': '此客户端缺少离线样式沙箱。',
+    'missing-dialog-api': '当前环境不支持弹窗能力。',
     'session-circuit-open': '连续异常后已停用，可重新探测。',
     'hook-conflict': '网络接口已被其他工具替换。',
   },
@@ -72,6 +73,7 @@ const words = {
     'workflow-helper-unavailable': 'The updated maintenance helper is unavailable.',
     'secure-storage-unavailable': 'OS secure storage is unavailable. Unlock the credential store. Linux requires an accessible Secret Service.',
     'style-sandbox-unavailable': 'The local style sandbox is unavailable.',
+    'missing-dialog-api': 'Modal dialog support is unavailable.',
     'session-circuit-open': 'Disabled after consecutive errors. Run compatibility checks to retry.',
     'hook-conflict': 'Another tool has replaced the network interface.',
   },
@@ -97,6 +99,7 @@ const featureKeywords = {
   'remote.sidebar': '远程主机 管理 remote hosts',
   'remote.terminal': '远程终端 SSH',
   'attention.webhook': 'Webhook 飞书 企业微信',
+  'settings.config-repair': 'config.toml loop_control max_retries_per_step max_attempts_per_step max_steps_per_run max_steps_per_turn 配置 告警 修复 弃用 deprecated',
 };
 
 export function matchesFeature({ id, title }, query, detail) {

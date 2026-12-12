@@ -56,6 +56,12 @@ const labels = {
     rateLimited: 'GitHub API 已限流', retryAfter: 'API 重试时间',
     installed: '已安装', available: '有可用更新', failed: '失败', configChanged: '更新设置已变更', repairIdle: '等待客户端升级', pendingReload: '已修复，待刷新',
     repaired: '窗口已加载', pendingHint: '如果窗口没有自动重载，请先进入新建会话，再按 Ctrl+R。',
+    configRepairTitle: 'Kimi Code 配置检查', configRepairCheck: '检查配置', configRepairChecking: '正在检查…',
+    configRepairIdle: '启动时自动检查 [loop_control] 弃用项，确认后先备份再修复。',
+    configRepairClean: '未发现已弃用的 [loop_control] 配置项。',
+    configRepairIssues: (count) => `发现 ${count} 项可修复的 [loop_control] 弃用配置。`,
+    configRepairRepaired: '已备份原配置并完成修复（重启或空闲会话执行 /reload 生效）。',
+    configRepairError: '配置检查未能完成。',
   },
   en: {
     overview: 'Overview', remote: 'Remote hosts', features: 'Features', diagnostics: 'Diagnostics', settings: 'Settings', back: 'Back to chat',
@@ -104,6 +110,12 @@ const labels = {
     installed: 'Installed', available: 'Update available', failed: 'Failed', configChanged: 'Update settings changed', repairIdle: 'Waiting for a Desktop upgrade',
     pendingReload: 'Repaired, awaiting reload', repaired: 'Window loaded',
     pendingHint: 'If the window stays open, go to New Session and press Ctrl+R.',
+    configRepairTitle: 'Kimi Code config check', configRepairCheck: 'Check config', configRepairChecking: 'Checking…',
+    configRepairIdle: 'Checks for deprecated [loop_control] keys on startup and repairs with backup after confirmation.',
+    configRepairClean: 'No deprecated [loop_control] keys found.',
+    configRepairIssues: (count) => `Found ${count} deprecated [loop_control] key(s) ready to repair.`,
+    configRepairRepaired: 'Repaired with backup (run /reload in an idle chat or restart to apply).',
+    configRepairError: 'Could not complete config check.',
   },
 };
 
@@ -132,7 +144,7 @@ export function quickStartDestination(key, active, hosts = []) {
 
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
   activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, localSearch, bookmarks, quotaCard, insights,
-  workflowPage, revision, runtimeMode,
+  workflowPage, configRepair, revision, runtimeMode,
   updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading,
   exportPreferences, previewPreferences, onChange, features }) {
   const build = revision?.slice(0, 8);
@@ -361,6 +373,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                       <p data-value="maintenanceExit" hidden></p></div>
                     <button type="button" class="xtools-workspace-button" data-action="recover"></button>
                   </div>
+                  <div class="xtools-workspace-row" data-requires="settings.config-repair">
+                    <div><span data-copy="configRepairTitle"></span><p data-value="configRepair" role="status"></p></div>
+                    <button type="button" class="xtools-workspace-button" data-action="checkConfig"></button>
+                  </div>
                   <div class="xtools-maintenance-settings"${runtimeMode ? ' hidden' : ''}>
                     <div class="xtools-workspace-row">
                       <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
@@ -535,6 +551,15 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       label: recoveryWords[language()].action, disabled: recovering,
       hidden: !recovering && (!maintenance || maintenance.healthy), variant: 'secondary',
     }));
+    register(main.querySelector('[data-action="checkConfig"]'), () => void configRepair?.checkManually(), (copy) => {
+      const state = configRepair?.describe();
+      return {
+        label: state?.checking ? copy.configRepairChecking : copy.configRepairCheck,
+        disabled: !configRepair || Boolean(state?.checking || state?.busy),
+        hidden: Boolean(features && !features.active('settings.config-repair')),
+        variant: 'secondary',
+      };
+    });
     register(main.querySelector('[data-action="automatic"]'), () => void runUpdateAction('automatic'), (copy) => ({
       label: copy.automatic, modelValue: Boolean(status?.enabled), disabled: updateUnavailable(),
     }));
@@ -755,6 +780,15 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       setText(lastExit, [words.exited + ' ' + when, words.code + ' ' + (last.exitCode ?? '—'),
         last.result === 'ready' ? words.recovered : last.result === 'failed' ? words.failed : ''].filter(Boolean).join(' · '));
     }
+    const repairStatus = configRepair?.describe();
+    const repairTextValue = !repairStatus ? ''
+      : repairStatus.checking ? copy.configRepairChecking
+      : repairStatus.mode === 'repaired' ? copy.configRepairRepaired
+      : repairStatus.mode === 'issues' ? copy.configRepairIssues(repairStatus.report?.issues?.length ?? 1)
+      : repairStatus.mode === 'clean' ? copy.configRepairClean
+      : repairStatus.mode === 'error' ? copy.configRepairError
+      : copy.configRepairIdle;
+    setText(node('[data-value="configRepair"]'), repairTextValue);
     const notice = node('[data-value="actionError"]');
     notice.hidden = !actionError;
     setText(notice, actionError ? copy.actionFailed : '');

@@ -13,6 +13,7 @@ import { desktopAccount, kimiDirectory } from './remote-auth.mjs';
 import { createRequestHistory } from './request-history.mjs';
 import { readSessionTiming } from './session-timing.mjs';
 import { CliImportError, cliImportFeature, createCliImport } from './cli-import.mjs';
+import { applyKimiConfigRepair, ConfigRepairError, inspectKimiConfig } from './kimi-config-repair.mjs';
 import { createWorkflowServices, WorkflowError } from './workflow-services.mjs';
 
 async function applySafetyEntry(stateDir) {
@@ -31,7 +32,7 @@ export async function startControlHost({
   stateDir = bridgeDirectory(), build, monitorUpdates = true, startBridge = startRemoteBridge,
   applySafety = applySafetyEntry, updateWorker = launchUpdateWorker, installerUpdates = true,
   loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true }),
-  cliImportOptions, workflowOptions, timingHome = kimiDirectory(),
+  cliImportOptions, workflowOptions, timingHome = kimiDirectory(), configHome = timingHome,
 } = {}) {
   if (await isSafeMode(stateDir)) return null;
   const releaseLock = await acquireProcessLock(join(stateDir, 'control.pid'));
@@ -193,6 +194,23 @@ export async function startControlHost({
       if (req.url === '/requests' && req.method === 'POST' && !closing && preferences.settings.features['metrics.requests'] !== 'off') {
         await history.append(JSON.parse((await bodyOf(req, 96 * 1024)).toString()));
         return json(res, 200, { saved: true });
+      }
+      if (req.url === '/config-repair/inspect' && req.method === 'GET') {
+        if (closing || preferences.settings.features['settings.config-repair'] === 'off') {
+          return json(res, 403, { error: 'feature-disabled' });
+        }
+        return json(res, 200, await inspectKimiConfig({ configDir: configHome }));
+      }
+      if (req.url === '/config-repair/apply' && req.method === 'POST') {
+        if (closing || preferences.settings.features['settings.config-repair'] === 'off') {
+          return json(res, 403, { error: 'feature-disabled' });
+        }
+        try {
+          return json(res, 200, await applyKimiConfigRepair({ configDir: configHome }));
+        } catch (error) {
+          if (error instanceof ConfigRepairError) return json(res, 409, { error: error.code });
+          return json(res, 503, { error: 'config-repair-failed' });
+        }
       }
       if (req.url === '/features/safe' && req.method === 'POST') {
         await setSafeMode(stateDir, true);
