@@ -12,7 +12,7 @@
 
 ## XTools in use
 
-These captures show Kimi Code Desktop running XTools with isolated sessions and sample data. Select an image to open it at full size.
+These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.0 with the light theme. They use isolated sessions and sample data. Select an image to open it at full size.
 
 <table>
   <tr>
