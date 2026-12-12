@@ -1,5 +1,10 @@
 # 更新记录
 
+## v0.7.1
+
+- 新增 Kimi Code 配置弃用项检测与弹窗自动修复（`settings.config-repair`）。每次启动仅检测并弹窗提示一次，确认后自动备份原 `config.toml`（带时间戳）并将 `[loop_control]` 中已弃用的 `max_retries_per_step`、`max_steps_per_run` 分别升级为 `max_attempts_per_step`、`max_steps_per_turn`（若新键已存在则移除重复旧键），同时消除界面告警提示。
+- 在 **XTools → 设置 → 版本与维护** 新增「Kimi Code 配置检查」手动复查入口。
+
 ## v0.7.0
 
 - 概览加入「快速上手」，从 CLI 交接、本机正文搜索和多主机待处理直达功能或对应开关。功能页支持用工具名、常见操作和中英文关键词搜索。
