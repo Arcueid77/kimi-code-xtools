@@ -2,6 +2,59 @@
 .xtools-entry-icon { flex: none; transform: translateY(-0.5px); }
 .sidebar-actions .xtools-entry[aria-current="page"] { background: var(--color-selected); }
 
+.md [data-xtools-history-image] { display: none !important; }
+.xtools-history-images:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-block: 4px 10px;
+  font-size: 12px;
+  color: var(--color-text-secondary, currentColor);
+}
+.xtools-history-images > button, .md .xtools-history-image {
+  border: 1px solid var(--color-line, color-mix(in srgb, currentColor 15%, transparent));
+  border-radius: var(--radius-sm, 7px);
+  background: var(--color-surface, transparent);
+  color: var(--color-text, inherit);
+  font: inherit;
+  cursor: pointer;
+  padding: 3px 9px;
+}
+.md .xtools-history-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  max-width: 100%;
+  vertical-align: middle;
+  overflow: hidden;
+  font-size: 13px;
+}
+.md .xtools-history-image > span:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.md .xtools-history-image > span:last-child { flex: none; color: var(--color-accent, LinkText); }
+.md .xtools-history-image[data-phase="ready"] {
+  padding: 0;
+  min-height: 36px;
+  min-width: min(100%, 36px);
+  justify-content: center;
+  cursor: zoom-in;
+}
+.md .xtools-history-image > img {
+  display: block;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--markdown-image-max-height, 60vh);
+  object-fit: contain;
+}
+:is(.xtools-history-images > button, .md .xtools-history-image):enabled:hover { background: var(--color-hover, color-mix(in srgb, currentColor 6%, transparent)); }
+.xtools-history-images > button:disabled, .md .xtools-history-image[aria-busy="true"] { opacity: .65; cursor: progress; }
+:is(.xtools-history-images > button, .md .xtools-history-image):focus-visible { outline: 2px solid var(--color-accent, Highlight); outline-offset: 2px; }
+
 .xtools-tps {
   position: relative;
   flex: none;

@@ -27,7 +27,7 @@ export function createNativeUi(window, root, manifest) {
     if (!manifest) return false;
     pending ??= (async () => {
       try {
-        const names = ['createApp', 'vnode', ...nativeComponents, ...nativeVisuals];
+        const names = ['createApp', 'vnode', ...nativeComponents, ...nativeVisuals, 'Markdown'];
         const entries = await Promise.all(names.map(async (name) => {
           const { file, symbol } = manifest[name] ?? {};
           if (!/^[\w.-]+\.js$/.test(file) || !/^[\w$]+$/.test(symbol)) return [name, undefined];
@@ -67,7 +67,9 @@ export function createNativeUi(window, root, manifest) {
     return { update: view.update, dispose() { view.dispose(); anchor.replaceWith(original); } };
   }
 
-  return { load, mount, replace, has: (name) => Boolean(api?.[name]), get available() { return Boolean(api); } };
+  return { load, mount, replace, has: (name) => Boolean(api?.[name]), get available() { return Boolean(api); },
+    get historyRenderer() { return api?.Markdown && { component: api.Markdown, vnode: api.vnode }; },
+  };
 }
 
 export function icon(api, name, size = 'sm', props = {}) {

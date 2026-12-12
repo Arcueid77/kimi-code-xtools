@@ -79,6 +79,7 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
 | Copy conversations to another project | Right-click a sidebar chat and select **Preview handoff** to review user messages and Kimi replies. Choose a host and project, then **Create draft**. Use **Create and send** to send it to the model immediately. |
 | Import sessions | Open **XTools → Import sessions** to search local CLI sessions and review a redacted handoff. Import locally or choose an online host you have enabled. Remote imports use a Markdown attachment and leave a draft by default. |
 | Prompt snippets | Search and insert text from **Prompts**. You can omit snippets from settings exports. File and WebDAV imports keep local snippets unless you explicitly choose replacement. |
+| On-demand history images | Read the text first. Up to four project images load as they scroll into view. For five or more, choose an image or **Load all**. Retry failed images or click a loaded image to preview the original. |
 | Current account quota | **Overview** shows remaining quota, reset times and when the data was fetched. Enable the 10% reminder and allow notifications to keep checking once a minute during chats. |
 | Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
 | Wide conversation column | Turn it on in **XTools → Settings**. Content still fits the available space in narrow windows. |

@@ -235,6 +235,17 @@ export function createPatchManager(window, { onError = () => {}, onHealthy = () 
 
   return {
     fetch: slots.get('fetch').upstream?.bind(window),
+    // Only wrap the detected component definition. Leave foreign replacements intact.
+    wrapSetup(component, feature, build) {
+      const original = component.setup;
+      const wrapper = build(original);
+      if (typeof original !== 'function' || typeof wrapper !== 'function') throw new Error('invalid-component-setup');
+      component.setup = wrapper;
+      return () => {
+        if (component.setup === wrapper) component.setup = original;
+        else conflict(feature);
+      };
+    },
     registerFetch: (handler) => register('fetch', handler),
     registerSocket: (handler) => register('WebSocket', handler),
     registerXhr: (handler) => register('XMLHttpRequest', handler),

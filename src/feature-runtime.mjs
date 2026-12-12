@@ -31,6 +31,7 @@ import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
 import { installFileReferences, suggestReferenceFiles } from './file-references.mjs';
 import { installPreviewTools } from './preview-tools.mjs';
+import { installHistoryImages, supportsHistoryImages } from './history-images.mjs';
 import { installExternalEditor, installPlainPaste, installRewind } from './editor-flow.mjs';
 import { createLocalSearchPage } from './local-search.mjs';
 import { applyTuning, createAppearance } from './appearance.mjs';
@@ -1144,6 +1145,16 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           },
         });
         scope.own(() => { projectHandoff = undefined; });
+      },
+    },
+    'chat.history-images': {
+      probe: () => supportsHistoryImages(window, nativeUi.historyRenderer)
+        ? { state: 'supported', reason: 'history-images', evidence: 'native-markdown' }
+        : { state: 'unsupported', reason: 'missing-history-images' },
+      start({ scope }) {
+        draw(scope, 'history-images', installHistoryImages(window, {
+          renderer: nativeUi.historyRenderer, patches, scope, activeSession, language, account: () => identityStamp,
+        }), ['kimi.sessions', 'kimi.auth']);
       },
     },
     'chat.prompt-snippets': {

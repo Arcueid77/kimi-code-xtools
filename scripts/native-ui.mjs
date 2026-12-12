@@ -1,7 +1,7 @@
 import { nativeComponents, nativeVisuals } from '../src/native-ui.mjs';
 
 const identifier = /^[\w$]+$/;
-const componentNames = [...nativeComponents, ...nativeVisuals];
+const componentNames = [...nativeComponents, ...nativeVisuals, 'Markdown'];
 
 function imports(source) {
   return [...source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/([\w.-]+\.js)["']/g)]

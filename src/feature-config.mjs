@@ -19,6 +19,7 @@ export const featureDefinitions = [
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.file-references', title: ['文件名行号跳转', 'File name and line links'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.preview-tools', title: ['文件预览增强', 'File preview tools'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.history-images', title: ['历史图片按需加载', 'On-demand history images'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.rewind', title: ['回退历史轮次', 'Rewind a conversation turn'], risk: 'high', restartPolicy: 'hot', dependencies: ['chat.session-tools'], optIn: true, added: true },
   { id: 'chat.paste', title: ['纯文本粘贴与长文本附件', 'Plain paste and long text attachments'], risk: 'medium', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
   { id: 'chat.editor-actions', title: ['文件预览外部编辑器', 'External editors from file preview'], risk: 'medium', restartPolicy: 'hot', dependencies: ['chat.preview-tools'], added: true },
