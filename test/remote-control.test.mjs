@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
+import { searchAcrossDevices } from '../src/cross-device-search.mjs';
 import { installRemoteAdapter } from '../src/remote-adapter.mjs';
 import { originalBody, originalPath, remoteHost, remoteId, tagRemote } from '../src/remote-identity.mjs';
 
@@ -157,8 +158,12 @@ function fixtureWindow() {
         return Response.json({ code:0, data:{ items:[{ id:'proj', root:'C:/Fixture', kind:'managed' }] } });
       }
       if (url.pathname.endsWith('/search')) {
-        if (url.pathname.includes('/studio/')) return Response.json({ code:50001, msg:'index disabled' });
+        if (url.pathname.includes('/studio/')) return Response.json({ code:404 }, { status:404 });
         return Response.json({ code:0, data:{ items:[{ session_id:'same', session_title:'Duplicate name', snippet:'Historical match', time:4 }] } });
+      }
+      if (url.pathname === '/rc/account/studio/sessions/same/agents/main/turns') {
+        return Response.json({ code:0, data:{ turns:[{ ordinal:4,
+          items:[{ type:'assistant_message', text:'The needle was in an earlier reply.' }] }], has_more:false } });
       }
       if (url.pathname.endsWith('/files/fixture-file')) return Response.json({ sample: 'attachment content' });
       if (url.pathname.endsWith('/files') && method === 'POST') {
@@ -334,7 +339,7 @@ test('remote progress uploads scope the returned file and preview raw attachment
   assert.ok(!calls.some((entry) => entry[0] === 'POST' && entry[1] === '/api/v1/sessions/local-session/prompts'));
 });
 
-test('global search joins local history with selected device results and reports fallbacks', async () => {
+test('global search keeps native indexes and reads older messages on the correct device after a 404', async () => {
   const { window, calls } = fixtureWindow();
   const adapter = installRemoteAdapter(window);
   await adapter.refresh(true);
@@ -342,10 +347,72 @@ test('global search joins local history with selected device results and reports
   const result = await adapter.search('needle', new AbortController().signal);
   assert.deepEqual(result.sources, [
     { device: null, status: 'indexed' }, { device: 'Office', status: 'indexed' },
-    { device: 'Studio', status: 'summary' }, { device: 'Offline desk', status: 'offline' },
+    { device: 'Studio', status: 'scanned' }, { device: 'Offline desk', status: 'offline' },
   ]);
   assert.deepEqual(result.items.map(({ id, history }) => [id, history]), [
-    ['same', true], [remoteId(remoteA, 'same'), true], [remoteId(remoteB, 'same'), false],
+    ['same', true], [remoteId(remoteA, 'same'), true], [remoteId(remoteB, 'same'), true],
   ]);
+  assert.equal(result.items.at(-1).snippet, 'The needle was in an earlier reply.');
+  assert.deepEqual(calls.filter(([, path]) => path.endsWith('/agents/main/turns')),
+    [['GET', '/rc/account/studio/sessions/same/agents/main/turns', '?page_size=20']]);
   assert.ok(!calls.some((entry) => entry[1].includes('/rc/account/closed/')));
+});
+
+test('history search resumes session and turn pagination with bounded work and reports partial coverage', async () => {
+  const requests = [];
+  const sessions = Array.from({ length: 8 }, (_, i) => ({ id: `new-${i}`, title: `Recent ${i}` }));
+  const envelope = (data) => Response.json({ code: 0, data });
+  const target = { name: 'Studio', online: true, request(path) {
+    const { pathname, searchParams: params } = new URL(path, 'http://fixture');
+    requests.push([pathname, Object.fromEntries(params)]);
+    if (pathname === '/search') return Response.json({ code: 404 }, { status: 404 });
+    if (pathname === '/sessions') {
+      if (params.has('query')) return envelope({ items: [] });
+      if (!params.has('page_token')) return envelope({ items: [...sessions, { id: 'archived', archived: true },
+        { id: 'child', parent_session_id: 'new-0' }], has_more: true, next_page_token: 'next-sessions' });
+      assert.equal(params.get('page_token'), 'next-sessions');
+      return envelope({ items: [{ id: 'old', title: 'Old chat' }], has_more: false });
+    }
+    if (pathname === '/sessions/new-0/agents/main/turns' && !params.has('before_ordinal')) {
+      return envelope({ turns: [{ ordinal: 31, items: [{ type: 'tool_call', name: 'shell', output: 'a needle' }] }], has_more: true });
+    }
+    if (pathname === '/sessions/new-0/agents/main/turns') {
+      assert.equal(params.get('before_ordinal'), '31');
+      return envelope({ turns: [{ ordinal: 3, items: [{ type: 'user_message', text: 'a needle from an old turn' }] }], has_more: false });
+    }
+    if (pathname === '/sessions/old/agents/main/turns') {
+      return envelope({ turns: [{ ordinal: 2, items: [{ type: 'assistant_message', text: 'a needle from an old chat' }] }] });
+    }
+    return envelope({ turns: [], has_more: false });
+  } };
+
+  const first = await searchAcrossDevices('needle', [target]);
+  assert.deepEqual(first.items.map(({ id, snippet }) => [id, snippet]), [['new-0', 'a needle from an old turn']]);
+  assert.deepEqual(first.sources, [{ device: 'Studio', status: 'scanned-partial' }]);
+  assert.equal(requests.length, 2 + 8);
+  const [rest, same] = await Promise.all([first.more(), first.more()]);
+  assert.equal(rest, same);
+  assert.deepEqual(rest.items.map(({ id }) => id), ['new-0', 'old']);
+  assert.deepEqual(rest.sources, [{ device: 'Studio', status: 'scanned' }]);
+  assert.equal(rest.more, undefined);
+  assert.equal(requests.filter(([path]) => path.endsWith('/old/agents/main/turns')).length, 1);
+  assert.ok(!requests.some(([path]) => path.includes('/archived/') || path.includes('/child/')));
+});
+
+test('history search retains summary results after read failures and stops a cancelled scan', async () => {
+  const controller = new AbortController();
+  let reads = 0;
+  const target = { name: 'Studio', online: true, request(path) {
+    reads++;
+    if (path === '/search') return Response.json({ code: 404 }, { status: 404 });
+    if (path.startsWith('/sessions?')) return Response.json({ code: 0, data: { items: [{ id: 'same', title: 'needle' }] } });
+    return Response.json({ code: 50001 }, { status: 503 });
+  } };
+  const result = await searchAcrossDevices('needle', [target], controller.signal);
+  assert.deepEqual(result.sources, [{ device: 'Studio', status: 'summary' }]);
+  assert.deepEqual(result.items.map(({ id, history }) => [id, history]), [['same', false]]);
+  assert.equal(result.more, undefined);
+  controller.abort();
+  await assert.rejects(searchAcrossDevices('needle', [target], controller.signal), { name: 'AbortError' });
+  assert.equal(reads, 4);
 });

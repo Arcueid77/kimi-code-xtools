@@ -3,6 +3,13 @@ import { nativeInstances } from './native-ui.mjs';
 const reference = /(^|[\s([{'"“‘（【])([\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[\p{L}][\p{L}\p{N}]{0,11}):([1-9]\d{0,7})(?=$|[\s)\]}"'”’.,!?;，。！？；）】])/gu;
 const absolute = /^(?:[a-z]:\/|\/)/i;
 const approvedText = '.chat-scroll .a-msg .msg .md';
+const suggestionLimit = 20;
+
+export async function suggestReferenceFiles(kap, name, { root, host, signal }) {
+  const prefix = host ? `/hosts/${encodeURIComponent(host)}/proxy/api/v1` : '';
+  const result = await kap(prefix + '/fs:suggest', { body: { roots: [root], query: name, limit: suggestionLimit }, signal });
+  if (!result?.truncated) return result?.items;
+}
 
 function pathName(path) {
   return path.replaceAll('\\', '/').split('/').at(-1);
@@ -15,7 +22,7 @@ export function uniqueReferencePath(name, searches) {
     const base = root.replaceAll('\\', '/').replace(/\/+$/, '');
     const insensitive = /^(?:[a-z]:|\/\/)/i.test(base);
     const key = (path) => insensitive ? path.toLowerCase() : path;
-    if (items.length >= 20) return undefined; // A full suggestion page cannot rule out further matches.
+    if (items.length >= suggestionLimit) return undefined; // A full suggestion page cannot rule out further matches.
     for (const item of items) {
       if (item.kind !== 'file' || typeof item.path !== 'string' || key(pathName(item.path)) !== key(name)) continue;
       const candidate = item.path.replaceAll('\\', '/');

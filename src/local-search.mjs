@@ -4,12 +4,12 @@ import { remoteIdOrigin } from './remote-identity.mjs';
 const shellTool = /^(bash|shell|powershell|terminal|exec_command|shell_command)$/i;
 const literal = (value) => new RegExp(value.replace(/[.*+?^$(){}[\]\\|]/g, '\\$&'), 'iu');
 
-export function searchTurn(turn, query) {
-  if (!query) return;
+export function searchTurn(turn, query, { includeTerminal = true } = {}) {
+  if (!query || !Array.isArray(turn?.items)) return;
   const match = literal(query);
-  for (const item of turn.items ?? []) {
-    const message = item.type === 'user_message' || item.type === 'assistant_message';
-    const terminal = item.type === 'tool_call' && shellTool.test(item.name);
+  for (const item of turn.items) {
+    const message = item?.type === 'user_message' || item?.type === 'assistant_message';
+    const terminal = includeTerminal && item?.type === 'tool_call' && shellTool.test(item.name);
     if (!message && !terminal) continue;
     const fields = message ? [item.text] : [item.input?.command, item.output, item.error];
     for (const value of fields) {

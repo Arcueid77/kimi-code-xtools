@@ -19,12 +19,12 @@
 | `chat.project-handoff` | 原生会话行、本地 KAP 与输入框 | 自动 | 热切换 | 移除会话菜单项和目标选择弹窗，取消待发送操作 |
 | `chat.prompt-snippets` | 原生输入框、纯文本插入与对话框能力 | 自动 | 热切换 | 移除按钮与浮层，保留本机片段 |
 | `chat.reading-width` | 原生会话布局 | 关闭 | 热切换 | 清除宽屏标记，回到原生布局 |
-| `chat.file-references` | 原生文件搜索 | 自动 | 热切换 | 取消文件解析，移除增强的文件引用 |
+| `chat.file-references` | 原生文件搜索或 KAP 文件建议，按会话所属主机查找 | 自动 | 热切换 | 取消文件解析，移除增强的文件引用 |
 | `chat.preview-tools` | 原生文件和 Diff 预览 | 自动 | 热切换 | 移除查找入口、高亮和标签阅读位置缓存 |
-| `chat.rewind` | `chat.session-tools`，已探测的本机 KAP 回退 | 关闭 | 热切换，高风险 | 移除回退入口，取消待执行操作 |
+| `chat.rewind` | `chat.session-tools`，Windows Desktop 1.6.0、1.6.1 和 1.7.0 的本机 KAP 回退 | 关闭 | 热切换，高风险 | 移除回退入口，取消待执行操作 |
 | `chat.paste` | 原生输入框与剪贴板事件 | 关闭 | 热切换，中风险 | 取消粘贴接管并释放暂存文本 |
 | `chat.editor-actions` | `chat.preview-tools`，本机 KAP 或维护后台 | 自动 | 热切换，中风险 | 移除预览工具栏入口 |
-| `chat.folder-drop` | 原生桌面文件夹拖入 | 自动 | 官方覆盖或显示不可用 | 保持官方事件处理 |
+| `chat.folder-drop` | Windows Desktop 1.6.0、1.6.1 和 1.7.0 的原生项目侧栏拖入 | 自动 | 官方覆盖或显示不可用 | 保持官方事件处理 |
 | `chat.full-search` | 本机 KAP | 关闭 | 热切换，中风险 | 停止扫描与轮次导航，清除结果和高亮 |
 | `sidebar.project-activity` | 原生项目列表 | 自动 | 热切换 | 移除项目计数并释放待处理读取需求 |
 | `sidebar.session-order` | 原生会话行 | 自动 | 热切换 | 移除排序操作并恢复默认显示顺序 |

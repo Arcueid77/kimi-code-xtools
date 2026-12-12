@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { projectActivity } from '../src/attention.mjs';
 import { createScope } from '../src/feature-manager.mjs';
-import { uniqueReferencePath } from '../src/file-references.mjs';
+import { suggestReferenceFiles, uniqueReferencePath } from '../src/file-references.mjs';
 import { installNativeWorkspaceHosts } from '../src/native-workspace-hosts.mjs';
 import { remoteHost } from '../src/remote-identity.mjs';
 import { moveSession, orderedSessions } from '../src/sidebar-tools.mjs';
@@ -16,6 +16,26 @@ test('a bare file reference resolves only a unique file within the session roots
   assert.equal(uniqueReferencePath('tool.py', [result('/repo', file('tool.py')), result('/extras', file('tool.py'))]), undefined);
   assert.equal(uniqueReferencePath('tool.py', [result('/repo', file('TOOL.py'))]), undefined);
   assert.equal(uniqueReferencePath('tool.py', [result('/repo', ...Array.from({ length: 20 }, () => file('tool.py')))]), undefined);
+});
+
+test('file suggestions use the owning KAP endpoint and reject a truncated response', async () => {
+  const signal = new AbortController().signal;
+  const calls = [];
+  const file = { kind: 'file', path: 'src/tool.py' };
+  const kap = async (path, options) => {
+    calls.push([path, options]);
+    return { items: [file], truncated: options.body.roots[0] === '/ambiguous' };
+  };
+  const host = remoteHost('account', 'device');
+  for (const [owner, prefix] of [
+    [undefined, ''],
+    ['ssh-fixture', '/hosts/ssh-fixture/proxy/api/v1'],
+    [host, `/hosts/${host}/proxy/api/v1`],
+  ]) {
+    assert.deepEqual(await suggestReferenceFiles(kap, 'tool.py', { root: '/repo', host: owner, signal }), [file]);
+    assert.deepEqual(calls.at(-1), [prefix + '/fs:suggest', { body: { roots: ['/repo'], query: 'tool.py', limit: 20 }, signal }]);
+  }
+  assert.equal(await suggestReferenceFiles(kap, 'tool.py', { root: '/ambiguous', host, signal }), undefined);
 });
 
 test('manual order keeps relative positions through pagination, pinning and reset', () => {

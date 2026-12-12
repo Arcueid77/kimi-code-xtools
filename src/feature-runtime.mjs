@@ -29,7 +29,7 @@ import { createQuotaCard } from './quota-card.mjs';
 import { createDiagnosticInsights } from './diagnostic-insights.mjs';
 import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
-import { installFileReferences } from './file-references.mjs';
+import { installFileReferences, suggestReferenceFiles } from './file-references.mjs';
 import { installPreviewTools } from './preview-tools.mjs';
 import { installExternalEditor, installPlainPaste, installRewind } from './editor-flow.mjs';
 import { createLocalSearchPage } from './local-search.mjs';
@@ -53,6 +53,7 @@ const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 
   'appearance.user-css', 'appearance.user-scripts', 'attention.webhook', 'settings.webdav'];
 const languageKey = 'kimi-code-xtools.language.v1';
 const languageModes = ['follow', 'zh', 'en'];
+const verifiedWorkspaceVersion = /^(?:1\.6\.[01]|1\.7\.0)$/;
 const copy = {
   zh: {
     noProject: '不关联项目', chooseProject: '选择项目', addProject: '添加项目',
@@ -366,17 +367,23 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   function fileReferenceContext() {
     const session = activeSession();
     const source = store('kimi.sessions')?.sessions?.find((entry) => entry.id === session);
-    if (!source || !hostReady(remoteIdOrigin(session)?.host ?? source.hostId)) return null;
+    if (!source) return null;
     const workspaces = store('kimi.workspaces');
     const project = workspaces?.workspacesView?.find((item) => item.id === workspaces.workspaceIdForSession?.(source));
+    const host = remoteIdOrigin(session)?.host ?? source.hostId ?? project?.hostId;
+    if (!hostReady(host)) return null;
     const roots = workspaces?.sessionPanelRoots?.(source)?.roots ??
       [source.cwd, project?.root, ...(project?.additionalDirs ?? [])];
     const files = store('kimi.files');
-    if (!Array.isArray(roots) || typeof files?.searchFiles !== 'function') return null;
+    const useNativeSearch = typeof files?.searchFiles === 'function';
+    if (!Array.isArray(roots) || (!useNativeSearch && !kapOrigin(window))) return null;
+    // Use the same host proxy as the native client for its filesystem requests.
+    const request = host ? (path, options) => localKap(window, window.fetch.bind(window), path, options) : kap;
     return {
       session,
       roots: [...new Set(roots.filter((root) => typeof root === 'string' && /^(?:[a-z]:[\\/]|[\\/])/i.test(root)))],
-      search: (name, options) => files.searchFiles(name, options),
+      search: useNativeSearch ? (name, options) => files.searchFiles(name, options)
+        : (name, options) => suggestReferenceFiles(request, name, { ...options, host }),
     };
   }
   const terminal = createRemoteTerminal({
@@ -1169,7 +1176,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
     },
     'chat.file-references': {
-      probe: () => storeProbe('kimi.files', ['searchFiles'], 'native-file-search'),
+      probe() {
+        const useLegacySearch = typeof store('kimi.files')?.searchFiles === 'function' || !kapOrigin(window);
+        return storeProbe('kimi.files', [useLegacySearch ? 'searchFiles' : 'filePreviewTargetOf'], 'native-file-search');
+      },
       start({ scope }) {
         draw(scope, 'file-references', installFileReferences(app, { scope, context: fileReferenceContext, language }),
           ['kimi.sessions', 'kimi.workspaces']);
@@ -1183,7 +1193,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
     },
     'chat.rewind': {
-      probe: () => kapOrigin(window) && /^1\.6\.[01]$/.test(boot.desktopVersion ?? '')
+      probe: () => kapOrigin(window) && verifiedWorkspaceVersion.test(boot.desktopVersion ?? '')
         ? storeProbe('kimi.sessions', [], 'native-turn-undo') : { state: 'unsupported', reason: 'undo-unverified' },
       start({ scope }) {
         draw(scope, 'rewind', installRewind(app, { scope, language, activeSession, isLocal, kap,
@@ -1204,7 +1214,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
     },
     'chat.folder-drop': {
-      probe: () => typeof window.kimiDesktop?.getPathForFile === 'function' && /^1\.6\.[01]$/.test(boot.desktopVersion ?? '')
+      probe: () => typeof window.kimiDesktop?.getPathForFile === 'function' && verifiedWorkspaceVersion.test(boot.desktopVersion ?? '')
         ? { state: 'superseded', reason: 'native-folder-drop', evidence: 'native-folder-drop' }
         : { state: 'unsupported', reason: 'missing-native-folder-drop' },
       start() {},
