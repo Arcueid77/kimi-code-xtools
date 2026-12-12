@@ -10,7 +10,9 @@
 | 启动 | 每次从 `Launch.cmd` 或当前用户的快捷方式打开 | 安装后使用官方 Kimi Code Desktop 入口 |
 | 官方安装目录 | 保留原文件，启动器无需提权 | 写入 XTools 入口，受保护的安装目录可能需要 Windows 授权 |
 | 更新 | 替换 XTools 便携包 | 检查、安装、重载与客户端升级后的离线修复 |
-| 远端原生终端 | 功能页显示不可用 | 终端入口通过兼容探测后可用 |
+| 远端原生终端 | 功能页显示不可用 | 新装默认关闭，需要远控会话、兼容的终端入口和 SSH 绑定 |
+
+第一次使用建议先选便携启动器。看到左侧 **搜索** 下方的 **XTools** 就说明入口已加载。打开 **概览 → 快速上手**，选择导入 CLI 会话、本机正文搜索或多主机待处理。较早版本可以在 **功能** 搜「正文」开启本机搜索，或直接打开 **导入会话**。
 
 ### Windows x64 便携启动器
 
@@ -33,7 +35,20 @@
 
 下载 `*-windows-x64.zip`，完整解压后双击 `Install.cmd`，再正常重开 Kimi Code Desktop。自定义安装位置可传入 `Install.cmd --app "安装目录"`。
 
-Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动。更新检查优先使用发布页附带的 `update.json`，应用前核对安装包和标签提交。官方客户端升级替换入口时，后台可用离线缓存恢复并验证。需要手动处理时，从对应版本的 ZIP 运行 `Repair.cmd` 或 `Uninstall.cmd`，再重开客户端。可用 `npm run desktop:status` 和 `npm run desktop:doctor` 检查状态。[更新与修复流程](feature-management.md#升级检查与恢复)
+Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动。更新检查优先使用发布页附带的 `update.json`，应用前核对安装包和标签提交。官方客户端升级替换入口时，后台可用离线缓存恢复并验证。需要手动处理时，从对应版本的 ZIP 运行 `Repair.cmd` 或 `Uninstall.cmd`，再重开客户端。[更新与修复流程](feature-management.md#升级检查与恢复)
+
+在解压目录打开 PowerShell，运行 `.\Install.cmd --help`。若帮助列出以下参数，直接使用当前安装版本对应的包即可，无需安装 Node.js 或 npm。
+
+| 命令 | 作用 |
+| --- | --- |
+| `.\Install.cmd --status` | 查看入口、安全模式、维护后台和终端补丁状态。 |
+| `.\Install.cmd --safe on` | 恢复官方入口、停止维护后台并关闭自启动。 |
+| `.\Install.cmd --safe off` | 重新应用已保存的功能设置。 |
+| `.\Install.cmd --terminal on` 或 `off` | 应用或移除原生终端入口。安全模式下先保存设置，退出安全模式时应用。 |
+
+修改后重开客户端。自定义安装路径在命令末尾追加 `--app "安装目录"`。终端还需要在 **远程主机 → 管理 → 终端** 绑定 SSH 目标。
+
+v0.6.3 等旧包可用 `.\runtime\node.exe .\payload\scripts\desktop.mjs safe status` 查看安全模式，用 `.\runtime\node.exe .\payload\scripts\desktop-doctor.mjs` 查看诊断。需要还原官方入口时运行包内的 `Uninstall.cmd`。
 
 维护进程异常退出时，独立恢复入口会尝试重启。打开 **XTools → 设置 → 版本与维护** 可查看状态，并在离线时使用 **恢复后台**。健康检查完成后，安装模式可继续检查更新。
 
@@ -76,5 +91,5 @@ macOS 打包脚本支持可选的 Developer ID 签名和公证。向目标 runne
 
 - **Portable launcher.** Quit Desktop, extract the ZIP ending in `windows-x64-portable.zip`, and open `Launch.cmd`. Use `--app "D:\Apps\Kimi Code"` for a custom installation. If an installer patch is present, restore the official entry with `Uninstall.cmd` before switching.
 - **Shortcuts and safe mode.** Add or remove the current user's shortcuts with `--desktop-entry`, `--start-menu-entry`, `--remove-desktop-entry`, or `--remove-start-menu-entry`. Use `--safe` to stop the enhancement, and `--enable` before the next launcher start to resume. The portable launcher leaves Desktop's files intact and needs no administrator access.
-- **Installer.** Extract the ZIP ending in `windows-x64.zip`, open `Install.cmd`, and reopen Desktop. This mode supports native remote terminals, Release updates, and repair after Desktop upgrades.
+- **Installer.** Extract the ZIP ending in `windows-x64.zip`, open `Install.cmd`, and reopen Desktop. This mode supports native remote terminals, Release updates, and repair after Desktop upgrades. Open PowerShell in the extracted folder and run `.\Install.cmd --help`. Use `--status`, `--safe on`, `--safe off` or `--terminal on` / `off` if listed. Use the package matching the installed release and reopen Desktop after changes. For v0.6.3 run `.\runtime\node.exe .\payload\scripts\desktop-doctor.mjs` to check the installation.
 - **Maintenance.** The recovery launcher restarts a stopped maintenance process. In **XTools → Settings → Version & maintenance**, choose **Recover service** if the helper is disconnected. The updater becomes available after the helper passes its health check.

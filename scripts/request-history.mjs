@@ -27,9 +27,11 @@ function normalize(value) {
       (value.kind === 'step' && (!Number.isSafeInteger(value.step) || value.step < 0))) return undefined;
   const { account, space, device, session, agent, kind, turn } = value;
   const usage = measuredFields(value.usage, usageFields);
+  const requestedModel = label(value.requestedModel), returnedModel = label(value.returnedModel);
   return {
     account, space, device, session, agent, kind, turn, step: kind === 'step' ? value.step : undefined,
     deviceName: label(value.deviceName), project: label(value.project), model: label(value.model),
+    ...(requestedModel && returnedModel ? { requestedModel, returnedModel } : {}),
     at: measurement(value.at), end: measurement(value.end), outcome: outcomes.has(value.outcome) ? value.outcome : undefined,
     reason: id(value.reason) ? value.reason : undefined,
     errorCode: id(value.error?.code) ? value.error.code : undefined, http: Number.isInteger(value.error?.http) ? value.error.http : undefined,
@@ -166,11 +168,18 @@ export function createRequestHistory(base, now = Date.now) {
     const cutoff = now() - retention;
     const scope = [...saved.values()].filter((row) => row.account === account && row.space === space && (row.at ?? row.recordedAt) >= cutoff);
     const key = scopeKey({ account, space });
-    const steps = new Set(scope.filter((row) => row.kind === 'step').map(turnKey));
+    // The request list hides parent turns that have steps. Carry the turn's
+    // distinct event count once, preferring a step that actually compacted.
+    const steps = new Map();
+    for (const row of scope) if (row.kind === 'step') {
+      const key = turnKey(row);
+      if (!steps.has(key) || row.compacted) steps.set(key, row);
+    }
     const parents = new Map(scope.filter((row) => row.kind === 'turn').map((row) => [turnKey(row), row]));
     return {
       rows: scope.filter((row) => row.kind !== 'turn' || (!steps.has(turnKey(row)) && row.outcome !== 'completed')).map((row) => ({
         ...row, first: timing(row.first), sentFirst: timing(row.sentFirst),
+        compactionCount: steps.get(turnKey(row)) === row ? parents.get(turnKey(row))?.compactionCount ?? row.compactionCount : row.compactionCount,
         stream: modelTiming(row.stream, 'attempt-stream'), attempt: modelTiming(row.attempt, 'attempt-total'),
         provenance: row.provenance ?? 'legacy', observedStart: row.observedStart ?? parents.get(turnKey(row))?.observedStart,
       })),

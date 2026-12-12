@@ -1,7 +1,9 @@
 const viewKey = 'kimi-code-xtools.workspace-view';
+const guideKey = 'kimi-code-xtools.quick-start-collapsed';
 import { createFeaturePage } from './feature-page.mjs';
 import { formatMeasuredTps, generationSpeedUnavailable } from './tps.mjs';
 import { timingLabel } from './request-page.mjs';
+import { snippetReplacementLabel } from './prompt-snippets.mjs';
 
 const views = ['overview', 'requests', 'attention', 'sessions', 'local-search', 'cli-import', 'remote', 'features', 'diagnostics', 'settings'];
 const viewIcons = { overview: 'histogram', requests: 'list', attention: 'bell', sessions: 'archive', 'cli-import': 'file-plus',
@@ -16,6 +18,11 @@ const labels = {
     reloadWaiting: '更新已就绪，待刷新', reloadNow: '立即刷新', completionNotifications: '完成提醒',
     attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
     navigation: 'XTools 导航',
+    guide: '快速上手', configure: '设置', hostsOnline: '在线主机',
+    importTip: '接续 Claude Code、Codex CLI、Gemini CLI 等工具的本地对话，先预览再创建草稿。',
+    searchTip: '在普通和归档会话里查找代码、消息及保留的终端输出。',
+    remoteTip: '用同一账号登录另一台电脑，保持 Kimi Code 运行并开启远程控制。',
+    attentionTip: '查看各台电脑上正在运行、等待回复或审批的会话。',
     approval: '等待审批', question: '等待回复', running: '对话运行中', background: '后台任务运行中', online: '在线', offline: '离线',
     disconnected: '未连接', unknown: '状态未知', attentionEmpty: '暂无待处理或运行中的会话',
     attentionError: '无法获取会话状态', partialAttention: '会话列表未完整读取', partialEmpty: '已读取的会话中暂无待处理',
@@ -30,7 +37,10 @@ const labels = {
     tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
     wideReading: '宽屏阅读列', wideReadingDescription: '宽窗口中让对话内容使用更多空间。',
     configuration: '配置迁移', exportPreferences: '导出设置', importPreferences: '导入设置',
-    preferencesDescription: '迁移 XTools 界面语言和功能开关。', preferencesImported: '设置已导入。', preferencesInvalid: '无法读取这份 XTools 设置。',
+    preferencesDescription: '迁移界面语言、功能开关、外观、编辑偏好和书签锚点。导入时默认保留本机提示词。',
+    includeSnippets: '导出的 JSON 包含提示词正文', preferencesImported: '设置已导入。', preferencesInvalid: '无法读取这份 XTools 设置。',
+    changes: '项功能变动', anchors: '个书签锚点', applyImport: '应用设置', cancelImport: '取消',
+    snippetsChanged: '本机片段已变动，请重新选择文件。', importFailed: '设置未能完整应用，请检查后重试。',
     maintenance: '版本与维护', check: '检查更新', installUpdate: '立即更新', automatic: '自动检查更新',
     automaticDescription: '每 6 小时检查当前频道。', automaticInstall: '发现后自动安装',
     channel: '更新频道', channelDescription: 'Beta 需要 GitHub API 发现候选版。换频道不会降级。',
@@ -54,6 +64,11 @@ const labels = {
     reloadWaiting: 'Update ready, awaiting reload', reloadNow: 'Reload now', completionNotifications: 'Completion reminders',
     attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
     navigation: 'XTools navigation',
+    guide: 'Quick start', configure: 'Set up', hostsOnline: 'Selected hosts online',
+    importTip: 'Pick up a local Claude Code, Codex CLI or Gemini CLI chat. Preview the handoff before creating a draft.',
+    searchTip: 'Find code, messages and saved terminal output in active and archived chats.',
+    remoteTip: 'Sign in with the same account on another computer. Keep Desktop running with Remote Control on.',
+    attentionTip: 'See which computers have running chats or need a reply or approval.',
     approval: 'Needs approval', question: 'Needs an answer', running: 'Conversation running', background: 'Background tasks running', online: 'Online', offline: 'Offline',
     disconnected: 'Disconnected', unknown: 'Status unknown', attentionEmpty: 'No running sessions or items needing attention',
     attentionError: 'Could not read session status', partialAttention: 'Some sessions were not loaded',
@@ -69,7 +84,10 @@ const labels = {
     tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
     wideReading: 'Wide conversation column', wideReadingDescription: 'Give conversation content more room in wide windows.',
     configuration: 'Configuration transfer', exportPreferences: 'Export settings', importPreferences: 'Import settings',
-    preferencesDescription: 'Transfer the XTools language and feature switches.', preferencesImported: 'Settings imported.', preferencesInvalid: 'Could not read these XTools settings.',
+    preferencesDescription: 'Transfer language, features, appearance, editing preferences and bookmark anchors. Imports keep local prompts by default.',
+    includeSnippets: 'Include prompt text in the exported JSON', preferencesImported: 'Settings imported.', preferencesInvalid: 'Could not read these XTools settings.',
+    changes: 'feature changes', anchors: 'bookmark anchors', applyImport: 'Apply settings', cancelImport: 'Cancel',
+    snippetsChanged: 'Local snippets changed. Select the file again.', importFailed: 'Could not apply all settings. Check and try again.',
     maintenance: 'Version & maintenance', check: 'Check for updates', installUpdate: 'Update now', automatic: 'Check for updates automatically',
     automaticDescription: 'Check the current channel every six hours.', automaticInstall: 'Install updates when found',
     channel: 'Update channel', channelDescription: 'Beta discovery uses the GitHub API. Changing channels never downgrades.',
@@ -100,11 +118,23 @@ const recoveryWords = {
     failed: 'Recovery failed', unavailable: 'Recovery launcher unavailable', exited: 'Last exit', code: 'Exit code', recovered: 'Recovered' },
 };
 
+const shortcuts = {
+  'cli-import': ['chat.cli-import'], 'local-search': ['chat.full-search'],
+  remote: ['remote.core', 'remote.sessions', 'remote.sidebar'],
+  attention: ['remote.core', 'remote.sessions', 'remote.attention'],
+};
+
+export function quickStartDestination(key, active, hosts = []) {
+  const view = key === 'devices' ? (hosts.length ? 'attention' : 'remote') : key;
+  const missing = shortcuts[view].find(id => active && !active(id));
+  return { view, missing };
+}
+
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
   activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, localSearch, bookmarks, quotaCard, insights,
   workflowPage, revision, runtimeMode,
   updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading,
-  exportPreferences, importPreferences, onChange, features }) {
+  exportPreferences, previewPreferences, onChange, features }) {
   const build = revision?.slice(0, 8);
   let current;
   try {
@@ -130,7 +160,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   let historyKey;
   let exporting = false;
   let exportError;
-  let settingsImport;
+  let settingsImport, importPlan, applying = false;
   let importRevision = 0;
   const controls = [];
 
@@ -206,6 +236,14 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
           <div class="xtools-workspace-content">
             <section data-xtools-section="overview" aria-labelledby="xtools-overview-title">
               <h2 id="xtools-overview-title" data-copy="overview"></h2>
+              <details class="xtools-quick-start">
+                <summary data-copy="guide"></summary>
+                <div class="xtools-workspace-group">
+                  <div class="xtools-workspace-row"><p data-copy="importTip"></p><button type="button" class="xtools-workspace-button" data-guide="cli-import"></button></div>
+                  <div class="xtools-workspace-row"><p data-copy="searchTip"></p><button type="button" class="xtools-workspace-button" data-guide="local-search"></button></div>
+                  <div class="xtools-workspace-row"><p data-guide-tip></p><button type="button" class="xtools-workspace-button" data-guide="devices"></button></div>
+                </div>
+              </details>
               <h3 data-copy="metrics" data-requires="metrics.generation"></h3>
               <dl class="xtools-workspace-metrics" data-requires="metrics.generation">
                 <div><dt data-copy="speed"></dt><dd data-value="speed"></dd></div>
@@ -246,6 +284,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                     <span id="xtools-completion-notifications" data-copy="completionNotifications"></span>
                     <button type="button" class="xtools-switch" data-action="completionNotifications" role="switch" aria-labelledby="xtools-completion-notifications"></button>
                   </div>
+                  <button type="button" class="xtools-workspace-button" data-guide="remote"></button>
                   <button type="button" class="xtools-workspace-button" data-action="refreshAttention"></button>
                 </div>
               </div>
@@ -254,6 +293,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
             </section>
             <section data-xtools-section="remote" aria-labelledby="xtools-remote-title" hidden>
               <h2 id="xtools-remote-title" data-copy="remote"></h2>
+              <p class="xtools-workspace-note" data-copy="remoteTip"></p>
               <div class="xtools-workspace-group xtools-workspace-hosts"></div>
             </section>
             <section data-xtools-section="features" aria-labelledby="xtools-features-title" hidden>
@@ -289,12 +329,22 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                 <h3 id="xtools-configuration-heading" data-copy="configuration"></h3>
                 <div class="xtools-workspace-group">
                   <div class="xtools-workspace-row">
-                    <div><p data-copy="preferencesDescription"></p><p data-value="settingsImport" role="status"></p></div>
+                    <div><p data-copy="preferencesDescription"></p>
+                      <label class="xtools-cli-check"><input type="checkbox" data-include-snippets checked><span data-copy="includeSnippets"></span></label>
+                      <p data-value="settingsImport" role="status"></p></div>
                     <div class="xtools-workflow-actions">
                       <button type="button" class="xtools-workspace-button" data-action="exportPreferences"></button>
                       <button type="button" class="xtools-workspace-button" data-action="importPreferences"></button>
                     </div>
                     <input type="file" accept="application/json,.json" data-settings-file hidden>
+                  </div>
+                  <div class="xtools-workspace-row" data-import-preview hidden>
+                    <div><p data-import-summary role="status"></p>
+                      <label class="xtools-cli-check"><input type="checkbox" data-replace-snippets><span></span></label></div>
+                    <div class="xtools-workflow-actions">
+                      <button type="button" class="xtools-workspace-button" data-action="cancelImport"></button>
+                      <button type="button" class="xtools-workspace-button xtools-workspace-primary" data-action="applyImport"></button>
+                    </div>
                   </div>
                 </div>
                 <div data-settings-slot="dav"></div>
@@ -363,6 +413,31 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       controls.push({ fallback, activate, details, attributes });
     }
     register(main.querySelector('.xtools-workspace-back'), () => close(true), (copy) => ({ label: copy.back, icon: 'chevron-left' }));
+    const guide = main.querySelector('.xtools-quick-start');
+    try { guide.open = window.localStorage.getItem(guideKey) !== '1'; } catch { guide.open = true; }
+    guide.ontoggle = () => {
+      try { window.localStorage.setItem(guideKey, guide.open ? '0' : '1'); } catch {}
+    };
+    for (const item of main.querySelectorAll('[data-guide]')) {
+      const key = item.dataset.guide;
+      const destination = () => {
+        const hosts = key === 'devices' ? remote.hosts?.() ?? [] : [];
+        return { ...quickStartDestination(key, features?.active, hosts), hosts };
+      };
+      register(item, () => {
+        const { view, missing } = destination();
+        select(missing ? 'features' : view, true);
+        if (missing) featurePage?.focusFeature(missing);
+      }, copy => {
+        const { view, missing, hosts } = destination();
+        if (key === 'devices') {
+          const online = hosts.filter(host => host.status === 'ready').length;
+          setText(main.querySelector('[data-guide-tip]'), hosts.length
+            ? copy.hostsOnline + ' ' + online + '/' + hosts.length + ' · ' + copy.attentionTip : copy.remoteTip);
+        }
+        return { label: missing ? copy.configure + ' ' + copy[view] : copy[view], icon: viewIcons[view], variant: 'secondary' };
+      });
+    }
     for (const item of main.querySelectorAll('[data-xtools-view]')) {
       const key = item.dataset.xtoolsView;
       register(item, () => select(key, true), (copy) => ({ label: copy[key], icon: viewIcons[key], selected: key === current,
@@ -404,21 +479,51 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       toggleWideReading(typeof value === 'boolean' ? value : !overview().wideReading);
     }, (copy) => ({ label: copy.wideReading, modelValue: Boolean(overview().wideReading) }));
     const picker = main.querySelector('[data-settings-file]');
-    register(main.querySelector('[data-action="exportPreferences"]'), exportPreferences, (copy) => ({ label: copy.exportPreferences }));
-    register(main.querySelector('[data-action="importPreferences"]'), () => picker.click(), (copy) => ({ label: copy.importPreferences }));
+    const replace = main.querySelector('[data-replace-snippets]');
+    register(main.querySelector('[data-action="exportPreferences"]'), () => exportPreferences(main.querySelector('[data-include-snippets]').checked),
+      copy => ({ label: copy.exportPreferences }));
+    register(main.querySelector('[data-action="importPreferences"]'), () => picker.click(), copy => ({ label: copy.importPreferences, disabled: applying }));
+    register(main.querySelector('[data-action="cancelImport"]'), () => {
+      importPlan = undefined;
+      render();
+      node('[data-action="importPreferences"]')?.focus();
+    }, copy => ({ label: copy.cancelImport, disabled: applying }));
+    register(main.querySelector('[data-action="applyImport"]'), async () => {
+      if (!importPlan || applying || current !== 'settings') return;
+      const revision = ++importRevision;
+      const plan = importPlan;
+      applying = true;
+      render();
+      try {
+        await plan.apply(replace.checked);
+        if (revision === importRevision) settingsImport = 'preferencesImported';
+      } catch (error) {
+        if (revision === importRevision) settingsImport = error.message === 'snippets-changed' ? 'snippetsChanged' : 'importFailed';
+      } finally {
+        applying = false;
+        if (revision === importRevision) {
+          importPlan = undefined;
+          render();
+          node('[data-action="importPreferences"]')?.focus();
+        }
+      }
+    }, copy => ({ label: copy.applyImport, variant: 'primary', disabled: applying }));
     picker.onchange = async () => {
       const file = picker.files[0];
       picker.value = '';
-      if (!file) return;
+      if (!file || applying || current !== 'settings') return;
       const revision = ++importRevision;
+      settingsImport = importPlan = undefined;
+      replace.checked = false;
+      render();
       try {
         if (file.size > 128 * 1024) throw new Error('invalid-settings-import');
         const text = await file.text();
         if (revision !== importRevision || current !== 'settings') return;
-        await importPreferences(text);
-        if (revision === importRevision) settingsImport = 'preferencesImported';
+        importPlan = previewPreferences(JSON.parse(text));
       } catch { if (revision === importRevision) settingsImport = 'preferencesInvalid'; }
       render();
+      if (importPlan) node('[data-action="cancelImport"]')?.focus();
     };
     register(main.querySelector('[data-action="check"]'), () => updateWaiting() ? reloadNow?.() : void runUpdateAction(canInstallUpdate() ? 'install' : 'check'), (copy) => ({
       label: updateWaiting() ? copy.reloadNow : canInstallUpdate() ? copy.installUpdate : copy.check,
@@ -605,6 +710,16 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
 
   function paintSettings(copy) {
     setText(node('[data-value="settingsImport"]'), settingsImport ? copy[settingsImport] : '');
+    node('[data-import-preview]').hidden = !importPlan;
+    if (importPlan) {
+      const { library, changes, bookmarks: count, language: mode } = importPlan;
+      setText(node('[data-import-summary]'), [mode === 'follow' ? copy.followLanguage : mode === 'zh' ? '简体中文' : 'English',
+        changes + ' ' + copy.changes, count + ' ' + copy.anchors].join(' · '));
+      const replace = node('[data-replace-snippets]');
+      replace.disabled = applying;
+      replace.parentElement.hidden = library.incoming === undefined;
+      setText(replace.nextElementSibling, library.incoming === undefined ? '' : snippetReplacementLabel(library, language()));
+    }
     const channel = node('[data-action="channel"]');
     channel.value = status?.channel === 'beta' ? 'beta' : 'stable';
     channel.disabled = updateUnavailable() || ['checking', 'installing'].includes(status?.phase);
@@ -702,6 +817,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
 
   function render() {
     const next = current && app.querySelector('.app-shell > .app');
+    if (renderedView === 'settings' && (!next || current !== 'settings')) {
+      ++importRevision;
+      importPlan = settingsImport = undefined;
+    }
     if (!next) {
       attention.visible(false);
       requestPage?.visible(false);

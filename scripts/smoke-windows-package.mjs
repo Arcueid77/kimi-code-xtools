@@ -13,7 +13,7 @@ const original = '<title>Kimi Code</title><script type="module" src="/assets/mai
 
 async function exercise(bundle, app) {
   const from = (file) => import(pathToFileURL(join(bundle, 'payload', 'scripts', file)).href);
-  const [{ installPackage, removePackage }, { profileDirectory }, { inspectDesktop }, { probeRepair },
+  const [{ installPackage, maintainPackage, removePackage }, { profileDirectory }, { inspectDesktop }, { probeRepair },
     { liveBridge, bridgeRequest }, { checkForRelease }, { liveSupervisor, stopSupervisor }] =
     await Promise.all([import(pathToFileURL(join(bundle, 'setup.mjs')).href), from('desktop-bridge-install.mjs'), from('desktop.mjs'),
       from('repair-state.mjs'), from('update-state.mjs'), from('release-updater.mjs'), from('maintenance-supervisor.mjs')]);
@@ -27,6 +27,8 @@ async function exercise(bundle, app) {
     unregister() { registrations.clear(); },
   };
   try {
+    await assert.rejects(maintainPackage(app, '--safe', 'on', { base, startup }), /matching installed package/);
+    assert.equal((await maintainPackage(app, '--status', undefined, { base })).safe, false);
     const installed = await installPackage(app, { base, startup });
     assert.equal(inspectDesktop(app).releaseId, manifest.release.id);
     assert.equal((await probeRepair(base)).phase, 'healthy');
@@ -40,6 +42,22 @@ async function exercise(bundle, app) {
     await installPackage(undefined, { base, startup, repair: true });
     assert.equal(inspectDesktop(app).revision, installed.revision);
     assert.equal((await liveBridge(base)).endpoint.pid, helper.endpoint.pid);
+
+    const maintain = (command, mode) => maintainPackage(undefined, command, mode, { base, startup });
+    assert.deepEqual(await maintain('--status'), { loader: 'installed', safe: false, helperRunning: true, terminalInstalled: false });
+    await maintain('--safe', 'on');
+    assert.equal(await readFile(index, 'utf8'), original);
+    assert.equal(registrations.size, 0);
+    assert.deepEqual(await maintain('--safe', 'status'), { loader: 'absent', safe: true, helperRunning: false, terminalInstalled: false });
+    await maintain('--safe', 'off');
+    assert.equal(inspectDesktop(app).releaseId, manifest.release.id);
+    assert.equal((await maintain('--terminal', 'on')).installed, true);
+    assert.equal((await maintain('--status')).terminalInstalled, true);
+    assert.equal((await maintain('--terminal', 'off')).installed, false);
+    assert.equal((await maintain('--status')).terminalInstalled, false);
+    assert.equal(inspectDesktop(app).releaseId, manifest.release.id);
+    assert.equal((await probeRepair(base)).phase, 'healthy');
+    assert.equal((await checkForRelease(base, { lookup: async () => manifest.release, force: true })).phase, 'current');
 
     await removePackage(undefined, { base, startup });
     assert.equal(await readFile(index, 'utf8'), original);
@@ -73,16 +91,25 @@ async function smoke(archive) {
       assert.ok((await readFile(join(bundle, name), 'utf8')).includes(`setup.mjs" ${action}`));
     }
     await writeFile(join(renderer, 'index.html'), original);
-    await writeFile(join(assets, 'main-fixture.js'), 'export {};');
+    await writeFile(join(assets, 'main-fixture.js'), [
+      'function target(){return state().visibleWorkspace?.hostId}',
+      'function terminal(){return store??=factory(typeof window>"u"?void 0:window.kimiDesktop,target)}',
+      'const toggles={__name:"ViewToggles"};',
+    ].join(''));
     await writeFile(join(app, 'Kimi Code.exe'), 'fixture');
     const env = { ...process.env, USERPROFILE: user, APPDATA: join(user, 'AppData', 'Roaming'),
       LOCALAPPDATA: join(user, 'AppData', 'Local') };
     const bundled = join(bundle, 'runtime', 'node.exe');
+    const setup = (...args) => run(bundled, [join(bundle, 'setup.mjs'), 'install', ...args], { env, windowsHide: true });
+    assert.match((await setup('--help')).stdout, /--terminal/);
+    assert.equal(JSON.parse((await setup('--status', '--app', app)).stdout).loader, 'absent');
+    await assert.rejects(setup('--terminal', 'invalid', '--app', app), /Install.cmd/);
+    assert.equal(await readFile(join(renderer, 'index.html'), 'utf8'), original);
     const { stdout } = await run(bundled, [script, '--prepare', bundle], { env, windowsHide: true });
     const stable = stdout.trim();
     assert.ok(stable.startsWith(join(user, '.kimi-code-xtools', 'runtime')));
     await run(stable, [script, '--exercise', bundle, app], { env, windowsHide: true, timeout: 90_000 });
-    console.log('Windows package smoke passed: install, repair, uninstall, and same-release update detection.');
+    console.log('Windows package smoke passed: install, status, repair, safe mode, terminal configuration, update detection and uninstall.');
   } finally {
     if (await realpath(folder).catch(() => null) === folder && dirname(folder) === parent) {
       await rm(folder, { recursive: true, force: true, maxRetries: 3 });

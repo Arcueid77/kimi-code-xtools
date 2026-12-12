@@ -9,8 +9,9 @@ const words = {
   zh: {
     action: '复制对话到其他项目…', heading: '复制对话到其他项目', target: '目标项目', choose: '请选择项目',
     local: '本机', empty: '没有其他可用项目。', send: '创建并发送', cancel: '取消',
-    details: '用户消息和 Kimi 回复将作为新会话的首条消息发送。长对话使用 Markdown 附件。原附件不随对话复制。',
-    working: '正在准备并发送对话…', noContent: '这段对话还没有可复制的文本。',
+    details: '交接包含用户消息和 Kimi 回复，不含原附件。长对话或远程交接会上传 Markdown 到目标主机。发送会使用模型额度。',
+    preview: '预览交接', draft: '创建草稿', previewLabel: '交接预览', working: '正在准备交接…',
+    noContent: '这段对话还没有可复制的文本。',
     tooLarge: '对话超过 512 KiB，无法整段复制。', unavailable: '目标项目已不可用，请重新选择。',
     failed: '未发送对话。请检查源会话和目标项目是否可用。',
     manual: '交接草稿已就绪，请在新会话中确认发送。',
@@ -21,8 +22,9 @@ const words = {
   en: {
     action: 'Copy Conversation to Another Project…', heading: 'Copy Conversation to Another Project', target: 'Destination project',
     choose: 'Choose a project', local: 'This computer', empty: 'No other projects are available.', send: 'Create and send', cancel: 'Cancel',
-    details: 'Send the user messages and Kimi replies as the first prompt in a new conversation. Long transcripts use a Markdown attachment. Original attachments stay with the source.',
-    working: 'Preparing and sending the conversation…', noContent: 'This conversation has no text to copy.',
+    details: 'Copy user messages and Kimi replies without original attachments. Long or remote handoffs upload Markdown to the destination host. Sending uses model allowance.',
+    preview: 'Preview handoff', draft: 'Create draft', previewLabel: 'Handoff preview', working: 'Preparing the handoff…',
+    noContent: 'This conversation has no text to copy.',
     tooLarge: 'This transcript exceeds the 512 KiB copy limit.', unavailable: 'The destination is unavailable. Choose another project.',
     failed: 'The conversation was not sent. Check that the source and destination are available.',
     manual: 'The handoff draft is ready. Confirm sending in the new conversation.',
@@ -78,9 +80,12 @@ export function installProjectHandoff(window, app, { scope, nativeUi, language, 
     <form>
       <label><span data-copy="target"></span><select required></select></label>
       <p data-target-path></p>
+      <label hidden><span data-copy="previewLabel"></span><textarea readonly rows="7"></textarea></label>
       <p data-notice role="status"></p>
       <div class="xtools-workflow-actions">
         <button class="xtools-workspace-button" type="button" data-copy="cancel"></button>
+        <button class="xtools-workspace-button" type="button" data-copy="preview"></button>
+        <button class="xtools-workspace-button" type="submit" data-copy="draft"></button>
         <button class="xtools-workspace-button" type="submit" data-copy="send"></button>
       </div>
     </form>`;
@@ -92,7 +97,10 @@ export function installProjectHandoff(window, app, { scope, nativeUi, language, 
   scope.mount(document.body, resultNotice);
 
   const select = dialog.querySelector('select');
-  const submit = dialog.querySelector('[type="submit"]');
+  const preview = dialog.querySelector('[data-copy="preview"]');
+  const transcript = dialog.querySelector('textarea');
+  const submits = dialog.querySelectorAll('[type="submit"]');
+  let prepared;
   const cancel = dialog.querySelector('[data-copy="cancel"]');
   const status = dialog.querySelector('[data-notice]');
   const path = dialog.querySelector('[data-target-path]');
@@ -103,13 +111,16 @@ export function installProjectHandoff(window, app, { scope, nativeUi, language, 
   function selectTarget() {
     const choice = choices?.get(select.value);
     path.textContent = choice?.root ?? '';
-    submit.disabled = busy || !choice;
+    preview.disabled = busy || !source;
+    for (const submit of submits) submit.disabled = busy || !choice;
   }
 
   function close(refocus) {
     if (dialog.open) dialog.close();
     if (refocus && trigger?.isConnected) trigger.focus?.();
-    source = trigger = choices = undefined;
+    source = trigger = choices = prepared = undefined;
+    transcript.value = '';
+    transcript.parentElement.hidden = true;
   }
 
   function open(session, row) {
@@ -150,10 +161,14 @@ export function installProjectHandoff(window, app, { scope, nativeUi, language, 
   select.onchange = selectTarget;
   cancel.onclick = () => close(true);
   dialog.oncancel = (event) => { event.preventDefault(); if (!busy) close(true); };
-  dialog.querySelector('form').onsubmit = async (event) => {
+  preview.onclick = () => void run('preview');
+  dialog.querySelector('form').onsubmit = event => {
     event.preventDefault();
+    void run(event.submitter?.dataset.copy === 'send' ? 'send' : 'draft');
+  };
+  async function run(action) {
     const project = choices?.get(select.value);
-    if (busy || !source || !project) return;
+    if (busy || !source || (!project && action !== 'preview')) return;
     const selectedSource = source;
     const labels = copy();
     const checkTarget = () => {
@@ -166,19 +181,27 @@ export function installProjectHandoff(window, app, { scope, nativeUi, language, 
     status.textContent = labels.working;
     const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(120_000)]);
     try {
-      checkTarget();
-      const prepared = await prepareProjectHandoff(selectedSource, { readTurns, language: language(), signal });
+      if (action !== 'preview') checkTarget();
+      const handoff = prepared ?? await prepareProjectHandoff(selectedSource, { readTurns, language: language(), signal });
       signal.throwIfAborted();
+      if (action === 'preview') {
+        prepared = handoff;
+        transcript.value = handoff.text;
+        transcript.parentElement.hidden = false;
+        status.textContent = handoff.redacted ? labels.masked : '';
+        transcript.focus();
+        return;
+      }
       checkTarget();
       const result = await createSession({
-        prepared, signal, directory: project.root, host: project.host, workspace: project.id,
-        sourceId: selectedSource.id, sendImmediately: true, beforeOpen: () => close(false),
+        prepared: handoff, signal, directory: project.root, host: project.host, workspace: project.id,
+        sourceId: selectedSource.id, sendImmediately: action === 'send', beforeOpen: () => close(false),
       });
       if (scope.signal.aborted) return;
       if (dialog.open) close(false);
-      if (result.status === 'fallback') notice(labels.fallback, prepared);
-      else if (result.status === 'draft-needs-send') notice(labels.manual);
-      else if (prepared.redacted) notice(labels.masked);
+      if (result.status === 'fallback') notice(labels.fallback, handoff);
+      else if (result.status === 'draft-needs-send' || result.status === 'draft') notice(labels.manual);
+      else if (handoff.redacted) notice(labels.masked);
     } catch (error) {
       if (scope.signal.aborted) return;
       const message = ({
@@ -192,7 +215,7 @@ export function installProjectHandoff(window, app, { scope, nativeUi, language, 
       select.disabled = !choices?.size;
       selectTarget();
     }
-  };
+  }
 
   function renderMenu() {
     for (const [menu, entry] of entries) {

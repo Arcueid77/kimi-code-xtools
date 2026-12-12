@@ -4,7 +4,8 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm } from 'node:fs/prom
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { inspectDesktop, installDesktopWithElevation, uninstallWindowsDesktop } from './payload/scripts/desktop.mjs';
+import { configureTerminal, inspectDesktop, installDesktopWithElevation, setDesktopSafe, uninstallWindowsDesktop } from './payload/scripts/desktop.mjs';
+import { doctor } from './payload/scripts/desktop-doctor.mjs';
 import { isWindowsDesktop, profileDirectory } from './payload/scripts/desktop-bridge-install.mjs';
 import { offlineCachePath } from './payload/scripts/repair-state.mjs';
 import { readJson, updateDirectory, withProcessLock, writeJson } from './payload/scripts/update-state.mjs';
@@ -84,18 +85,56 @@ export async function removePackage(input, { base = profileDirectory(), startup 
   return removed;
 }
 
+const usage = 'Install.cmd [--status | --safe on|off|status | --terminal on|off] [--app "Kimi Code Desktop directory"]\n' +
+  'Repair.cmd / Uninstall.cmd [--app "Kimi Code Desktop directory"]';
+
+export async function maintainPackage(input, command, mode, { base = profileDirectory(), startup } = {}) {
+  const status = command === '--status' || (command === '--safe' && mode === 'status');
+  if (!status && (!['--safe', '--terminal'].includes(command) || !['on', 'off'].includes(mode))) throw new Error(usage);
+  const cached = () => readJson(offlineCachePath(base)).catch(() => null);
+  if (status) {
+    const { loader, safe, helper, terminal } = await doctor(input ?? (await cached())?.app, { base });
+    return { loader, safe, helperRunning: helper.running, terminalInstalled: terminal.installed };
+  }
+  const result = await withProcessLock(join(updateDirectory(base), 'check.pid'), async () => {
+    const cache = await cached();
+    if (!cache?.app || cache.releaseId !== info.release.id || (input && inspectDesktop(input).directory !== cache.app)) {
+      throw new Error('请使用与当前安装匹配的包和目录。Use the matching installed package and Desktop directory.');
+    }
+    const options = { base, startup, releaseId: info.release.id };
+    if (command === '--safe') return setDesktopSafe(cache.app, mode === 'on', options);
+    return configureTerminal(cache.app, mode, options);
+  });
+  if (!result) throw new Error('XTools 正在检查更新，请稍后再试。');
+  return result;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const action = ['install', 'repair', 'uninstall'].includes(args[0]) ? args.shift() : 'install';
   if (args.length === 1 && args[0] === '--help') {
-    console.log('Install.cmd / Repair.cmd / Uninstall.cmd [--app "Kimi Code Desktop installation directory"]');
+    console.log(usage);
     return;
   }
-  if (args.length && (args.length !== 2 || args[0] !== '--app' || !args[1])) throw new Error('用法：Install.cmd / Repair.cmd / Uninstall.cmd [--app "安装目录"]');
+  const flags = args.slice();
+  const command = action === 'install' && ['--status', '--safe', '--terminal'].includes(flags[0]) ? flags.shift() : null;
+  const mode = command && command !== '--status' ? flags.shift() : undefined;
+  if (command && command !== '--status' && !['on', 'off'].includes(mode) && !(command === '--safe' && mode === 'status')) throw new Error(usage);
+  if (flags.length && (flags.length !== 2 || flags[0] !== '--app' || !flags[1])) throw new Error(usage);
+  const input = flags[1];
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('此安装包适用于 Windows x64。');
   if (action === 'uninstall') {
-    await removePackage(args[1]);
+    await removePackage(input);
     console.log('XTools 已卸载。请重开 Kimi Code Desktop。\nXTools removed. Reopen Kimi Code Desktop.');
+    return;
+  }
+  if (command === '--status' || mode === 'status') {
+    console.log(JSON.stringify(await maintainPackage(input, command, mode), null, 2));
+    return;
+  }
+  if (command === '--safe' && mode === 'on') {
+    await maintainPackage(input, command, mode);
+    console.log('安全模式已开启。请重开客户端。\nSafe mode enabled. Reopen Kimi Code Desktop.');
     return;
   }
   const runtime = await prepareRuntime();
@@ -108,7 +147,15 @@ async function main() {
     process.exitCode = code ?? 1;
     return;
   }
-  await installPackage(args[1], { repair: action === 'repair' });
+  if (command) {
+    const result = await maintainPackage(input, command, mode);
+    if (result.safe) console.log('设置已保存。退出安全模式后应用。\nSaved. Exit safe mode to apply.');
+    else if (command === '--terminal' && mode === 'on' && !result.installed) {
+      throw new Error('无法启用终端。请检查远控依赖及客户端兼容性。\nTerminal unavailable. Check remote features and Desktop compatibility.');
+    } else console.log('设置已应用。请重开客户端。\nApplied. Reopen Kimi Code Desktop.');
+    return;
+  }
+  await installPackage(input, { repair: action === 'repair' });
   console.log(action === 'repair' ? `XTools ${info.release.tag} 已修复。请重开 Kimi Code Desktop。` :
     `XTools ${info.release.tag} 已安装。请重开 Kimi Code Desktop。`);
   console.log('Reopen Kimi Code Desktop to load XTools.');

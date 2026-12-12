@@ -2,13 +2,22 @@
 
 简体中文 · [English](README.en.md)
 
-**Kimi Code Desktop 的开源增强工具箱。** 单机即可看实时 TPS、首响应和缓存命中率，追踪缓存骤降、上下文压缩、5 小时与每周额度曲线。也能搜索 Git Diff 和历史正文，插入提示词片段，导入本机 CLI 会话。使用多台电脑时，可从同一客户端继续远端会话并查看跨设备待处理。
+**在 Kimi Code Desktop 找回一段代码，接着 CLI 的工作往下做，看哪台电脑还在等你批准。** XTools 是 MIT 开源的桌面扩展。
 
-**[下载 XTools](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [选择安装方式](docs/installation.md) · [平台支持](docs/support.md) · [更新记录](CHANGELOG.md)
+**[下载 Windows 版及其他平台开发包](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [安装与卸载](docs/installation.md) · [平台支持](docs/support.md) · [更新记录](CHANGELOG.md)
 
-> **本机运行，MIT 开源可审计。** XTools 在本机处理诊断、搜索和交接准备，不向第三方服务上传对话正文或账号凭据。
->
-> **Windows 便携启动器** 解压后运行 `Launch.cmd`，无需管理员权限，保留官方安装文件。**Windows 双击安装版** 支持原生远程终端和客户端升级后修复，可用 `Uninstall.cmd` 还原官方入口，或用 `npm run desktop:safe -- on` 进入硬安全模式。macOS 和 Linux 启动器保留官方应用包。
+| Windows x64 | 选哪个包 | 怎么打开 |
+| --- | --- | --- |
+| **第一次试用** | `*-windows-x64-portable.zip` | 正常退出 Kimi Code Desktop，完整解压，双击 `Launch.cmd`。无需提权，保留官方安装文件。 |
+| **长期使用、自动修复或原生远程终端** | `*-windows-x64.zip` | 解压并运行 `Install.cmd`，重开客户端。会写入启动入口，维护后台随登录启动。可用 `Uninstall.cmd` 还原。 |
+
+打开左侧 **搜索** 下方的 **XTools**。先试一件事，概览里的 **快速上手** 也能带你去对应页面或开关。
+
+- **找一段代码或终端输出**　在 **功能** 搜「正文」，开启 **本机正文与终端搜索**，再搜一个函数名。点击结果跳回原轮次。生成时还可在输入框旁看 ≈ TPS，完成后悬停查看首响应和缓存命中率。
+- **接续 CLI 会话**　在 **导入会话** 选择 Claude Code、Codex CLI、Gemini CLI、OpenCode 或旧版 Kimi CLI。检查脱敏预览，再把交接内容放到新会话草稿里。原进程和执行状态留在原工具中。
+- **处理另一台电脑的审批**　两台电脑登录同一账号，目标机保持 Desktop 运行并开启远程控制。在 **远程主机** 选择设备，再到 **待处理** 看哪些会话等你批准或回复。
+
+诊断、搜索和交接预览在本机处理。标准预设会在登录后查询 Kimi 设备列表，按你的选择接入主机。只用本机可选 **兼容** 预设。远端交接会上传 Markdown 到目标主机，发送前请检查内容。
 
 ## 功能实拍
 
@@ -17,38 +26,38 @@
 <table>
   <tr>
     <td width="50%" valign="top">
+      <strong>本机 CLI 会话交接</strong><br>
+      预览本机 CLI 的交接内容，选一个本地项目或在线主机，先创建草稿。<br>
+      <a href="docs/images/zh/cli-import-preview.png"><img src="docs/images/zh/cli-import-preview.png" alt="CLI 会话导入的脱敏提示和交接预览" width="520"></a>
+    </td>
+    <td width="50%" valign="top">
+      <strong>多主机与待处理</strong><br>
+      同一账号下，目标机开启远控并保持在线。点击待处理项回到等待审批或回复的会话。<br>
+      <a href="docs/images/zh/remote-attention.png"><img src="docs/images/zh/remote-attention.png" alt="远程项目侧栏和两台示例主机的待处理会话" width="520"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <strong>生成速度与提示词片段</strong><br>
       生成中看 ≈ TPS，完成后悬停查看实测 TPS、首响应和缓存命中率。从输入框旁插入常用片段。<br>
       <a href="docs/images/zh/composer-tps-prompts.png"><img src="docs/images/zh/composer-tps-prompts.png" alt="Kimi Code 输入框的生成速度浮层与提示词入口" width="520"></a>
     </td>
     <td width="50%" valign="top">
-      <strong>额度曲线和上下文</strong><br>
-      在概览查看 5 小时与每周额度曲线、原生上下文估算和按模型的活动热力图。<br>
-      <a href="docs/images/zh/usage-overview.png"><img src="docs/images/zh/usage-overview.png" alt="上下文构成、两条额度消耗曲线和按模型活动热力图" width="520"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
       <strong>请求与错误</strong><br>
       从请求列表定位缓存骤降、冷缓存写入和上下文压缩。请求和返回模型均有记录时，也会标出差异。<br>
       <a href="docs/images/zh/request-anomalies.png"><img src="docs/images/zh/request-anomalies.png" alt="请求列表中的缓存骤降、上下文压缩、冷缓存写入和模型不一致标记" width="520"></a>
     </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <strong>Git Diff 与本机正文搜索</strong><br>
       用 Ctrl+F 查找新增行、删除行和上下文。从本机正文命中跳回对应的消息或代码块。<br>
       <a href="docs/images/zh/diff-history-search.png"><img src="docs/images/zh/diff-history-search.png" alt="左侧会话代码块和右侧 Git Diff 同时突出显示匹配内容" width="520"></a>
     </td>
-  </tr>
-  <tr>
     <td width="50%" valign="top">
-      <strong>多主机与待处理</strong><br>
-      从侧栏展开远端项目，在待处理里集中查看运行中和等待审批的会话。<br>
-      <a href="docs/images/zh/remote-attention.png"><img src="docs/images/zh/remote-attention.png" alt="远程项目侧栏和两台示例主机的待处理会话" width="520"></a>
-    </td>
-    <td width="50%" valign="top">
-      <strong>本机 CLI 会话交接</strong><br>
-      先预览遮盖了常见凭据的交接文本，再选择项目并创建草稿。<br>
-      <a href="docs/images/zh/cli-import-preview.png"><img src="docs/images/zh/cli-import-preview.png" alt="CLI 会话导入的脱敏提示和交接预览" width="520"></a>
+      <strong>额度曲线和上下文</strong><br>
+      在概览查看 5 小时与每周额度曲线、原生上下文估算和按模型的活动热力图。<br>
+      <a href="docs/images/zh/usage-overview.png"><img src="docs/images/zh/usage-overview.png" alt="上下文构成、两条额度消耗曲线和按模型活动热力图" width="520"></a>
     </td>
   </tr>
 </table>
@@ -68,12 +77,12 @@
 | 请求与错误 | 按设备、项目、模型、时间和状态查看已观察的模型步骤和发送结果。可查看详情、趋势和原会话，也可导出元数据。 |
 | 诊断与用量 | 按缓存骤降、冷缓存写入或压缩等异常筛选请求。在概览查看本地上下文估算、已观察压缩次数、额度曲线和按日、按模型的活动热力图。可另开多设备已观察数据汇总。 |
 | 会话工具 | 批量导出 Markdown ZIP，并重试失败项。书签支持备注、标签和筛选，可跳回原轮次。 |
-| 复制对话到其他项目 | 右键侧栏会话，选择目标项目和主机，再点 **创建并发送**。原对话的用户消息和 Kimi 回复会作为新会话的第一条交接消息发送。 |
+| 复制对话到其他项目 | 右键侧栏会话，点 **预览交接** 检查用户消息和 Kimi 回复。选择主机和项目，点 **创建草稿**。要直接发给模型时选 **创建并发送**。 |
 | 回退与粘贴 | 在 **XTools → 功能** 分别开启。空闲本地会话可从回复处确认回退。长文本可保留纯文本或转为 TXT 附件，字符阈值在设置中调整。 |
-| 本机正文搜索 | 开启后从 XTools 搜索普通及归档会话中的正文、代码块和 KAP 保留的终端工具输出，点击命中跳回轮次。 |
+| 本机正文搜索 | 逐批查找普通及归档会话中的正文、代码块和 KAP 保留的终端工具输出。用 **上一页 / 下一页** 翻阅已命中的轮次，用 **继续扫描** 查找更早的历史。 |
 | 导入会话 | 打开 **XTools → 导入会话**，搜索本机 CLI 会话并预览脱敏后的交接。支持本机和在线已接入主机，远端交接使用 Markdown 附件，默认保留草稿。 |
-| 提示词片段 | 在输入框的 **提示词** 中搜索和插入常用短文本。片段库随设置文件导入导出，也可手动同步。 |
-| 当前账号额度 | 在 **XTools → 概览** 查看官方返回的剩余额度比例和恢复时间。 |
+| 提示词片段 | 在输入框的 **提示词** 中搜索和插入常用短文本。可在导出设置时排除片段。文件和 WebDAV 导入默认保留本机片段，勾选替换才会覆盖。 |
+| 当前账号额度 | 在 **概览** 查看剩余比例、恢复时间与采样时间。打开 10% 提醒并允许通知后，聊天期间也会每分钟检查。 |
 | 不关联项目的会话 | 新建会话时打开项目选择器，在 **添加项目** 下方选择 **不关联项目**。 |
 | 宽屏阅读列 | 在 **XTools → 设置** 开启宽屏阅读列。窄窗口仍按可用空间排版。 |
 | 文件预览 | 点击回复中可定位的文件名和行号打开预览。用 **Ctrl+F / Command+F** 查找，按 **Enter / Shift+Enter** 跳到下一处或上一处。Git Diff 和会话变更 Diff 支持查找新增行、删除行和上下文。切回文件标签后可继续阅读。 |
@@ -85,7 +94,7 @@
 
 生成过程中，徽标根据连续收到的回答和思考增量显示「≈ TPS」。等待连续输出时，若显示上一次的数值，会标注「上一请求」。实测 TPS 用同一次请求的输出 Token 数除以首字到结束的时间，需要至少 100 个输出 Token 和可验证的完整流式记录。仅有批量结果时显示「生成速度不可测」，浮层仍显示已知的输出 Token、首响应和缓存命中率。
 
-请求记录在本机最多保留 30 天、5,000 条。汇总显示已知 Token 和字段齐全的样本数。记录区分调用开始至首片段、请求发出至首片段和基于会话事件的估算。缓存命中率按输入字段齐全的样本加权。
+请求记录在本机最多保留 30 天、5,000 条。汇总显示已知 Token 和字段齐全的样本数。记录区分调用开始至首片段、请求发出至首片段和基于会话事件的估算。缓存命中率按输入字段齐全的样本加权。 请求页的「接口计时 TPS」按接口返回的流式耗时计算，短回复也可能有值。只有同一来源明确提供请求与返回模型时，才比较两者。
 
 不关联项目的会话在所属主机下显示为 **无项目会话**。Kimi Code Desktop 创建会话时会隐式登记该主机用户目录下的 `.kimi-code-xtools-standalone`。首次打开时，客户端可能会提示信任该工作目录。
 
@@ -122,7 +131,7 @@ XTools 远程主机使用当前登录账号。主机上的 Kimi Code Desktop 需
 
 1. 阅读 https://github.com/Arcueid77/kimi-code-xtools 的 docs/installation.md。如果官方客户端已应用安装版补丁，保留现有安装模式。
 2. 便携模式从正式 Release 下载 windows-x64-portable.zip，完整解压后从 Launch.cmd 打开客户端。如果当前发布还没有便携 ZIP，按文档从源码构建并启动。
-3. 使用 Launch.cmd --status 查看便携后台状态。已有安装版则使用 npm run desktop:status。
+3. 便携版用 Launch.cmd --status。安装包先看 Install.cmd --help，支持 --status 时运行 Install.cmd --status。旧包按安装文档检查。
 4. 告诉我使用的模式和启动结果。便携模式此后从 Launch.cmd 打开。升级已有安装版时，安装完成后正常重开客户端。
 ```
 
@@ -145,7 +154,9 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 
 ## 检查、更新与卸载
 
-以下命令用于维护 Windows 安装。macOS 和 Linux 启动器的升级和卸载见[安装与升级说明](docs/installation.md)。
+**安装包用户** 在解压目录打开 PowerShell，先运行 `.\Install.cmd --help`。列出维护参数的版本可用 `.\Install.cmd --status` 查看状态，`.\Install.cmd --safe on` 暂停增强，`.\Install.cmd --safe off` 恢复。原生远程终端默认关闭，确认远控已启用后运行 `.\Install.cmd --terminal on` 并重开客户端。旧版包、macOS 和 Linux 见[安装与升级说明](docs/installation.md)。
+
+**源码用户** 在仓库根目录运行下列 npm 命令。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -163,14 +174,14 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 
 **标准**优先使用可用能力，**兼容**保留本地指标与无项目会话，**完整**启用通过探测的功能。设备选择、SSH 绑定和旧版的终端设置随安装迁移。
 
-客户端升级后，可以在功能页重新探测。终端使用单独的安装补丁，修改终端设置后应用入口并重开客户端。
+客户端升级后，可以在功能页重新探测。终端使用单独的安装补丁。源码版在仓库根目录应用终端设置后重开客户端。
 
 ```powershell
 npm run desktop:configure -- --terminal on
 npm run desktop:configure -- --terminal off
 ```
 
-客户端无法进入界面时，在外部终端开启硬安全模式，然后正常重开 Kimi Code Desktop。受保护的安装目录需要 Windows 管理员授权。
+客户端无法进入界面时，在外部终端开启硬安全模式，然后正常重开 Kimi Code Desktop。受保护的安装目录需要 Windows 管理员授权。源码版可用以下命令。
 
 ```powershell
 npm run desktop:safe -- on

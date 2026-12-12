@@ -7,10 +7,10 @@ const threshold = 0.10;
 const copy = {
   zh: { title: '当前账号额度', limit5h: '5 小时', limit7d: '每周', monthTotal: '每月', remaining: '剩余', reset: '恢复时间',
     unavailable: '暂无可用额度数据。', waiting: '正在读取当前账号额度…', fetched: '获取时间', stale: '已过期', reminder: '额度剩余 10% 时提醒',
-    low: '额度即将用完', denied: '桌面提醒不可用。' },
+    low: '额度即将用完', denied: '桌面提醒不可用。', interval: '开启后，在此窗口使用 Kimi 时每分钟检查一次。' },
   en: { title: 'Current account quota', limit5h: '5 hours', limit7d: 'Weekly', monthTotal: 'Monthly', remaining: 'Remaining', reset: 'Resets',
     unavailable: 'Quota data is unavailable.', waiting: 'Reading account quota…', fetched: 'Fetched', stale: 'Stale', reminder: 'Remind at 10% remaining',
-    low: 'Quota is low', denied: 'Desktop notifications are unavailable.' },
+    low: 'Quota is low', denied: 'Desktop notifications are unavailable.', interval: 'When enabled, checks every minute while this window is open.' },
 };
 
 export function quotaWindows(value) {
@@ -111,6 +111,7 @@ export function createQuotaCard(window, { read, identity, language, capture = ()
   let rendered;
   let enabled = false;
   let permissionError = false;
+  let active = false;
   let viewOpen = false;
   let viewEpoch = 0;
   try { enabled = window.localStorage.getItem(preference) === 'true' && window.Notification?.permission === 'granted'; } catch {}
@@ -135,6 +136,10 @@ export function createQuotaCard(window, { read, identity, language, capture = ()
     } catch {}
   } });
 
+  function syncPolling() {
+    tracker.visible(active && (viewOpen || (enabled && window.Notification?.permission === 'granted')));
+  }
+
   toggle.onclick = async () => {
     const epoch = viewEpoch;
     permissionError = false;
@@ -146,12 +151,20 @@ export function createQuotaCard(window, { read, identity, language, capture = ()
       enabled = allowed;
       window.localStorage.setItem(preference, String(enabled));
     } catch { permissionError = true; }
-    if (viewOpen && viewEpoch === epoch) render();
+    if (viewOpen && viewEpoch === epoch) { syncPolling(); render(); }
   };
 
   function render() {
-    if (!viewOpen) return;
+    if (!active) return;
+    if (enabled && window.Notification?.permission !== 'granted') {
+      enabled = false;
+      permissionError = true;
+      syncPolling();
+    }
+    if (!viewOpen && !enabled) return;
+    // Keep account scoping and request cancellation active between overview visits.
     const data = tracker.describe();
+    if (!viewOpen) return;
     const locale = language();
     const key = JSON.stringify([locale, data, enabled, permissionError]);
     if (rendered === key) return;
@@ -162,6 +175,7 @@ export function createQuotaCard(window, { read, identity, language, capture = ()
       data.entries ? strings.fetched + ' · ' + new Date(data.fetchedAt).toLocaleString(locale) :
         data.state === 'loading' ? strings.waiting : strings.unavailable,
       data.state === 'stale' ? strings.stale : '',
+      strings.interval,
       permissionError ? strings.denied : '',
     ].filter(Boolean).join(' · ');
     toggle.textContent = strings.reminder;
@@ -184,12 +198,17 @@ export function createQuotaCard(window, { read, identity, language, capture = ()
     }));
   }
 
-  return { root, render, visible(open) {
+  function visible(open) {
     if (viewOpen !== open) viewEpoch += 1;
     viewOpen = open;
-    tracker.visible(open);
+    syncPolling();
     root.hidden = !open;
     if (open) render();
-    else { rendered = undefined; group.replaceChildren(); note.textContent = ''; }
+    else if (rendered !== undefined) { rendered = undefined; group.replaceChildren(); note.textContent = ''; }
+  }
+  return { root, render, visible, start(scope) {
+    active = true;
+    scope.own(() => { active = false; visible(false); });
+    syncPolling();
   } };
 }

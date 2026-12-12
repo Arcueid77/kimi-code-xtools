@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { exportSettings, featurePreset as presetForTransfer, importSettings } from '../src/feature-config.mjs';
 import { featureDefinitions } from '../src/feature-config.mjs';
+import { matchesFeature } from '../src/feature-page.mjs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
@@ -15,6 +16,17 @@ test('portable settings carry only declared feature modes and language', () => {
   assert.equal(imported.settings.features['remote.sessions'], current.features['remote.sessions']);
   assert.equal(imported.language, 'en');
   assert.equal(importSettings({ ...portable, features: { 'chat.reading-width': 'unrecognised' } }, current), null);
+});
+
+test('feature lookup follows the words used in the sidebar, README and both languages', () => {
+  for (const [query, id] of [['TPS', 'metrics.generation'], ['生成速度', 'metrics.generation'],
+    ['Git Diff', 'chat.preview-tools'], ['本机正文搜索', 'chat.full-search'], ['导入会话', 'chat.cli-import'],
+    ['Codex CLI', 'chat.cli-import'], ['Ｃｌａｕｄｅ', 'chat.cli-import'], ['待处理', 'remote.attention'],
+    ['缓存骤降', 'metrics.insights'], ['chat.rewind', 'chat.rewind'], ['关闭 正文', 'chat.full-search']]) {
+    const feature = featureDefinitions.find(item => item.id === id);
+    assert.ok(matchesFeature(feature, query, '已关闭'), query);
+    assert.equal(matchesFeature(feature, query + ' nonexistent', '已关闭'), false);
+  }
 });
 
 test('the feature management table lists every supported feature once', async () => {

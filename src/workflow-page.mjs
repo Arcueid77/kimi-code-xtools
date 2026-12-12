@@ -1,4 +1,5 @@
 import { appearanceFonts, appearanceWeights, editorChoices, workflowOptions } from './feature-config.mjs';
+import { snippetReplacementLabel } from './prompt-snippets.mjs';
 
 const words = {
   zh: {
@@ -13,12 +14,12 @@ const words = {
     endpoint: 'HTTPS Webhook 地址', hookType: '消息格式', generic: '通用 JSON', feishu: '飞书', wecom: '企业微信',
     save: '保存连接', test: '测试连接', testSend: '发送测试', configured: '已配置', notConfigured: '未配置',
     backend: '维护后台不可用', storage: '本机安全存储不可用', dav: 'WebDAV 设置同步',
-    davNote: '在「功能」页开启。同步可移植设置、SSH 别名和书签锚点。使用 HTTPS JSON 文件地址。',
+    davNote: '在「功能」页开启。上传包含可移植设置、提示词正文、SSH 别名和书签锚点。使用 HTTPS JSON 文件地址。',
     davEndpoint: 'HTTPS 配置文件地址', user: 'WebDAV 用户名', password: 'WebDAV 密码',
     pull: '下载预览', apply: '应用下载的设置', push: '上传本机设置', conflict: '配置已变化或缺少强 ETag，请重新下载并确认。',
     first: '可创建远端配置文件。', connected: '连接成功。', sent: '测试已发送。', synced: '设置已应用。', uploaded: '已保存到 WebDAV。',
     payload: '待应用字段数', aliases: 'SSH 别名', bookmarks: '书签锚点', limited: '发送过于频繁，请稍后重试。',
-    snippets: '替换片段列表',
+    changed: '本机片段已变动，请重新下载预览。', cancel: '取消预览',
   },
   en: {
     compact: 'Compact spacing', bubble: 'User message color', reset: 'Reset color',
@@ -33,17 +34,17 @@ const words = {
     endpoint: 'HTTPS webhook URL', hookType: 'Message format', generic: 'Generic JSON', feishu: 'Feishu', wecom: 'WeCom',
     save: 'Save connection', test: 'Test connection', testSend: 'Send test', configured: 'Configured', notConfigured: 'Not configured',
     backend: 'Maintenance helper unavailable', storage: 'OS secure storage unavailable', dav: 'WebDAV settings sync',
-    davNote: 'Enable this on the Features page. Syncs portable settings, SSH aliases, and bookmark anchors. Use an HTTPS JSON file URL.',
+    davNote: 'Enable in Features. Uploads include portable settings, prompt text, SSH aliases and bookmark anchors. Use an HTTPS JSON file URL.',
     davEndpoint: 'HTTPS settings file URL', user: 'WebDAV username', password: 'WebDAV password',
     pull: 'Download preview', apply: 'Apply downloaded settings', push: 'Upload local settings',
     conflict: 'The remote settings changed or lack a strong ETag. Download and review again.',
     first: 'The remote settings file can be created.', connected: 'Connected.', sent: 'Test notification sent.', synced: 'Settings applied.', uploaded: 'Saved to WebDAV.',
     payload: 'Feature choices to apply', aliases: 'SSH aliases', bookmarks: 'Bookmark anchors', limited: 'Rate limited. Try again later.',
-    snippets: 'Snippets to replace the local list',
+    changed: 'Local snippets changed. Download a new preview.', cancel: 'Cancel preview',
   },
 };
 
-export function createWorkflowPage(window, { language, options, saveOptions, active, control, appearance, exportPortable, importPortable }) {
+export function createWorkflowPage(window, { language, options, saveOptions, active, control, appearance, exportPortable, previewPortable }) {
   const document = window.document;
   const labels = [], updates = [];
   let view, capability, loading, operation, preview, etag, connection;
@@ -161,6 +162,11 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
   const pendingNotice = element('p');
   for (const item of [hookStatus, davStatus, pendingNotice]) item.setAttribute('role', 'status');
   dav.append(pendingNotice);
+  const choice = element('label'), replace = element('input'), caption = element('span');
+  choice.className = 'xtools-cli-check';
+  replace.type = 'checkbox';
+  choice.append(replace, caption);
+  dav.append(choice);
 
   async function readCapability() {
     if (!view || loading) return;
@@ -214,19 +220,31 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     return 'connected';
   }));
   const pull = button('pull', () => void run('webdav', 'pull', {}, (result) => {
+    replace.checked = false;
+    preview = etag = connection = undefined;
     if (!result.exists) { preview = undefined; etag = null; connection = result.connection; return 'first'; }
-    preview = result;
+    preview = { ...result, plan: previewPortable(result.value) };
     return 'connected';
   }));
+  const cancel = button('cancel', () => { preview = undefined; replace.checked = false; render(); });
   const apply = button('apply', async () => {
     if (view !== 'settings' || !active('settings.webdav') || !preview || operation) return;
     const source = preview;
-    try {
-      await importPortable(source.value);
-      if (source === preview) { etag = source.etag ?? undefined; connection = source.connection; preview = undefined; }
-      messages.webdav = 'synced';
-    } catch { messages.webdav = 'failed'; }
+    const request = new AbortController();
+    operation = request;
     render();
+    try {
+      await source.plan.apply(replace.checked);
+      if (source !== preview) return;
+      etag = source.etag ?? undefined;
+      connection = source.connection;
+      preview = undefined;
+      messages.webdav = 'synced';
+    } catch (error) {
+      if (source === preview) messages.webdav = error.message === 'snippets-changed' ? 'changed' : 'failed';
+    } finally {
+      if (operation === request) { operation = undefined; render(); }
+    }
   });
   const push = button('push', async () => {
     if (etag === undefined || preview || operation) return;
@@ -234,7 +252,7 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     try { value = await exportPortable(); } catch { messages.webdav = 'failed'; render(); return; }
     void run('webdav', 'push', { value, etag, connection }, (result) => { etag = result.etag ?? undefined; return 'uploaded'; });
   });
-  dav.append(actions(davSave, davTest, pull, apply, push), davStatus);
+  dav.append(actions(davSave, davTest, pull, apply, cancel, push), davStatus);
 
   function render() {
     const label = copy();
@@ -248,14 +266,18 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     for (const item of [davUrl, user, password, davSave]) item.disabled = !davActive;
     davTest.disabled = pull.disabled = !davActive || !configured('webdav');
     apply.disabled = !davActive || !preview;
+    cancel.hidden = !preview;
+    cancel.disabled = Boolean(operation);
+    choice.hidden = preview?.plan.library.incoming === undefined;
+    replace.disabled = !davActive || choice.hidden;
+    caption.textContent = choice.hidden ? '' : snippetReplacementLabel(preview.plan.library, language());
     push.disabled = !davActive || !configured('webdav') || etag === undefined || !!preview;
     const state = (kind) => !capability ? label[loading ? 'loading' : 'backend'] :
       !capability.secure ? label.storage : label[configured(kind) ? 'configured' : 'notConfigured'];
     hookStatus.textContent = label[messages.webhook] ?? state('webhook');
     davStatus.textContent = label[messages.webdav] ?? state('webdav');
     const previewMessage = preview?.value && [label.payload + ' ' + Object.keys(preview.value.features ?? {}).length,
-      label.aliases + ' ' + Object.keys(preview.value.ssh ?? {}).length, label.bookmarks + ' ' + (preview.value.bookmarks?.length ?? 0),
-      ...(preview.value.snippets ? [label.snippets + ' ' + preview.value.snippets.length] : [])].join(' · ');
+      label.aliases + ' ' + Object.keys(preview.value.ssh ?? {}).length, label.bookmarks + ' ' + preview.plan.bookmarks].join(' · ');
     pendingNotice.textContent = previewMessage ?? '';
   }
 
@@ -265,7 +287,8 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     view = value;
     loading?.abort();
     operation?.abort();
-    loading = operation = capability = preview = undefined;
+    loading = operation = capability = preview = etag = connection = undefined;
+    replace.checked = false;
     messages = {};
     hookUrl.value = davUrl.value = user.value = password.value = '';
     if (view) { void readCapability(); render(); }

@@ -362,12 +362,12 @@ function elevate(args) {
   });
 }
 
-async function applyConfiguredEntry(input, base, startup) {
+async function applyConfiguredEntry(input, base, startup, releaseId) {
   const renderer = loadRenderer(input);
   if (!isWindowsDesktop(renderer.dir) && !startup) {
     return runDesktop('install', renderer.dir, { settings: (await readFeatures(base)).settings });
   }
-  return installDesktopWithElevation(renderer.dir, { base, startup });
+  return installDesktopWithElevation(renderer.dir, { base, startup, releaseId });
 }
 
 export async function installDesktopWithElevation(input, { base = profileDirectory(), startup, releaseId } = {}) {
@@ -380,7 +380,7 @@ export async function installDesktopWithElevation(input, { base = profileDirecto
   }
 }
 
-export async function setDesktopSafe(input, enabled, { base = profileDirectory(), startup } = {}) {
+export async function setDesktopSafe(input, enabled, { base = profileDirectory(), startup, releaseId } = {}) {
   const cached = await readJson(offlineCachePath(base)).catch(() => null);
   const target = input ?? cached?.app;
   if (enabled) {
@@ -403,7 +403,7 @@ export async function setDesktopSafe(input, enabled, { base = profileDirectory()
   }
   await setSafeMode(base, false);
   try {
-    const installed = await applyConfiguredEntry(target, base, startup);
+    const installed = await applyConfiguredEntry(target, base, startup, releaseId);
     return { safe: false, restartRequired: true, revision: installed.revision };
   } catch (error) {
     await setSafeMode(base, true);
@@ -412,13 +412,13 @@ export async function setDesktopSafe(input, enabled, { base = profileDirectory()
   }
 }
 
-export async function configureTerminal(input, mode, { base = profileDirectory(), startup } = {}) {
+export async function configureTerminal(input, mode, { base = profileDirectory(), startup, releaseId } = {}) {
   if (!modes.includes(mode)) throw new Error('终端选项必须是 auto、on 或 off。');
   const renderer = loadRenderer(input);
   const { settings } = await readFeatures(base, { terminalInstalled: renderer.terminal });
   const next = await saveFeatures(base, setFeatureMode(settings, 'remote.terminal', mode));
   if (await isSafeMode(base)) return { settings: next, safe: true, restartRequired: true };
-  const installed = await applyConfiguredEntry(renderer.dir, base, startup);
+  const installed = await applyConfiguredEntry(renderer.dir, base, startup, releaseId);
   return { settings: next, installed: installed.terminal, restartRequired: true };
 }
 

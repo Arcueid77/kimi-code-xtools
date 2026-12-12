@@ -102,6 +102,10 @@ test('a project copy verifies the selected project even when a different project
     sourceId: 'original', workspace: 'selected-project', sendImmediately: true,
     workspaces: { workspaces: ['other-project', 'selected-project'].map((id) => ({ id, root: fixture.directory })) },
   };
+  const draft = desktop({ returnedWorkspace: 'selected-project' });
+  assert.deepEqual(await draft.import({ ...options, sendImmediately: false }), { id: 'new-session', status: 'draft' });
+  assert.equal(draft.clicks(), 0);
+  assert.match(draft.editor.textContent, /another project[\s\S]*Fixture transcript/);
   assert.deepEqual(await fixture.import(options), { id: 'new-session', status: 'submitted' });
   assert.equal(JSON.parse(fixture.calls.at(-1).body).workspace_id, 'selected-project');
   assert.equal(fixture.clicks(), 1);
@@ -208,6 +212,10 @@ test('a remote project copy checks the chosen directory before upload and sends 
   };
   await assert.rejects(fixture.import({ ...options, directory: '/projects/stale' }), { message: 'remote-import-project' });
   assert.deepEqual(calls.splice(0), ['/workspaces']);
+  const draft = desktop();
+  assert.deepEqual(await draft.import({ ...options, sendImmediately: false }), { id, status: 'draft' });
+  assert.deepEqual(calls.splice(0), ['/workspaces', '/files', '/sessions']);
+  assert.equal(draft.clicks(), 0);
   assert.deepEqual(await fixture.import(options), { id, status: 'submitted' });
   assert.deepEqual(calls, ['/workspaces', '/files', '/sessions']);
   assert.equal(fixture.clicks(), 1);

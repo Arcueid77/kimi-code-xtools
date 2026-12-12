@@ -2,6 +2,7 @@ import { nativeInstances } from './native-ui.mjs';
 import { remoteIdOrigin } from './remote-identity.mjs';
 
 const shellTool = /^(bash|shell|powershell|terminal|exec_command|shell_command)$/i;
+const pageSize = 50;
 const literal = (value) => new RegExp(value.replace(/[.*+?^$(){}[\]\\|]/g, '\\$&'), 'iu');
 
 export function searchTurn(turn, query, { includeTerminal = true } = {}) {
@@ -27,8 +28,9 @@ export function searchTurn(turn, query, { includeTerminal = true } = {}) {
 export function createHistorySearch({ list, turns }) {
   let sessions = [], next, index = 0, before, archived = false, done = false, skipped = 0, checked = 0;
   const seen = new Set();
+  // Keep completed reads if the view closes partway through this batch.
+  let matches = [];
   return async (query, signal, pages = 12) => {
-    const matches = [];
     for (let reads = 0; reads < pages && !done; reads++) {
       signal.throwIfAborted();
       if (index >= sessions.length) {
@@ -78,16 +80,20 @@ export function createHistorySearch({ list, turns }) {
         archived = true;
       }
     }
-    return { matches, more: !done, skipped, checked };
+    const batch = { matches, more: !done, skipped, checked };
+    matches = [];
+    return batch;
   };
 }
 
 const strings = {
   zh: { title: '本机正文搜索', query: '关键词', find: '搜索', more: '继续扫描', loading: '正在读取本机历史…',
+    previous: '上一页', next: '下一页', found: '命中轮次', done: '扫描结束', partial: '还有历史未扫描',
     coverage: '搜索本机正文、代码块和 KAP 已保留的终端工具输出，逐批扫描普通和归档会话。',
     rows: '已扫描会话', skipped: '读取失败或覆盖不完整', unavailable: '无法读取本机历史。',
     message: '正文', terminal: '终端', untitled: '会话', missing: '已打开会话，当前版本无法自动加载此轮次。' },
   en: { title: 'Local text search', query: 'Search text', find: 'Search', more: 'Scan more', loading: 'Reading local history…',
+    previous: 'Previous', next: 'Next', found: 'Matching turns', done: 'Scan finished', partial: 'More history to scan',
     coverage: 'Scans local messages, code blocks and terminal tool output retained by KAP in batches, including archived chats.',
     rows: 'Chats scanned', skipped: 'Failed or incomplete', unavailable: 'Could not read local history.',
     message: 'Message', terminal: 'Terminal', untitled: 'Conversation', missing: 'Chat opened. This version could not load the matching turn automatically.' },
@@ -101,6 +107,14 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
   const heading = document.createElement('h2'), form = document.createElement('form');
   const input = document.createElement('input'), submit = document.createElement('button'), more = document.createElement('button');
   const coverage = document.createElement('p'), status = document.createElement('p'), results = document.createElement('div');
+  const pager = document.createElement('div'), position = document.createElement('span');
+  const previous = document.createElement('button'), next = document.createElement('button');
+  pager.className = 'xtools-request-pagination';
+  pager.hidden = true;
+  previous.type = next.type = 'button';
+  previous.className = next.className = 'xtools-workspace-button';
+  position.dataset.pagePosition = '';
+  pager.append(previous, position, next);
   heading.id = 'xtools-local-search-title';
   root.setAttribute('aria-labelledby', heading.id);
   input.type = 'search';
@@ -115,8 +129,9 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
   status.setAttribute('role', 'status');
   form.className = 'xtools-workflow-form';
   form.append(input, submit, more);
-  root.append(heading, coverage, form, status, results);
+  root.append(heading, coverage, form, status, pager, results);
   let query, cursor, scope, pending, highlightedRow, jumpTimer, navigation;
+  let matches = [], page = 0, progress, failed = false, locale;
   const words = () => strings[language()] ?? strings.en;
   const clearMark = () => {
     highlightedRow?.removeAttribute('data-xtools-local-search-target');
@@ -191,71 +206,100 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
     tick();
   }
 
+  function paint() {
+    const label = words();
+    const pages = Math.ceil(matches.length / pageSize);
+    previous.textContent = label.previous;
+    next.textContent = label.next;
+    previous.disabled = page === 0;
+    next.disabled = page + 1 >= pages;
+    pager.hidden = pages < 2;
+    position.textContent = pages ? (page + 1) + ' / ' + pages : '';
+    more.hidden = Boolean(pending || !progress?.more);
+    status.textContent = [
+      pending ? label.loading : failed ? label.unavailable : progress && (progress.more ? label.partial : label.done),
+      ...(progress ? [label.found + ' ' + matches.length, label.rows + ' ' + progress.checked, label.skipped + ' ' + progress.skipped] : []),
+    ].filter(Boolean).join(' · ');
+    results.replaceChildren(...matches.slice(page * pageSize, (page + 1) * pageSize).map(hit => {
+      const button = document.createElement('button'), title = document.createElement('strong'), match = document.createElement('mark');
+      button.type = 'button';
+      button.className = 'xtools-local-search-hit';
+      title.textContent = (hit.title || label.untitled) + ' · ' + label[hit.category];
+      match.textContent = hit.hit;
+      button.append(title, document.createTextNode(hit.before), match, document.createTextNode(hit.after));
+      button.onclick = () => choose(hit);
+      return button;
+    }));
+  }
+
+  function clearResults() {
+    pending?.abort();
+    pending = cursor = query = progress = undefined;
+    matches = [];
+    failed = false;
+    page = 0;
+    paint();
+  }
+
   async function scan(reset) {
     if (!scope || root.hidden || (pending && !reset)) return;
-    if (reset) {
-      pending?.abort();
+    if (reset || query !== input.value.trim()) {
+      clearResults();
       query = input.value.trim();
+      if (!query) return;
       cursor = createHistorySearch({ list, turns });
-      results.replaceChildren();
+      progress = { more: true, checked: 0, skipped: 0 };
     }
-    if (!query) return;
     const controller = new AbortController();
     pending = controller;
-    more.hidden = true;
-    status.textContent = words().loading;
+    failed = false;
+    paint();
     const signal = AbortSignal.any([scope.signal, controller.signal]);
     try {
       const value = await cursor(query, signal);
       if (signal.aborted) return;
-      status.textContent = words().rows + ' · ' + value.checked + ' · ' + words().skipped + ' · ' + value.skipped;
-      for (const hit of value.matches.slice(0, 120)) {
-        const button = document.createElement('button'), title = document.createElement('strong'), match = document.createElement('mark');
-        button.type = 'button';
-        button.className = 'xtools-local-search-hit';
-        title.textContent = (hit.title || words().untitled) + ' · ' + words()[hit.category];
-        match.textContent = hit.hit;
-        button.append(title, document.createTextNode(hit.before), match, document.createTextNode(hit.after));
-        button.onclick = () => choose(hit);
-        results.append(button);
-      }
-      while (results.children.length > 500) results.firstChild.remove();
-      more.hidden = !value.more;
-    } catch { if (!signal.aborted) status.textContent = words().unavailable; }
-    finally { if (pending === controller) pending = undefined; }
+      if (value.matches.length && matches.length === (page + 1) * pageSize) page++;
+      matches.push(...value.matches);
+      progress = value;
+    } catch { if (!signal.aborted) failed = true; }
+    finally { if (pending === controller) { pending = undefined; paint(); } }
   }
 
+  previous.onclick = () => { if (!previous.disabled) { page--; paint(); } };
+  next.onclick = () => { if (!next.disabled) { page++; paint(); } };
+  input.oninput = () => { if (query && input.value.trim() !== query) clearResults(); };
   form.onsubmit = (event) => { event.preventDefault(); void scan(true); };
   more.onclick = () => void scan(false);
+  function reset() {
+    ++navigation;
+    window.clearTimeout(jumpTimer);
+    clearMark();
+    clearResults();
+    input.value = '';
+  }
   return {
     root,
     start(currentScope) {
       scope = currentScope;
       navigation = 0;
-      scope.own(() => {
-        pending?.abort();
-        window.clearTimeout(jumpTimer);
-        clearMark();
-        results.replaceChildren();
-        input.value = status.textContent = '';
-        scope = pending = cursor = query = undefined;
-      });
+      scope.own(() => { reset(); scope = undefined; });
     },
     visible(visible) {
-      if (!visible) { pending?.abort(); pending = undefined; }
+      if (!visible && pending) { pending.abort(); pending = undefined; paint(); }
     },
     clear: clearMark,
-    reset() {
-      pending?.abort();
-      pending = cursor = query = undefined;
-      ++navigation;
-      window.clearTimeout(jumpTimer);
-      clearMark();
-      results.replaceChildren();
-      input.value = status.textContent = '';
-      more.hidden = true;
+    reset,
+    render() {
+      const label = words();
+      if (locale === label) return;
+      locale = label;
+      heading.textContent = label.title;
+      input.setAttribute('aria-label', label.query);
+      input.placeholder = label.query;
+      submit.textContent = label.find;
+      more.textContent = label.more;
+      coverage.textContent = label.coverage;
+      paint();
     },
-    render() { const label = words(); heading.textContent = label.title; input.setAttribute('aria-label', label.query);
-      input.placeholder = label.query; submit.textContent = label.find; more.textContent = label.more; coverage.textContent = label.coverage; },
   };
 }

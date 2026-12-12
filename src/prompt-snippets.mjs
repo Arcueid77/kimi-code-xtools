@@ -32,6 +32,25 @@ export function createSnippetLibrary(storage) {
   };
 }
 
+export function previewSnippetImport(library, snippets) {
+  const snapshot = library.list();
+  return {
+    current: snapshot.length, incoming: snippets?.length,
+    apply(replace) {
+      if (replace !== true || snippets === undefined) return;
+      if (JSON.stringify(snapshot) !== JSON.stringify(library.list())) throw new Error('snippets-changed');
+      library.replace(snippets);
+    },
+  };
+}
+
+export function snippetReplacementLabel({ current, incoming }, language) {
+  if (language === 'zh') return incoming === 0 ? '清空本机全部 ' + current + ' 条提示词片段' :
+    '用导入的 ' + incoming + ' 条提示词片段替换本机 ' + current + ' 条';
+  return incoming === 0 ? 'Clear all local prompt snippets (' + current + ')' :
+    'Replace local prompt snippets (' + current + ') with the imported list (' + incoming + ')';
+}
+
 export function installPromptSnippets(window, app, { scope, language, context, library }) {
   const document = window.document;
   const entries = new Map();

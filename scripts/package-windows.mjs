@@ -26,7 +26,7 @@ const launcher = (action) => [
   'chcp 65001 > nul',
   `"%~dp0runtime\\node.exe" "%~dp0setup.mjs" ${action} %*`,
   'set "XTOOLS_INSTALL_EXIT=%ERRORLEVEL%"',
-  'pause',
+  'if "%~1"=="" pause',
   'exit /b %XTOOLS_INSTALL_EXIT%',
   '',
 ].join('\r\n');
@@ -79,9 +79,15 @@ export async function buildWindowsPackage({ tag, archive, destination, commit, r
   await Promise.all(Object.entries(launchers).map(([name, action]) => writeFile(join(folder, name), launcher(action), { flag: 'wx' })));
   await writeFile(join(folder, 'INSTALL.txt'), `XTools ${tag} · Windows x64\r\n\r\n` +
     '将 ZIP 完整解压，然后双击 Install.cmd。安装完成后重开 Kimi Code Desktop。\r\n' +
+    '在左侧搜索下方打开 XTools → 概览，可查找历史正文、接续 CLI 会话或查看多台主机的待处理项。\r\n' +
+    '在解压目录打开 PowerShell，用 .\\Install.cmd --status 查看状态，--safe on 暂停，--safe off 恢复。\r\n' +
+    '原生远程终端需要兼容客户端和远控功能。运行 .\\Install.cmd --terminal on 或 off 后重开客户端。\r\n' +
     '入口丢失时运行 Repair.cmd。恢复官方入口并关闭 XTools 后台时运行 Uninstall.cmd。\r\n' +
     'Kimi Code Desktop 装在自定义目录时，在终端运行 Install.cmd --app "安装目录"。\r\n\r\n' +
     'Extract the entire ZIP and run Install.cmd. Reopen Kimi Code Desktop after installation.\r\n' +
+    'Open XTools below Search, then Overview to search history, resume work from a CLI or review pending tasks across hosts.\r\n' +
+    'In PowerShell in this folder, run .\\Install.cmd --status to check, --safe on to pause or --safe off to resume.\r\n' +
+    'Native remote terminals require compatible Desktop and remote features. Run .\\Install.cmd --terminal on or off and reopen Desktop.\r\n' +
     'Run Repair.cmd to restore XTools or Uninstall.cmd to restore the original Desktop entry and stop the helper.\r\n' +
     'For a custom Desktop installation, run Install.cmd --app "installation directory" from a terminal.\r\n', { flag: 'wx' });
   await writeFile(join(folder, 'release.json'), JSON.stringify({

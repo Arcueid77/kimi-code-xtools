@@ -146,10 +146,12 @@ export async function packageRuntime({ archive, output, platform = process.platf
     await writeFile(join(app, 'Launch.cmd'), windowsLauncher);
     await writeFile(join(app, 'START.txt'), [
       '先正常退出 Kimi Code Desktop，再双击 Launch.cmd。便携启动器不修改官方安装目录。',
-      '使用 Launch.cmd --safe 暂停增强，用 Launch.cmd --enable 恢复。',
+      '打开左侧搜索下方的 XTools → 概览，查找历史正文、接续 CLI 会话或查看多台主机的待处理项。',
+      '在解压目录打开 PowerShell，用 .\\Launch.cmd --status 查看状态，--safe 暂停增强，--enable 恢复。',
       '',
       'Quit Kimi Code Desktop, then open Launch.cmd. The portable launcher leaves the official installation files intact.',
-      'Run Launch.cmd --safe to disable the enhancement and Launch.cmd --enable to re-enable it.',
+      'Open XTools below Search, then Overview to search history, resume work from a CLI or review pending tasks across hosts.',
+      'In PowerShell in this folder, run .\\Launch.cmd --status to check, --safe to pause or --enable to resume.',
       '',
     ].join('\r\n'), 'utf8');
   } else if (mac) {

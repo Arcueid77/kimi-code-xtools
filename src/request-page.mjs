@@ -15,11 +15,13 @@ const copy = {
     started: '开始采集', expired: '过期淘汰', evicted: '达到条数上限淘汰', writeFailed: '部分记录尚未保存', dropped: '缓冲区丢弃',
     requests: '已观察模型步骤', errors: '失败记录', tokens: '已知 Token 合计', cache: '加权缓存命中率', complete: 'Token 字段齐全',
     reverted: '已撤回', approximate: '≈ ', timing: '计时口径', details: '详情', close: '关闭详情',
-    attempt: '整次模型调用吞吐', streamRate: '流式 TPS', unmeasured: '未实测', trends: '首响应与流式速度', samples: '样本',
-    bucket: '时间段', trendFirst: '首响应 P50', trendP95: '首响应 P95', exactStream: '流式 TPS',
+    attempt: '整次模型调用吞吐', streamRate: '接口计时 TPS', unmeasured: '无计时', trends: '首响应与接口计时速度', samples: '样本',
+    requested: '请求模型', returned: '返回模型', api: '接口计时',
+    rateNote: '这里用同次请求的输出 Token 和接口流式耗时计算 TPS。输入框实测另需至少 100 个输出 Token 和连续流式记录。',
+    bucket: '时间段', trendFirst: '首响应 P50', trendP95: '首响应 P95', exactStream: '接口计时 TPS',
     scope: '会话 / Agent / 轮次 / 步骤', input: '已知输入', updated: '更新时间', source: '来源',
     live: '实时事件', replay: '回放补全', legacy: '旧记录', partial: '未观察到开始', late: '运行时加载',
-    compact: '观察到压缩', previousStep: '上一模型步骤', earlier: '此前尚无可比较的同会话步骤',
+    compact: '观察到压缩', compactions: '本轮压缩次数', previousStep: '上一模型步骤', earlier: '此前尚无可比较的同会话步骤',
     cacheDown: '与前一步相比，缓存命中率下降', exportJson: '导出 JSON', exportCsv: '导出 CSV',
     sendFailed: '发送失败', modelFailed: '模型步骤失败', confirmed: '会话已确认接收',
   },
@@ -32,11 +34,13 @@ const copy = {
     started: 'Collection started', expired: 'Expired records', evicted: 'Evicted at record limit', writeFailed: 'Some records have not been saved', dropped: 'Dropped from buffer',
     requests: 'Observed model steps', errors: 'Failed records', tokens: 'Known tokens', cache: 'Weighted cache hit rate', complete: 'Complete token fields',
     reverted: 'Reverted', approximate: '≈ ', timing: 'Timing basis', details: 'Details', close: 'Close details',
-    attempt: 'Whole model call throughput', streamRate: 'Streaming TPS', unmeasured: 'Unmeasured', trends: 'First response and streaming speed', samples: 'samples',
-    bucket: 'Interval', trendFirst: 'First response P50', trendP95: 'First response P95', exactStream: 'Streaming TPS',
+    attempt: 'Whole model call throughput', streamRate: 'API-timed TPS', unmeasured: 'No timing', trends: 'First response and API-timed speed', samples: 'samples',
+    requested: 'Requested model', returned: 'Returned model', api: 'API timing',
+    rateNote: 'TPS here uses output tokens and streaming time from the same API request. The composer also requires 100 output tokens and a continuous stream.',
+    bucket: 'Interval', trendFirst: 'First response P50', trendP95: 'First response P95', exactStream: 'API-timed TPS',
     scope: 'Session / Agent / Turn / Step', input: 'Known input', updated: 'Updated', source: 'Source',
     live: 'Live event', replay: 'Filled from replay', legacy: 'Legacy record', partial: 'Start unobserved', late: 'Runtime attachment',
-    compact: 'Compaction observed', previousStep: 'Previous model step', earlier: 'No earlier comparable step in this chat',
+    compact: 'Compaction observed', compactions: 'Compactions in this turn', previousStep: 'Previous model step', earlier: 'No earlier comparable step in this chat',
     cacheDown: 'Lower cache hit rate than the previous step', exportJson: 'Export JSON', exportCsv: 'Export CSV',
     sendFailed: 'Delivery failures', modelFailed: 'Model step failures', confirmed: 'Conversation confirmed receipt',
   },
@@ -135,6 +139,7 @@ function column(value) {
 export function exportRequests(rows, format, coverage = {}) {
   const records = rows.map((row) => ({
     device: row.device ?? null, project: row.project ?? null, session: row.session, model: row.model ?? null,
+    requestedModel: row.requestedModel ?? null, returnedModel: row.returnedModel ?? null, compactionCount: row.compactionCount ?? null,
     agent: row.agent, turn: row.turn, step: row.step ?? null, kind: row.kind, outcome: row.outcome ?? 'unknown',
     startedAt: row.at ?? null, endedAt: row.end ?? null, updatedAt: row.updatedAt ?? row.recordedAt ?? null,
     provenance: row.provenance ?? 'legacy', observedStart: row.observedStart === true, lateAttach: row.lateAttach === true,
@@ -147,7 +152,8 @@ export function exportRequests(rows, format, coverage = {}) {
   }));
   if (format === 'json') return JSON.stringify({ schema: 1, coverage, records }, null, 2);
   const fields = ['device', 'project', 'session', 'model', 'agent', 'turn', 'step', 'kind', 'outcome', 'startedAt', 'endedAt', 'updatedAt',
-    'provenance', 'observedStart', 'lateAttach', 'reverted', 'compacted', 'errorCode', 'http', 'reason', 'confirmedAt'];
+    'provenance', 'observedStart', 'lateAttach', 'reverted', 'compacted', 'errorCode', 'http', 'reason', 'confirmedAt',
+    'requestedModel', 'returnedModel', 'compactionCount'];
   const timing = ['first', 'sentFirst', 'stream', 'attempt'];
   const header = [...fields, ...timing.flatMap((key) => [key + '_ms', key + '_basis']), ...usageFields,
     ...usageFields.map((key) => key + '_source'), ...timingFields, 'stream_output', 'attempt_output'];
@@ -231,6 +237,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
       [strings.result, [strings[row.outcome] ?? strings.unknown, row.errorCode, row.http && 'HTTP ' + row.http, row.reason].filter(Boolean).join(' · ')],
       [strings.source, [strings[row.provenance] ?? strings.legacy, row.observedStart ? '' : strings.partial, row.lateAttach ? strings.late : ''].filter(Boolean).join(' · ')],
       [strings.updated, date(row.updatedAt ?? row.recordedAt)],
+      [strings.requested, row.requestedModel ?? '—'], [strings.returned, row.returnedModel ?? '—'],
       [strings.input, display(inputTokens(row.usage))], [strings.output, display(speed === undefined ? row.usage?.output : row.stream.output)],
       ...usageFields.map((key) => [key, display(row.usage?.[key])]),
       ...timingFields.map((key) => [key, measurement(row.timings?.[key]) === undefined ? '—' : duration({ value: row.timings[key] })]),
@@ -240,6 +247,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
     ];
     if (cache !== undefined && previousCache !== undefined && cache < previousCache) notes.push([strings.cacheDown, previousCache.toFixed(1) + '% → ' + cache.toFixed(1) + '%']);
     if (row.compacted) notes.push([strings.compact, date(rowTime(row))]);
+    if (row.compactionCount) notes.push([strings.compactions, String(row.compactionCount)]);
     if (row.confirmedAt !== undefined) notes.push([strings.confirmed, date(row.confirmedAt)]);
     const data = document.createElement('dl');
     for (const [label, value] of notes) data.append(element('dt', label), element('dd', value));
@@ -313,7 +321,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
     find('[data-coverage-title]').textContent = strings.scopeDetails;
     find('[data-anomaly-coverage]').hidden = !useAnomalies;
     find('[data-anomaly-coverage]').textContent = useAnomalies ? anomalyCoverage(locale) : '';
-    find('[data-coverage]').textContent = [strings.coverage, strings.oldest + ' · ' + date(coverage.oldestAt),
+    find('[data-coverage]').textContent = [strings.coverage, strings.rateNote, strings.oldest + ' · ' + date(coverage.oldestAt),
       strings.started + ' · ' + date(coverage.startedAt), coverage.expired && strings.expired + ' ' + coverage.expired,
       coverage.evicted && strings.evicted + ' ' + coverage.evicted].filter(Boolean).join(' · ');
     find('[data-status]').textContent = [error ? strings.unavailable : chosen.length ? '' : pending ? strings.refreshing : strings.empty,
@@ -384,8 +392,8 @@ export function createRequestPage({ window, language, identity, read, describeDe
         tr.children[4].append(list);
       }
       if (row.kind === 'step') {
-        const note = element('small', speed === undefined ? strings.unmeasured : display(speed) + ' TPS');
-        if (speed === undefined) note.title = missingStreamingTiming(locale);
+        const note = element('small', speed === undefined ? strings.unmeasured : display(speed) + ' TPS · ' + strings.api);
+        note.title = speed === undefined ? missingStreamingTiming(locale) : strings.rateNote;
         tr.children[6].append(note);
       }
       const cell = document.createElement('td');

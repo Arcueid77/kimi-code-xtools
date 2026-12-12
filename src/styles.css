@@ -239,6 +239,12 @@
   font-weight: var(--weight-option-label);
 }
 .xtools-workspace-row + .xtools-workspace-row { border-top: var(--p-hairline) solid var(--color-line); }
+.xtools-quick-start { margin-block: var(--space-3); font-size: var(--text-sm); }
+.xtools-quick-start summary { cursor: pointer; color: var(--color-text-muted); }
+.xtools-quick-start[open] summary { margin-block-end: var(--space-2); }
+.xtools-quick-start .xtools-workspace-row { flex-wrap: wrap; padding-block: var(--space-2); }
+.xtools-quick-start p { flex: 1 1 16rem; }
+.xtools-workspace-row .xtools-cli-check { margin-block-start: var(--space-2); font-size: var(--text-sm); font-weight: normal; }
 .xtools-language-row { flex-wrap: wrap; }
 .xtools-chat-actions, .xtools-attention-controls { flex-wrap: wrap; justify-content: flex-start; }
 .xtools-attention-controls [data-action="refreshAttention"] { margin-inline-start: auto; }
@@ -423,9 +429,10 @@
 }
 .xtools-project-handoff select:focus-visible { outline: none; box-shadow: var(--p-focus-ring); }
 .xtools-project-handoff :is([data-target-path], [data-notice]) { overflow-wrap: anywhere; }
-.xtools-project-handoff [data-target-path]:empty { display: none; }
+.xtools-project-handoff [data-target-path]:empty, .xtools-project-handoff label[hidden] { display: none; }
 .xtools-project-handoff .xtools-workflow-actions { justify-content: flex-end; }
-.xtools-project-handoff button[type="submit"]:not(:disabled) { background: var(--color-text); color: var(--color-bg); }
+.xtools-project-handoff textarea { inline-size: 100%; box-sizing: border-box; }
+.xtools-project-handoff [data-copy="draft"]:not(:disabled) { background: var(--color-text); color: var(--color-bg); }
 .xtools-project-handoff button:disabled { opacity: .5; cursor: default; }
 .xtools-project-handoff-notice:not([hidden]) {
   display: flex;
@@ -592,7 +599,9 @@
 }
 .xtools-cli-flow h4 { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-ui-strong); }
 .xtools-cli-target { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
-.xtools-cli-target :is(h4, [data-target-note]) { grid-column: 1 / -1; }
+.xtools-cli-target :is(h4, [data-target-note], [data-connect-host]) { grid-column: 1 / -1; }
+.xtools-cli-target [data-connect-host] { align-items: center; }
+.xtools-cli-target [data-connect-host] p { flex: 1 1 16rem; }
 .xtools-cli-target .xtools-cli-check { align-self: end; min-block-size: 36px; }
 .xtools-cli-flow [data-action="prepare"] { justify-self: start; }
 .xtools-cli-flow input[type="number"] { inline-size: 7ch; }

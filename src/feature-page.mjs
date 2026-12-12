@@ -7,7 +7,7 @@ const words = {
     profile: '预设', standard: '标准', compatible: '兼容', full: '完整', custom: '自定义',
     auto: '自动', on: '开启', off: '关闭', recommended: '恢复推荐设置', probe: '重新探测',
     disable: '全部关闭', explainRestart: '更改启动期功能后请重开客户端。', dependencies: '依赖',
-    safe: '进入硬安全模式', export: '导出诊断', failedSafe: '请在客户端外运行 npm run desktop:safe -- on。',
+    safe: '进入硬安全模式', export: '导出诊断', failedSafe: '请在安装包目录运行 .\\Install.cmd --safe on，源码版用 npm run desktop:safe -- on。',
     failedSafeLauncher: '请从 XTools 启动入口传入 --safe。',
     localOnly: '已保存在客户端。维护后台恢复后可重新保存。',
     running: '运行中', disabled: '已关闭', unsupported: '不兼容', degraded: '降级运行',
@@ -21,8 +21,8 @@ const words = {
     'native-controls-unavailable': '当前客户端的设备管理控件未通过探测。',
     'native-initializing': '等待官方界面初始化。',
     'login-required': '请登录 Kimi 账号。',
-    'terminal-apply': '请运行 npm run desktop:configure -- --terminal on，再重开客户端。',
-    'terminal-remove': '请运行 npm run desktop:configure -- --terminal off，再重开客户端。',
+    'terminal-apply': '安装包运行 .\\Install.cmd --terminal on，源码版用 npm run desktop:configure -- --terminal on，然后重开客户端。',
+    'terminal-remove': '安装包运行 .\\Install.cmd --terminal off，源码版用 npm run desktop:configure -- --terminal off，然后重开客户端。',
     'terminal-hook-missing': '未找到当前客户端的终端初始化结构。',
     'runtime-terminal-unavailable': '启动器模式尚未接入远端原生终端。',
     'missing-native-terminal': '当前客户端未提供原生终端。',
@@ -44,7 +44,7 @@ const words = {
     profile: 'Preset', standard: 'Standard', compatible: 'Compatible', full: 'Full', custom: 'Custom',
     auto: 'Auto', on: 'On', off: 'Off', recommended: 'Restore recommended', probe: 'Run compatibility checks',
     disable: 'Turn all off', explainRestart: 'Reopen Desktop after changing startup features.', dependencies: 'Requires',
-    safe: 'Enter hard safe mode', export: 'Export diagnostics', failedSafe: 'Run npm run desktop:safe -- on outside Desktop.',
+    safe: 'Enter hard safe mode', export: 'Export diagnostics', failedSafe: 'Run .\\Install.cmd --safe on in the extracted installer folder or npm run desktop:safe -- on from source.',
     failedSafeLauncher: 'Run the XTools launcher with --safe.',
     localOnly: 'Saved in this client. Save again when the helper reconnects.',
     running: 'Running', disabled: 'Disabled', unsupported: 'Unsupported', degraded: 'Degraded',
@@ -58,8 +58,8 @@ const words = {
     'native-controls-unavailable': 'Native device controls could not be detected.',
     'native-initializing': 'Waiting for the native interface.',
     'login-required': 'Sign in to your Kimi account.',
-    'terminal-apply': 'Run npm run desktop:configure -- --terminal on, then reopen Desktop.',
-    'terminal-remove': 'Run npm run desktop:configure -- --terminal off, then reopen Desktop.',
+    'terminal-apply': 'Run .\\Install.cmd --terminal on in the installer folder or npm run desktop:configure -- --terminal on from source, then reopen Desktop.',
+    'terminal-remove': 'Run .\\Install.cmd --terminal off in the installer folder or npm run desktop:configure -- --terminal off from source, then reopen Desktop.',
     'terminal-hook-missing': 'This Desktop terminal initialization was not recognized.',
     'runtime-terminal-unavailable': 'Remote native terminals are unavailable in launcher mode.',
     'missing-native-terminal': 'Native terminal support is unavailable.',
@@ -81,6 +81,29 @@ const groupByModule = {
   metrics: 'usage', chat: 'conversation', sidebar: 'conversation',
   remote: 'devices', attention: 'devices', appearance: 'preferences', settings: 'preferences',
 };
+
+const featureKeywords = {
+  'metrics.generation': 'TPS 生成速度 首响应 缓存命中率 first response cache hit speed',
+  'metrics.requests': '请求与错误 失败 request errors',
+  'metrics.insights': '缓存骤降 上下文压缩 额度曲线 热力图 cache drops context compaction quota heatmap',
+  'metrics.quota': '用量 剩余 10% usage',
+  'chat.standalone': '不关联项目 no project',
+  'chat.cli-import': '导入会话 交接 Claude Code Codex CLI Gemini CLI OpenCode Kimi CLI import sessions handoff',
+  'chat.project-handoff': '跨项目 交接 handoff',
+  'chat.preview-tools': 'Git Diff 查找 搜索 Ctrl+F Command+F find search',
+  'chat.full-search': '本机正文搜索 搜索本机正文 历史搜索 全文搜索 local text search history',
+  'chat.rewind': '撤销 undo',
+  'remote.attention': '等待审批 跨设备待处理 approvals',
+  'remote.sidebar': '远程主机 管理 remote hosts',
+  'remote.terminal': '远程终端 SSH',
+  'attention.webhook': 'Webhook 飞书 企业微信',
+};
+
+export function matchesFeature({ id, title }, query, detail) {
+  const normalize = text => text.normalize('NFKC').toLowerCase();
+  const haystack = normalize([id, ...title, featureKeywords[id], detail].join(' '));
+  return normalize(query).trim().split(/\s+/).every(term => haystack.includes(term));
+}
 
 export function createFeaturePage(document, api, language, nativeUi, details = {}) {
   const definitions = new Map(featureDefinitions.map((feature) => [feature.id, feature]));
@@ -191,10 +214,8 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
   }
 
   function filter(copy) {
-    const terms = search.value.normalize('NFKC').toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-    for (const [id, { title, detail, entry }] of rows) {
-      const haystack = (title.textContent + ' ' + detail.textContent + ' ' + id).normalize('NFKC').toLocaleLowerCase();
-      entry.hidden = !terms.every((term) => haystack.includes(term));
+    for (const [id, { detail, entry }] of rows) {
+      entry.hidden = !matchesFeature(definitions.get(id), search.value, detail.textContent);
     }
     for (const { section, list } of groups.values()) section.hidden = ![...list.children].some((child) => !child.hidden);
     noMatches.hidden = [...groups.values()].some(({ section }) => !section.hidden);
@@ -249,5 +270,12 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
       else entry.view.update();
     }
   }
-  return { root, diagnostics, render, dispose() { for (const { view } of buttons) view?.dispose(); } };
+  function focusFeature(id) {
+    const row = rows.get(id);
+    if (!row) return;
+    search.value = row.title.textContent;
+    filter(words[language()] ?? words.en);
+    row.mode.focus();
+  }
+  return { root, diagnostics, render, focusFeature, dispose() { for (const { view } of buttons) view?.dispose(); } };
 }

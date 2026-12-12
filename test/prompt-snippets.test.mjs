@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { exportSettings, featurePreset, importSettings, normalizeSnippets, snippetLimits, validateSnippetText } from '../src/feature-config.mjs';
-import { createSnippetLibrary } from '../src/prompt-snippets.mjs';
+import { createSnippetLibrary, previewSnippetImport } from '../src/prompt-snippets.mjs';
 import { portableWorkflow } from '../scripts/workflow-services.mjs';
 
 const id = '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea';
@@ -18,6 +18,28 @@ test('keeps short snippets with explicit settings transfer and preserves legacy 
   assert.deepEqual(portableWorkflow(file).snippets, [sample]);
   assert.deepEqual(importSettings({ ...file, snippets: [] }, settings).snippets, []);
   assert.deepEqual(portableWorkflow({ ...file, snippets: [] }).snippets, []);
+});
+
+test('both transfer paths preserve snippets unless replacement was explicitly selected for this preview', () => {
+  const data = new Map();
+  const library = createSnippetLibrary({ getItem: k => data.get(k), setItem: (k, v) => data.set(k, v) });
+  library.replace([sample]);
+  const plan = previewSnippetImport(library, []);
+  assert.equal(plan.current, 1);
+  assert.equal(plan.incoming, 0);
+  plan.apply();
+  assert.deepEqual(library.list(), [sample]);
+  plan.apply(true);
+  assert.deepEqual(library.list(), []);
+  const incoming = previewSnippetImport(library, [sample]);
+  const edited = { ...sample, title: 'Changed in another window' };
+  library.replace([edited]);
+  assert.throws(() => incoming.apply(true), /snippets-changed/);
+  assert.deepEqual(library.list(), [edited]);
+  previewSnippetImport(library, undefined).apply(true);
+  assert.deepEqual(library.list(), [edited]);
+  previewSnippetImport(library, [sample]).apply(true);
+  assert.deepEqual(library.list(), [sample]);
 });
 
 test('rejects duplicates, malformed shapes, detected credentials and oversized libraries', () => {

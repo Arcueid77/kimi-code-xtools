@@ -176,23 +176,23 @@ jobs:
           $hash = $packages[0].digest.Substring(7)
           $links = ($launchers | Where-Object name -cne $portableName | ForEach-Object { "- [$($_.label)]($downloads/$($_.name))" }) -join "`n"
           $prefix = @"
-          ## Windows x64 安装包 / Windows x64 installer
-
-          [下载 / Download]($download)
-
-          解压后双击 Install.cmd，完成后重开 Kimi Code Desktop。包内也有 Repair.cmd 和 Uninstall.cmd。
-
-          Extract the ZIP, double-click Install.cmd, and reopen Kimi Code Desktop. Repair.cmd and Uninstall.cmd are included.
-
-          SHA-256 ``$hash``
-
           ## Windows x64 便携启动器 / Windows x64 portable launcher
 
-          [下载 / Download]($downloads/$portableName)
+          [便携试用 / Try the portable launcher]($downloads/$portableName)
 
-          退出官方客户端后，解压并运行 Launch.cmd。便携启动器无需提权。
+          首次试用建议选这个包。退出官方客户端，完整解压并运行 Launch.cmd。无需提权，保留官方安装文件。打开左侧搜索下方的 XTools，查看概览里的快速上手。
 
-          Quit the official client, extract the ZIP, and run Launch.cmd. The launcher needs no administrator access.
+          Start here for a first try. Quit Desktop, extract the entire ZIP and run Launch.cmd. No administrator access needed. Desktop files stay intact. Open XTools below Search and look for Quick start in Overview.
+
+          ## Windows x64 安装包 / Windows x64 installer
+
+          [安装并启用自动修复 / Install with automatic repair]($download)
+
+          解压运行 Install.cmd 后重开客户端。此模式写入启动入口，维护后台随登录启动，支持兼容客户端的原生远程终端。用 Install.cmd --status 检查，Repair.cmd 修复，Uninstall.cmd 卸载。
+
+          Extract the ZIP, run Install.cmd and reopen Desktop. This updates the startup entry, starts a helper at sign-in and supports native remote terminals on compatible versions. Use Install.cmd --status to check, Repair.cmd to repair or Uninstall.cmd to remove.
+
+          SHA-256 ``$hash``
 
           ## macOS 和 Linux 启动器开发包 / macOS and Linux development launchers
 

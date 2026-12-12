@@ -35,7 +35,7 @@ import { installExternalEditor, installPlainPaste, installRewind } from './edito
 import { createLocalSearchPage } from './local-search.mjs';
 import { applyTuning, createAppearance } from './appearance.mjs';
 import { createWorkflowPage } from './workflow-page.mjs';
-import { createSnippetLibrary, installPromptSnippets } from './prompt-snippets.mjs';
+import { createSnippetLibrary, installPromptSnippets, previewSnippetImport } from './prompt-snippets.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
 const composerToolbar = '.toolbar-right';
@@ -442,6 +442,32 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       return [hostId, [...new Uint8Array(bytes)].slice(0, 16).map(byte => byte.toString(16).padStart(2, '0')).join('')];
     }));
   }
+  function previewPreferences(value, webdav = false) {
+    const parse = () => importSettings(webdav ? {
+      ...value, profile: 'custom', features: { ...settings.features, ...value.features },
+    } : value, settings);
+    const incoming = parse();
+    if (!incoming) throw new Error('invalid-settings-import');
+    const library = previewSnippetImport(snippets, incoming.snippets);
+    const anchors = portableBookmarkAnchors(value.bookmarks);
+    return {
+      library, language: incoming.language, bookmarks: anchors.length,
+      changes: featureDefinitions.filter(({ id }) => settings.features[id] !== incoming.settings.features[id]).length,
+      async apply(replace) {
+        if (webdav && !manager.active('settings.webdav')) throw new Error('feature-disabled');
+        const next = parse();
+        library.apply(replace);
+        setLanguageMode(next.language);
+        await save(next.settings);
+        if (webdav) {
+          if (!manager.active('settings.webdav')) return;
+          for (const [host, key] of await aliases()) if (value.ssh?.[key]) terminal.importAlias(host, value.ssh[key]);
+        }
+        bookmarks.mergeAnchors(anchors);
+        schedule();
+      },
+    };
+  }
   const workflowPage = createWorkflowPage(window, {
     language, control, appearance, active: (id) => manager?.active(id),
     options: () => workflowOptions(settings.options),
@@ -453,21 +479,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       }));
       return { ...exportSettings(settings, languageMode, snippets.list()), ssh, bookmarks: bookmarks.exportAnchors() };
     },
-    async importPortable(value) {
-      if (!manager.active('settings.webdav')) throw new Error('feature-disabled');
-      const incoming = importSettings({ ...value, profile: 'custom', features: { ...settings.features, ...value.features } }, settings);
-      if (!incoming) throw new Error('invalid-settings-import');
-      if (incoming.snippets !== undefined) snippets.replace(incoming.snippets);
-      setLanguageMode(incoming.language);
-      await save(incoming.settings);
-      if (!manager.active('settings.webdav')) return;
-      for (const [host, key] of await aliases()) if (value.ssh?.[key]) terminal.importAlias(host, value.ssh[key]);
-      bookmarks.mergeAnchors(value.bookmarks);
-      schedule();
-    },
+    previewPortable: value => previewPreferences(value, true),
   });
   const workspacePage = createWorkspacePage({
-    app, language, nativeUi, remote: { ...control, refresh: remote.refresh }, manager: remoteManager,
+    app, language, nativeUi, remote: { ...control, refresh: remote.refresh, hosts: () => remote.describe().hosts }, manager: remoteManager,
     onChange: schedule,
     languageMode: () => languageMode, setLanguageMode,
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation'),
@@ -479,17 +494,9 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     openStandalone: openNewChat,
     toggleTps: (visible) => save(setFeatureMode(settings, 'metrics.generation', visible ? 'on' : 'off')),
     toggleWideReading: (visible) => save(setFeatureMode(settings, 'chat.reading-width', visible ? 'on' : 'off')),
-    exportPreferences: () => download([JSON.stringify({ ...exportSettings(settings, languageMode, snippets.list()),
+    exportPreferences: include => download([JSON.stringify({ ...exportSettings(settings, languageMode, include ? snippets.list() : undefined),
       bookmarks: portableBookmarkAnchors(bookmarks.exportAnchors()) }, null, 2)], 'application/json', 'XTools - settings.json'),
-    async importPreferences(text) {
-      const value = JSON.parse(text);
-      const incoming = importSettings(value, settings);
-      if (!incoming) throw new Error('invalid-settings-import');
-      if (incoming.snippets !== undefined) snippets.replace(incoming.snippets);
-      setLanguageMode(incoming.language);
-      await save(incoming.settings);
-      bookmarks.mergeAnchors(portableBookmarkAnchors(value.bookmarks));
-    },
+    previewPreferences,
     features: {
       active: (id) => manager.active(id),
       snapshot: () => ({ settings, states: manager.describe(), stored, boot, hookConflicts: patches.conflicts() }),
@@ -1083,8 +1090,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     'metrics.quota': {
       probe: () => storeProbe('kimi.auth', [], 'native-account-quota'),
       start({ scope }) {
+        quotaCard.start(scope);
         draw(scope, 'quota', quotaCard.render, ['kimi.auth']);
-        scope.own(() => quotaCard.visible(false));
       },
     },
     'metrics.insights': {

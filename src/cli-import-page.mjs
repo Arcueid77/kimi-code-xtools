@@ -4,11 +4,13 @@ const labels = {
   zh: {
     title: '导入会话', source: '来源', all: '全部来源', query: '搜索标题、摘要或路径', cwd: '筛选原目录',
     kimi: 'Kimi CLI（旧版）',
+    guide: '从本机读取历史，生成脱敏预览。确认内容后可在本机或已接入的在线主机创建新会话，默认只填入草稿。',
     search: '搜索会话', results: '本机会话', back: '返回列表', empty: '找不到符合条件的会话。', untitled: '未命名会话',
     loading: '正在读取本机会话…', preparing: '正在生成交接…', opening: '正在打开新会话…',
     directory: '目标目录', standalone: '不关联项目', tools: '包含工具动作摘要',
     host: '目标主机', local: '本机', project: '目标项目', selectProject: '请选择项目或不关联项目',
     remoteDelivery: 'Markdown 将上传到所选主机，并挂在新会话的草稿中。',
+    connectHost: '想在另一台电脑继续？先接入在线主机，再回到「导入会话」选择目标。交接预览会保留。',
     remoteUnavailable: '所选主机已断开或未接入。可重新选择目标主机。',
     remoteAttachments: '请先在「功能」页开启远端附件。',
     remoteProject: '所选项目已不可用，请重新选择。',
@@ -34,11 +36,13 @@ const labels = {
   en: {
     title: 'Import sessions', source: 'Source', all: 'All sources', query: 'Search titles, summaries or paths', cwd: 'Filter by original directory',
     kimi: 'Kimi CLI (legacy)',
+    guide: 'Preview a redacted handoff from local history. Create a new chat here or on a connected online host. The handoff stays in a draft by default.',
     search: 'Search sessions', results: 'Local sessions', back: 'Back to list', empty: 'No matching sessions.', untitled: 'Untitled session',
     loading: 'Reading local sessions…', preparing: 'Preparing handoff…', opening: 'Opening the new session…',
     directory: 'Destination directory', standalone: 'No project', tools: 'Include tool actions',
     host: 'Destination host', local: 'This computer', project: 'Destination project', selectProject: 'Choose a project or No project',
     remoteDelivery: 'The Markdown file is uploaded to the selected host and attached to the new draft.',
+    connectHost: 'Working on another computer? Connect an online host, then return to Import sessions to choose it. Your preview stays here.',
     remoteUnavailable: 'The selected host is disconnected or no longer selected. Choose a destination host.',
     remoteAttachments: 'Enable Remote attachments on the Features page.',
     remoteProject: 'The selected project is unavailable. Choose another destination.',
@@ -84,6 +88,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   root.hidden = true;
   root.innerHTML =
     '<h2 id="xtools-cli-import-title" data-label="title"></h2>' +
+    '<p class="xtools-workspace-note" data-label="guide"></p>' +
     '<form class="xtools-cli-filters">' +
       '<label><span data-label="source"></span><select data-field="source"><option value="all" data-label="all"></option>' +
         Object.entries(sourceName).map(([id, name]) => '<option value="' + id + '"' +
@@ -123,6 +128,10 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
           '<label class="xtools-cli-check" data-local-choice><input type="checkbox" data-field="standalone"><span data-label="standalone"></span></label>' +
           '<label><span data-label="mode"></span><select data-field="mode"><option value="auto" data-label="auto"></option><option value="draft" data-label="draft"></option><option value="attachment" data-label="attachment"></option></select></label>' +
           '<p class="xtools-workspace-note" data-target-note hidden></p>' +
+          '<div class="xtools-workflow-actions" data-connect-host hidden>' +
+            '<p class="xtools-workspace-note" data-label="connectHost"></p>' +
+            '<button type="button" class="xtools-workspace-button" data-guide="remote"></button>' +
+          '</div>' +
         '</section>' +
         '<div class="xtools-cli-submit" data-delivery hidden>' +
           '<label class="xtools-cli-check"><input type="checkbox" data-field="send" aria-describedby="xtools-cli-send-hint"><span data-label="send"></span></label>' +
@@ -303,6 +312,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       setImportOptions(field('project'), projectChoices, project);
     } else field('project').value = project;
     el('[data-host-choice]').hidden = !host && choices.length === 0;
+    el('[data-connect-host]').hidden = Boolean(pending || choices.length);
     el('[data-project-choice]').hidden = !host;
     for (const node of root.querySelectorAll('[data-local-choice]')) node.hidden = Boolean(host);
     field('mode').closest('label').hidden = Boolean(host);
@@ -435,10 +445,13 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       if (value) {
         if (!searched && !pending && status !== 'unavailable') search();
         render();
-      } else if (pending && pending.kind !== 'opening') {
-        pending.operation.abort();
-        pending = undefined;
-        status = undefined;
+      } else {
+        field('send').checked = false;
+        if (pending && pending.kind !== 'opening') {
+          pending.operation.abort();
+          pending = undefined;
+          status = undefined;
+        }
       }
     },
     dispose() {

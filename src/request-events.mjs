@@ -13,6 +13,15 @@ function problem(error) {
   return { code: error.provider_error_code ?? error.code, http: error.status_code };
 }
 
+// A workspace selection or a single step.model may be an alias. Compare only
+// an explicit pair reported together, never halves from separate attempts.
+function modelPair(source) {
+  const requestedModel = source?.requested_model ?? source?.requestedModel;
+  const returnedModel = source?.returned_model ?? source?.returnedModel ?? source?.response_model ?? source?.responseModel;
+  if (typeof requestedModel === 'string' && requestedModel.trim() &&
+      typeof returnedModel === 'string' && returnedModel.trim()) return { requestedModel, returnedModel };
+}
+
 export function createRequestObserver(emit, describe, { lateAttach = false } = {}) {
   const firstByStep = new Map();
 
@@ -48,7 +57,9 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
       receipts(source, item, replay);
       if (item?.debug) {
         const paired = stepMetrics(item.debug).stream !== undefined;
-        if (paired || !debug.get(item.step_index)?.paired) debug.set(item.step_index, { payload: item.debug, paired });
+        const previous = debug.get(item.step_index);
+        const metrics = paired || !previous?.paired ? { payload: item.debug, paired } : previous;
+        debug.set(item.step_index, { ...metrics, models: modelPair(item.debug) ?? previous?.models });
       }
       if (item?.type === 'system' && item.kind === 'compaction') {
         if (typeof item.item_id === 'string') compactions.add(item.item_id);
@@ -67,6 +78,7 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
         outcome: final ? outcome : outcomes.has(step.outcome) ? step.outcome : outcome,
         reason: final ? turn.end_reason : step.finish_reason, error: final ? problem(turn.error) : undefined,
         model: typeof step.model === 'string' ? step.model : undefined, compacted: compactedSteps.has(step.index) || undefined,
+        ...(modelPair(step) ?? debug.get(step.index)?.models),
         ...stepMetrics(debug.get(step.index)?.payload, step, content.get(step.index)),
       });
     }
@@ -105,9 +117,10 @@ export function createRequestObserver(emit, describe, { lateAttach = false } = {
       if (event.type === 'turn.updated' && event.step) {
         emit({ ...source, turn: event.turn_id, kind: 'step', step, at: date(event.step.started_at),
           end: date(event.step.ended_at), outcome: outcomes.has(event.step.outcome) ? event.step.outcome : 'running',
-          reason: event.step.finish_reason, model: event.step.model, ...stepMetrics(undefined, event.step, firstByStep.get(key)) });
+          reason: event.step.finish_reason, model: event.step.model, ...modelPair(event.step),
+          ...stepMetrics(undefined, event.step, firstByStep.get(key)) });
       } else if (event.type === 'item.ended' && event.item?.debug) {
-        emit({ ...source, turn: event.turn_id, kind: 'step', step, ...stepMetrics(event.item.debug) });
+        emit({ ...source, turn: event.turn_id, kind: 'step', step, ...modelPair(event.item.debug), ...stepMetrics(event.item.debug) });
       }
     },
     delivery(sessionId, id, detail) {

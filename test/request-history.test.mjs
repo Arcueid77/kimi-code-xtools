@@ -10,6 +10,43 @@ import { formatTps, requestSpeed } from '../src/request-metrics.mjs';
 import { createTpsMeter } from '../src/tps.mjs';
 import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 import { createQuotaTracker, quotaWindows } from '../src/quota-card.mjs';
+import { observedCompactions, requestAnomalies } from '../src/diagnostic-insights.mjs';
+
+test('preserves explicit model pairs and per-turn compaction totals through capture, disk and export', async (t) => {
+  const parent = await realpath(tmpdir());
+  const base = await mkdtemp(join(parent, 'xtools-models-'));
+  t.after(async () => { if (dirname(base) === parent) await rm(base, { recursive: true }); });
+  const batch = [];
+  const observer = createRequestObserver(row => batch.push(row), () => ({ account: 'owner' }));
+  const send = event => observer.observe(JSON.stringify({ session_id: 'chat', agent_id: 'main', ...event }));
+  const step = { index: 0, model: 'label', requested_model: 'A', returned_model: 'B', response: 'private' };
+  const turn = { turn_id: 't', outcome: 'completed', steps: [step, { index: 1, model: 'C' }],
+    items: ['a', 'b', 'b'].map(item_id => ({ type: 'system', kind: 'compaction', item_id, step_index: 0 })) };
+  send({ type: 'turn.ended', turn });
+  send({ type: 'turns', turns: [turn] });
+  send({ type: 'turn.updated', turn_id: 'u', step: { index: 0, model: 'alias', returned_model: 'D' } });
+  send({ type: 'item.ended', turn_id: 'v', item: { step_index: 0, debug: {
+    requestedModel: 'E', returnedModel: 'F', body: 'private',
+  } } });
+  send({ type: 'turn.ended', turn: { turn_id: 'debug', outcome: 'completed', steps: [{ index: 0 }],
+    items: [{ step_index: 0, debug: { requested_model: 'A', response_model: 'B' } },
+      { step_index: 0, debug: { output_tokens: 42 } }] } });
+  const incomplete = batch.find(row => row.turn === 'u');
+  batch.push({ ...incomplete, requestedModel: 'different-attempt' }, { ...incomplete, returnedModel: 'D' });
+  await createRequestHistory(base).append(batch);
+  const rows = await createRequestHistory(base).read('owner');
+  assert.equal(rows.length, 5);
+  const first = rows.find(row => row.turn === 't' && row.step === 0);
+  assert.deepEqual([first.requestedModel, first.returnedModel], ['A', 'B']);
+  assert.equal(requestAnomalies(rows).get(first).includes('model'), true);
+  assert.deepEqual(filterRequests(rows, { anomaly: 'model' }).map(r => r.turn).sort(), ['debug', 't', 'v']);
+  assert.equal(observedCompactions(rows), 2);
+  assert.equal(filterRequests(rows, { anomaly: 'compact' }).length, 1);
+  const exported = JSON.parse(exportRequests([first], 'json')).records[0];
+  assert.deepEqual([exported.requestedModel, exported.returnedModel, exported.compactionCount], ['A', 'B', 2]);
+  assert.match(exportRequests([first], 'csv'), /"requestedModel","returnedModel"/);
+  assert.doesNotMatch(await readFile(join(base, 'requests.json'), 'utf8'), /private/);
+});
 
 test('quota only shows periods returned by the active managed account', () => {
   const quota = quotaWindows({ kind: 'ok', quota: { usages: { limit5h: { usedRatio: 0.25 }, monthTotal: { usedRatio: 1.07 } } } });
