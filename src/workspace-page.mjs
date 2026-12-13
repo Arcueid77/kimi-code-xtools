@@ -1,7 +1,7 @@
 const viewKey = 'kimi-code-xtools.workspace-view';
 const guideKey = 'kimi-code-xtools.quick-start-collapsed';
 import { createFeaturePage } from './feature-page.mjs';
-import { formatMeasuredTps, generationSpeedUnavailable } from './tps.mjs';
+import { formatGenerationRate, generationRate } from './tps.mjs';
 import { timingLabel } from './request-page.mjs';
 import { snippetReplacementLabel } from './prompt-snippets.mjs';
 
@@ -268,7 +268,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                   <table>
                     <caption data-copy="metricHistory"></caption>
                     <thead><tr>
-                      <th data-copy="timestamp"></th><th>TPS</th><th data-copy="firstToken"></th>
+                      <th data-copy="timestamp"></th><th data-copy="speed"></th><th data-copy="firstToken"></th>
                       <th data-copy="cacheHit"></th><th data-copy="outputTokens"></th>
                     </tr></thead><tbody></tbody>
                   </table>
@@ -633,7 +633,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       const first = sample.firstTokenMs === undefined ? '—' :
         `${sample.firstTokenEstimated ? '≈ ' : ''}${Math.round(sample.firstTokenMs)} ms · ${timingLabel(sample.firstKind, locale) ?? ''}`;
       const cache = sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`;
-      const speed = sample.tps === undefined ? generationSpeedUnavailable(locale) : formatMeasuredTps(sample.tps);
+      const speed = formatGenerationRate(generationRate(sample), locale);
       for (const value of [at, speed, first, cache, String(sample.tokens ?? '—')]) {
         const cell = document.createElement('td');
         setText(cell, value);

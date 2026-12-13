@@ -1,4 +1,4 @@
-import { createTpsMeter, formatMeasuredTps, generationSpeedUnavailable, observeKapSocket } from './tps.mjs';
+import { createTpsMeter, formatGenerationRate, generationRate, observeKapSocket } from './tps.mjs';
 import { findStandaloneWorkspace, hasStandaloneDefaultName, isRemoteStandaloneWorkspace, openStandaloneSession, standaloneRoot } from './workspace.mjs';
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
@@ -64,8 +64,11 @@ const copy = {
     liveSpeed: '实时估算', waitingForStream: '正在等待足够的流式输出…',
     liveDetail: '根据收到的回答和思考文本估算。',
     previous: '上一请求', previousSpeed: '上一请求生成速度',
-    measurement: (ms) => `从首字到请求结束用时 ${(ms / 1_000).toFixed(2)} 秒。`,
-    unmeasuredDetail: '实测速率需要成功完成的连续流式请求，且至少输出 100 Token。',
+    measured: (seconds) => `从首字到请求结束用时 ${seconds} 秒。`,
+    recorded: (seconds) => `Kimi 记录的流式耗时为 ${seconds} 秒，已核对本次请求的内容时间。`,
+    stream: (seconds) => `根据连续输出估算，首段至结束用时 ${seconds} 秒。`,
+    average: (seconds) => `全程均速按本次输出 Token 除以步骤总耗时 ${seconds} 秒计算，包含首字等待。`,
+    unsuccessful: '请求失败或中断，未计算速度。', noOutput: '缺少有效的输出 Token 数。', noTime: '缺少本次请求的完整计时。',
   },
   en: {
     noProject: 'No project', chooseProject: 'Select project', addProject: 'New project',
@@ -75,10 +78,48 @@ const copy = {
     liveSpeed: 'Live estimate', waitingForStream: 'Waiting for enough streaming output…',
     liveDetail: 'Estimated from streamed answers and reasoning text.',
     previous: 'Previous request', previousSpeed: 'Previous request speed',
-    measurement: (ms) => `${(ms / 1_000).toFixed(2)} seconds from first output to request end.`,
-    unmeasuredDetail: 'Measured speed requires a successful continuous stream with at least 100 output tokens.',
+    measured: (seconds) => `${seconds} seconds from first output to request end.`,
+    recorded: (seconds) => `Kimi recorded ${seconds} seconds of streaming, verified against this request’s content timestamps.`,
+    stream: (seconds) => `Estimated from continuous output over ${seconds} seconds, starting with the first chunk.`,
+    average: (seconds) => `Average over the full ${seconds}-second step, including the wait for the first token.`,
+    unsuccessful: 'The request failed or was interrupted.', noOutput: 'No valid output token count.', noTime: 'This request has incomplete timing data.',
   },
 };
+
+export function generationReadout(meter, id, locale, active = false) {
+  const labels = copy[locale];
+  const history = meter?.history(id) ?? [];
+  const sample = history[0];
+  const live = meter?.live(id);
+  const generating = live !== undefined || meter?.running(id) || active;
+  const empty = { badge: '— TPS', speedLabel: labels.speed, firstToken: '—', cacheHit: '—', tokens: '—', history };
+  if (live?.tps !== undefined) {
+    const badge = `≈ ${formatTps(live.tps, locale)} TPS`;
+    return { ...empty, badge, speed: `${badge} · ${labels.liveSpeed}`, detail: labels.liveDetail, sampleDetail: labels.liveDetail };
+  }
+  const rate = generationRate(sample);
+  if (generating && !rate) {
+    return { ...empty, speed: labels.waitingForStream, detail: labels.waitingForStream };
+  }
+  if (!sample) return { ...empty, speed: `— · ${missingStreamingTiming(locale)}`, detail: labels.waiting };
+  const speed = formatGenerationRate(rate, locale);
+  const sampleDetail = rate ? labels[rate.kind]((rate.ms / 1_000).toFixed(2))
+    : sample.unsuccessful ? labels.unsuccessful : sample.tokens > 0 ? labels.noTime : labels.noOutput;
+  const ms = sample.firstTokenMs;
+  const latency = ms === undefined ? '—' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(2)} s`;
+  return {
+    badge: generating ? `${labels.previous} · ${speed}` : speed,
+    speedLabel: generating ? labels.previousSpeed : labels.speed,
+    speed,
+    sampleDetail,
+    detail: sampleDetail,
+    firstToken: ms !== undefined && sample.firstTokenEstimated ? `≈ ${latency}` : latency,
+    firstTokenLabel: timingLabel(sample.firstKind, locale),
+    cacheHit: sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`,
+    tokens: sample.tokens === undefined ? '—' : new Intl.NumberFormat(locale).format(sample.tokens),
+    history,
+  };
+}
 
 export function prepareRemoteStartup(window, initial) {
   const url = new URL(window.location.href);
@@ -586,40 +627,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
 
   function readout() {
     const id = activeSession();
-    const history = meter?.history(id) ?? [];
-    const locale = language();
-    const labels = copy[locale];
-    const live = meter?.live(id);
-    const sample = meter?.sample(id);
     const active = store('kimi.sessions')?.sessions?.find((entry) => entry.id === id);
-    const generating = live !== undefined || meter?.running(id) || active?.activity === 'turn' ||
-      (id && store('kimi.sessionViews')?.isMainTurnActive?.(id, active?.mainTurnActive)) || active?.mainTurnActive;
-    const empty = { badge: '— TPS', speedLabel: labels.speed, firstToken: '—', cacheHit: '—', tokens: '—', history };
-    if (live?.tps !== undefined) {
-      const badge = `≈ ${formatTps(live.tps, locale)} TPS`;
-      return { ...empty, badge, speed: `${badge} · ${labels.liveSpeed}`, detail: labels.liveDetail, sampleDetail: labels.liveDetail };
-    }
-    if (generating && sample?.tps === undefined) {
-      return { ...empty, speed: labels.waitingForStream, detail: labels.waitingForStream };
-    }
-    if (!sample) return { ...empty, speed: `— · ${missingStreamingTiming(locale)}`, detail: labels.waiting };
-    const measured = sample.tps !== undefined;
-    const speed = measured ? `${formatMeasuredTps(sample.tps)} TPS` : generationSpeedUnavailable(locale);
-    const sampleDetail = measured ? labels.measurement(sample.streamMs) : labels.unmeasuredDetail;
-    const ms = sample.firstTokenMs;
-    const latency = ms === undefined ? '—' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(2)} s`;
-    return {
-      badge: generating ? `${labels.previous} · ${speed}` : speed,
-      speedLabel: generating ? labels.previousSpeed : labels.speed,
-      speed,
-      sampleDetail,
-      detail: sampleDetail,
-      firstToken: ms !== undefined && sample.firstTokenEstimated ? `≈ ${latency}` : latency,
-      firstTokenLabel: timingLabel(sample.firstKind, locale),
-      cacheHit: sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`,
-      tokens: sample.tokens === undefined ? '—' : new Intl.NumberFormat(locale).format(sample.tokens),
-      history,
-    };
+    const generating = active?.activity === 'turn' || active?.mainTurnActive ||
+      (id && store('kimi.sessionViews')?.isMainTurnActive?.(id, active?.mainTurnActive));
+    return generationReadout(meter, id, language(), generating);
   }
 
   function refreshSpeedBadges() {

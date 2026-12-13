@@ -39,7 +39,7 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
   <tr>
     <td width="50%" valign="top">
       <strong>Generation speed and prompt snippets</strong><br>
-      See estimated TPS while a reply streams. After it finishes, hover for measured TPS, first response, and cache hit rate. Insert reusable prompts next to the composer.<br>
+      See estimated TPS while a reply streams. Hover to check how speed was calculated, time to first token, and cache hit rate. Insert reusable prompts next to the composer.<br>
       <a href="docs/images/composer-tps-prompts.png"><img src="docs/images/composer-tps-prompts.png" alt="Generation metrics popover and prompt snippet entry in the composer" width="520"></a>
     </td>
     <td width="50%" valign="top">
@@ -91,7 +91,9 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
 
 Confirm turn rewind in an idle local chat to remove the selected turn and the history after it. Handle file changes separately. Outbound notifications use anonymous status summaries. WebDAV sync includes portable settings, simple SSH aliases, and bookmark anchors. Outbound credentials use Windows DPAPI, macOS Keychain, or Linux Secret Service. [Feature controls and limits](docs/feature-management.md)
 
-During generation, the badge shows a live `≈ TPS` estimate from successive answer and reasoning chunks. While waiting for enough output, a speed carried over from the preceding request is labeled **Previous request**. Measured TPS divides output tokens by the time from first output to request end. It requires at least 100 output tokens and a verified complete stream for that request. Batch results show **Generation speed unavailable** and retain any known output tokens, first response, and cache hit rate in the tooltip.
+During generation, the badge estimates `≈ TPS` from successive reasoning and answer chunks. A value carried over while waiting for output is labeled **Previous request**. After completion, XTools checks the streaming time against the same request’s output, including recorded timestamps for local history. If a complete stream was observed without API timing, the badge keeps an estimate.
+
+When local or remote output arrives in batches, **≈ 57.1 TPS · Avg** means output tokens divided by the full model step duration, including the wait for the first token. Hover to see the timing basis, first response, and cache hit rate. Failed or interrupted requests and incomplete samples show **Generation speed unavailable**.
 
 Request history retains up to 5,000 records from the past 30 days. Totals show known tokens and the number of samples with complete fields. First response from call start, first response from send time, and estimates each have their own timing basis. API-timed TPS uses the streaming time reported for a request, even for short replies. Model comparison requires an explicit requested and returned model pair from the same source.
 

@@ -60,6 +60,33 @@ test('retains output and first response independently and rejects paths outside 
   assert.equal(await readSessionTiming(home, { ...selection, workspace: 'wm_link' }), null);
 });
 
+test('only complete same-request main-agent content timing corroborates a local historical reply', async (context) => {
+  const { home, wire } = await fixture(context);
+  const line = (time, fields) => JSON.stringify({ type: 'context.append_loop_event', agentId: 'main', time,
+    event: { turnId: 9, step: selection.step, ...fields } }) + '\n';
+  const begin = line(1_000, { type: 'step.begin', uuid: selection.request });
+  const part = { type: 'content.part', stepUuid: selection.request };
+  const first = { ...part, block: 0, startedAt: 1_110, durationMs: 800, part: { type: 'think', think: 'fixture' } };
+  const last = { ...part, block: 1, startedAt: 1_910, durationMs: 1_200, part: { type: 'text', text: 'private' } };
+  const end = line(3_125, { type: 'step.end', uuid: selection.request, finishReason: 'end_turn',
+    usage: { output: 100 }, llmStreamDurationMs: 2_000, llmFirstTokenLatencyMs: 110 });
+  const blocks = (a, b) => line(1_910, a) + line(3_110, b);
+  for (const body of [blocks(first, last), line(3_110, { ...last, block: 0, startedAt: 1_110, durationMs: 2_000 }),
+    blocks({ ...first, durationMs: 0, part: { type: 'think', think: '' } }, { ...last, startedAt: 1_110, durationMs: 2_000 })]) {
+    await writeFile(wire, begin + body + end);
+    assert.deepEqual(await readSessionTiming(home, selection), { ...timing, contentSpanMs: 2_000 });
+  }
+  for (const malformed of [line(3_110, last), blocks({ ...first, stepUuid: other }, last),
+    blocks(first, { ...last, turnId: 8 }), blocks(first, { ...last, block: 2 }),
+    blocks(first, { ...last, startedAt: 1_120, durationMs: 1_990 }), blocks(first, { ...last, durationMs: 100 }),
+    blocks(first, { ...last, part: { type: 'tool_call' } }), blocks({ ...first, durationMs: 200 }, last)]) {
+    await writeFile(wire, begin + malformed + end);
+    assert.deepEqual(await readSessionTiming(home, selection), timing);
+  }
+  await writeFile(wire, begin + 'x'.repeat(530_000) + '\n' + blocks(first, last) + end);
+  assert.deepEqual(await readSessionTiming(home, selection), timing);
+});
+
 test('returns short receipt intervals as unverified candidates with their original output and first response', async (context) => {
   const { home, wire } = await fixture(context);
   for (const [output, receivedStreamMs] of [[516, 202], [497, 76]]) {

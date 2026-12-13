@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTpsMeter, formatMeasuredTps, observeKapSocket } from '../src/tps.mjs';
+import { createTpsMeter, formatMeasuredTps, generationRate, observeKapSocket } from '../src/tps.mjs';
+import { generationReadout } from '../src/feature-runtime.mjs';
 
 const firstRequest = '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea';
 const secondRequest = 'ef095139-2be7-449d-be58-3ccc1ee9cb52';
@@ -42,6 +43,86 @@ function completed({ sessionId = 'a', agent = 'main', turn = 'turn-a', itemId = 
       debug: { usage: { output, ...input }, timing: { stream_ms: stream, first_token_ms: firstTokenMs } } },
   };
 }
+
+function replay(meter, session, output, total, first, fields = {}) {
+  const step = { index: 1, started_at: timeAt(0), ended_at: timeAt(total), outcome: 'completed',
+    usage: { output, input_other: 60, input_cache_creation: 0, input_cache_read: 40 }, ...fields };
+  meter.observe(JSON.stringify({ type: 'turns', session_id: session, agent_id: 'main',
+    turns: [{ turn_id: 'turn-1', status: 'ended', started_at: timeAt(-30_000), ended_at: timeAt(total + 500),
+      steps: [step], items: [{ item_id: firstRequest + ':0', type: 'reasoning', step_index: 1, created_at: timeAt(first) },
+        { item_id: firstRequest + ':1', type: 'assistant_message', step_index: 1, created_at: timeAt(first + 10) }] }] }));
+}
+
+test('a local history lookup requires the same output and a matching recorded span before upgrading the average', () => {
+  const meter = createTpsMeter(() => {});
+  replay(meter, 'local', 2_203, 93_697, 12_078);
+  const debug = { usage: { output: 2_203 }, timing: { first_token_ms: 12_044 }, receivedStreamMs: 81_605 };
+  for (const bad of [debug, { ...debug, contentSpanMs: 2_000 },
+    { ...debug, contentSpanMs: 81_607, usage: { output: 2_204 } }]) {
+    meter.applyTiming('local', firstRequest, bad);
+    assert.deepEqual(generationRate(meter.sample('local')), { kind: 'average', tps: 2_203 / 93_697 * 1_000, ms: 93_697 });
+  }
+  meter.applyTiming('local', firstRequest, { ...debug, contentSpanMs: 81_607 });
+  replay(meter, 'local', 2_203, 93_697, 12_078);
+  const view = generationReadout(meter, 'local', 'zh');
+  assert.equal(view.badge, '27 TPS');
+  assert.equal(view.speed, view.badge);
+  assert.equal(view.speedLabel, '生成速度');
+  assert.equal(view.firstToken, '12.04 s');
+  assert.equal(view.cacheHit, '40.0%');
+  assert.equal(view.tokens, '2,203');
+  assert.match(view.sampleDetail, /Kimi.*81\.61/);
+  assert.equal(generationRate(view.history[0]).kind, 'recorded');
+});
+
+test('remote history with batched output uses only the same step average, including first-token wait', () => {
+  const meter = createTpsMeter(() => {});
+  replay(meter, 'remote-a', 1_297, 24_781, 24_584);
+  replay(meter, 'remote-b', 1_316, 23_032, 22_844);
+  const view = generationReadout(meter, 'remote-b', 'zh');
+  assert.equal(view.badge, '≈ 57.1 TPS · 均速');
+  assert.equal(view.speed, view.badge);
+  assert.equal(view.firstToken, '≈ 22.84 s');
+  assert.equal(view.tokens, '1,316');
+  assert.match(view.detail, /23\.03.*首字等待/);
+  assert.equal(view.history[0].tps, undefined);
+  const en = generationReadout(meter, 'remote-a', 'en');
+  assert.equal(en.badge, '≈ 52.3 TPS · Avg');
+  assert.match(en.detail, /24\.78.*first token/);
+  assert.equal(generationReadout(meter, 'other', 'zh').badge, '— TPS');
+  const waiting = generationReadout(meter, 'remote-b', 'zh', true);
+  assert.equal(waiting.badge, '上一请求 · ' + view.badge);
+  assert.equal(waiting.speedLabel, '上一请求生成速度');
+  assert.equal(waiting.speed, view.speed);
+});
+
+test('missing debug timing keeps a completed stream estimate only for complete continuous observations', () => {
+  for (const [options, kind] of [[{}, 'stream'], [{ arrived: () => 2_250 }, 'average'],
+    [{ omitFirstDelta: true }, 'average'], [{ tools: true }, 'average']]) {
+    let now = 0;
+    const meter = createTpsMeter(() => {}, { clock: () => now });
+    streamingFixture(meter, (time) => { now = time; }).emit(options);
+    replay(meter, 'a', 100, 2_220, 100);
+    const sample = meter.sample('a');
+    assert.equal(sample.tps, undefined);
+    assert.equal(generationRate(sample).kind, kind);
+    const view = generationReadout(meter, 'a', 'zh');
+    assert.equal(view.speed, kind === 'stream' ? '≈ 47.2 TPS' : '≈ 45 TPS · 均速');
+    assert.equal(view.badge, view.speed);
+    assert.equal(view.cacheHit, '40.0%');
+  }
+});
+
+test('averages reject invalid counts and timing, missing step boundaries and unsuccessful replies', () => {
+  for (const fields of [{ started_at: undefined }, { ended_at: undefined }, { started_at: timeAt(2_000) },
+    { ended_at: timeAt(0) }, { usage: { output: 0 } }, { usage: { output: 0.5 } }, { usage: { output: 20_001 } },
+    { outcome: 'failed' }, { outcome: 'interrupted' }]) {
+    const meter = createTpsMeter(() => {});
+    replay(meter, 's', 100, 2_000, 100, fields);
+    assert.equal(generationRate(meter.sample('s')), undefined);
+    assert.equal(generationReadout(meter, 's', 'zh').badge, '生成速度不可测');
+  }
+});
 
 test('isolates histories, excludes subagent samples and removes deleted turns', () => {
   const meter = createTpsMeter(() => {});
@@ -101,6 +182,7 @@ test('updates the live estimate from fresh deltas and drops it at the end of the
   delta(900, 'x'.repeat(4_000), { field: 'output' });
   delta(1_000, 'x'.repeat(20));
   assert.equal(meter.live('a').tps, 20);
+  assert.equal(generationReadout(meter, 'a', 'zh').badge, '≈ 20 TPS');
   delta(1_250, 'x'.repeat(80));
   assert.equal(meter.live('a').tps, 32);
   assert.equal(meter.live('b'), undefined);
@@ -159,6 +241,7 @@ test('preserves ordinary KAP output, first response and cache without a corrobor
   assert.equal(meter.sample('a').firstTokenMs, 400);
   assert.equal(meter.sample('a').firstTokenEstimated, true);
   assert.equal(meter.sample('a').cacheHitRate, 60);
+  assert.equal(generationReadout(meter, 'a', 'en').badge, '≈ 32.1 TPS · Avg');
   meter.observe(JSON.stringify(completed({ time: '2026-12-04T00:00:02Z' })));
   assert.equal(meter.sample('a').tps, undefined);
   assert.equal(meter.sample('a').firstTokenMs, 400);
@@ -177,6 +260,7 @@ test('never combines output and timing from separate debug items for the same st
   for (const event of [output, timing]) meter.observe(JSON.stringify(event));
   assert.equal(meter.sample('a').tokens, 1190);
   assert.equal(meter.sample('a').tps, undefined);
+  assert.equal(generationRate(meter.sample('a')), undefined);
   meter.clear();
   meter.observe(JSON.stringify({ type: 'turns', session_id: 'a', agent_id: 'main',
     turns: [{ turn_id: 'turn-a', items: [output.item, timing.item] }] }));
@@ -206,6 +290,8 @@ test('a local timing lookup only fills the current matching request in its own s
   assert.equal(meter.sample('a').tps, undefined);
   meter.applyTiming('a', firstRequest, measured);
   assert.equal(meter.sample('a').tps, 50);
+  assert.equal(generationReadout(meter, 'a', 'zh').badge, '50 TPS');
+  assert.equal(generationRate(meter.sample('a')).kind, 'measured');
   assert.equal(meter.sample('a').cacheHitRate, 40);
   assert.equal(meter.sample('a').firstTokenMs, 110);
   streamingFixture(meter, setClock, { request: secondRequest, turn: 'turn-2' }).emit();
@@ -232,6 +318,10 @@ test('does not turn nearly simultaneous reasoning and answer batches into measur
     assert.equal(meter.sample('a').tps, undefined);
     assert.equal(meter.sample('a').tokens, output);
     assert.equal(meter.sample('a').firstTokenMs, 930);
+    assert.deepEqual(generationRate(meter.sample('a')), {
+      kind: 'average', tps: output / (930 + receivedStreamMs) * 1_000, ms: 930 + receivedStreamMs,
+    });
+    assert.match(generationReadout(meter, 'a', 'zh').badge, /^≈ .* TPS · 均速$/);
     assert.equal(meter.running('a'), false);
   }
 });
@@ -291,6 +381,7 @@ test('keeps counts and first response but removes speed when the same request fa
     meter.applyTiming('a', firstRequest, debug);
     assert.equal(meter.sample('a').tps, undefined);
     assert.equal(meter.sample('a').streamMs, undefined);
+    assert.equal(generationRate(meter.sample('a')), undefined);
     assert.equal(meter.sample('a').tokens, 100);
     assert.equal(meter.sample('a').firstTokenMs, 100);
   }

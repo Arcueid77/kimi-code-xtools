@@ -1,5 +1,5 @@
 import { createPatchManager } from './patch-manager.mjs';
-import { firstResponse, inputTokens, outputSpeed, stepMetrics, timestamp, unsuccessfulRequest } from './request-metrics.mjs';
+import { firstResponse, formatTps, inputTokens, outputSpeed, stepMetrics, timestamp, unsuccessfulRequest } from './request-metrics.mjs';
 
 const meterEvents = new Set(['turns', 'item.started', 'item.ended', 'item.delta', 'item.removed',
   'turn.started', 'turn.updated', 'turn.ended', 'turns.removed']);
@@ -39,6 +39,25 @@ export function formatMeasuredTps(tps) {
   return tps >= 1 ? String(Math.round(tps)) : tps.toFixed(1);
 }
 
+// Keep the displayed fallback separate from measured TPS and API timing trends.
+export function generationRate(sample) {
+  if (!sample || sample.unsuccessful) return;
+  if (sample.tps !== undefined) return {
+    kind: sample.recorded ? 'recorded' : 'measured', tps: sample.tps, ms: sample.streamMs,
+  };
+  if (!Number.isSafeInteger(sample.tokens)) return;
+  const ms = sample.estimatedMs ?? sample.stepMs ?? sample.attemptMs;
+  const tps = outputSpeed(sample.tokens, ms);
+  if (tps !== undefined && tps <= maxMeasuredTps) return { kind: sample.estimatedMs ? 'stream' : 'average', tps, ms };
+}
+
+export function formatGenerationRate(rate, locale) {
+  if (!rate) return generationSpeedUnavailable(locale);
+  if (rate.kind === 'measured' || rate.kind === 'recorded') return formatMeasuredTps(rate.tps) + ' TPS';
+  const suffix = rate.kind === 'average' ? (locale === 'zh' ? ' · 均速' : ' · Avg') : '';
+  return '≈ ' + formatTps(rate.tps, locale) + ' TPS' + suffix;
+}
+
 function recordChunkTime(series, at, receivedAt) {
   if (at === undefined || at < series.lastAt || receivedAt < series.receivedAt) return false;
   if (series.firstAt === undefined) {
@@ -62,26 +81,36 @@ function streamSpan(series) {
   if (series.points >= minStreamPoints && Math.min(emitted, received) >= minStreamSample) return { emitted, received };
 }
 
-function corroboratesInterval(observation, duration) {
+function completeSpan(observation) {
   if (!observation || observation.invalid || !observation.items.size ||
       [...observation.items.values()].some((item) => !item.ended) ||
-      observation.largestChunk * 2 > observation.textLength) return false;
-  const span = streamSpan(observation);
-  // The reported duration includes the final response frame. Allow delivery jitter,
-  // but require both clocks to agree with the interval of the complete text stream.
-  const tolerance = Math.max(100, Math.min(750, duration * 0.2));
-  return Boolean(span && Math.abs(span.emitted - duration) <= tolerance && Math.abs(span.received - duration) <= tolerance);
+      observation.largestChunk * 2 > observation.textLength) return;
+  return streamSpan(observation);
 }
 
-function makeSample(turnId, stepIndex, at, metrics, requestId, unsuccessful = false) {
+function agreesWithDuration(span, duration) {
+  // The duration also includes the final response frame. Allow delivery jitter.
+  const tolerance = Math.max(100, Math.min(750, duration * 0.2));
+  return Math.abs(span - duration) <= tolerance;
+}
+
+function corroboratesInterval(span, duration) {
+  return span && agreesWithDuration(span.emitted, duration) && agreesWithDuration(span.received, duration);
+}
+
+function makeSample(turnId, stepIndex, at, metrics, requestId, unsuccessful = false, step) {
   if (typeof turnId !== 'string' || !Number.isInteger(stepIndex)) return null;
   const { usage, stream, first, sentFirst } = metrics;
   const tokens = stream?.output ?? usage.output;
   const response = firstResponse(metrics);
   const cache = cacheHitRate(usage);
   if (tokens === undefined && !response && cache === undefined && !unsuccessful) return null;
+  // Take both endpoints and the count from one step. A turn can include many
+  // requests and tool executions, so its timestamps are never a substitute.
+  const duration = timestamp(step?.ended_at) - timestamp(step?.started_at);
   return {
     turnId, stepIndex, at, requestId, tokens, receivedStreamMs: stream?.value, unsuccessful,
+    stepMs: duration > 0 && tokens > 0 ? duration : undefined, attemptMs: metrics.attempt?.value,
     first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated, firstKind: response?.kind,
     cacheHitRate: cache,
   };
@@ -113,7 +142,7 @@ function* samplesInTurn(turn) {
   for (const step of steps) {
     const at = timestamp(step.ended_at ?? turn.ended_at);
     if (at !== undefined) yield makeSample(turn.turn_id, step.index, at, stepMetrics(undefined, step, starts.get(step.index)),
-      requests.get(step.index), unsuccessfulRequest(step));
+      requests.get(step.index), unsuccessfulRequest(step) || (step === steps.at(-1) && unsuccessfulRequest(turn)), step);
   }
 }
 
@@ -209,17 +238,27 @@ export function createTpsMeter(onChange, { clock = () => performance.now() } = {
       event.item_id, event.delta, timestamp(event.event_created_at));
   }
 
-  function record(sessionId, sample, replay = false) {
+  function record(sessionId, sample, replay = false, contentSpanMs) {
     if (!sample) return;
     const { receivedStreamMs, ...values } = sample;
     const step = observedSteps.get(stepKey(sessionId, sample.turnId, sample.stepIndex));
     const observation = sample.requestId && step?.requestId === sample.requestId ? step.stream : undefined;
+    const span = completeSpan(observation);
+    const recorded = !observation && !step?.hasTool && Number.isFinite(contentSpanMs) && contentSpanMs >= minStreamSample &&
+      receivedStreamMs >= minStreamSample && agreesWithDuration(contentSpanMs, receivedStreamMs);
     // KAP already measures from first output to response end (total latency minus TTFT).
     const speed = outputSpeed(values.tokens, receivedStreamMs);
     const measured = !replay && !values.unsuccessful && values.firstTokenEstimated === false &&
       Number.isSafeInteger(values.tokens) && values.tokens >= minMeasuredOutput &&
-      receivedStreamMs >= minMeasuredDurationMs && speed <= maxMeasuredTps && corroboratesInterval(observation, receivedStreamMs);
-    sample = { ...values, streamMs: measured ? receivedStreamMs : undefined, tps: measured ? speed : undefined };
+      receivedStreamMs >= minMeasuredDurationMs && speed <= maxMeasuredTps &&
+      (recorded || corroboratesInterval(span, receivedStreamMs));
+    // Ordinary remote KAP frames omit debug timing. Keep a distinct estimate
+    // only when both clocks saw the complete stream for this request.
+    const elapsed = sample.at - observation?.firstAt;
+    const estimatedMs = !replay && !values.unsuccessful && values.stepMs >= elapsed &&
+      corroboratesInterval(span, elapsed) && outputSpeed(values.tokens, elapsed) <= maxMeasuredTps ? elapsed : undefined;
+    sample = { ...values, streamMs: measured ? receivedStreamMs : undefined, tps: measured ? speed : undefined,
+      recorded: measured && recorded, estimatedMs };
     const history = samples.get(sessionId) ?? [];
     const index = history.findIndex((known) => known.turnId === sample.turnId && known.stepIndex === sample.stepIndex);
     if (index !== -1) {
@@ -229,7 +268,8 @@ export function createTpsMeter(onChange, { clock = () => performance.now() } = {
         history[index] = sample;
       } else {
         const conflictingOutput = sample.tokens !== undefined && previous.tokens !== undefined && sample.tokens !== previous.tokens;
-        const preferred = sample.tps !== undefined || previous.tps === undefined || conflictingOutput || observation?.invalid ? sample : previous;
+        const invalidated = conflictingOutput || observation?.invalid;
+        const preferred = sample.tps !== undefined || previous.tps === undefined || invalidated ? sample : previous;
         const other = preferred === previous ? sample : previous;
         const first = other.first && (!preferred.first || (preferred.first.estimated && !other.first.estimated))
           ? other.first : preferred.first;
@@ -240,7 +280,10 @@ export function createTpsMeter(onChange, { clock = () => performance.now() } = {
           requestId: preferred.requestId ?? other.requestId, tokens: preferred.tokens ?? other.tokens,
           first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated,
           firstKind: response?.kind, cacheHitRate: preferred.cacheHitRate ?? other.cacheHitRate, unsuccessful,
-          ...(unsuccessful ? { streamMs: undefined, tps: undefined } : {}) };
+          stepMs: sample.stepMs ?? (conflictingOutput ? undefined : previous.stepMs),
+          attemptMs: sample.attemptMs ?? (conflictingOutput ? undefined : previous.attemptMs),
+          estimatedMs: unsuccessful ? undefined : sample.estimatedMs ?? (invalidated ? undefined : previous.estimatedMs),
+          ...(unsuccessful ? { streamMs: undefined, tps: undefined, recorded: false } : {}) };
         if (JSON.stringify(merged) === JSON.stringify(previous)) return;
         history[index] = merged;
       }
@@ -302,7 +345,7 @@ export function createTpsMeter(onChange, { clock = () => performance.now() } = {
         timing: { ...debug?.timing, stream_ms: debug?.receivedStreamMs ?? debug?.timing?.stream_ms } });
       if (sample.tokens !== undefined && metrics.usage.output !== undefined && sample.tokens !== metrics.usage.output) return;
       record(sessionId, makeSample(sample.turnId, sample.stepIndex, sample.at, metrics, requestId,
-        debug?.unsuccessful === true || unsuccessfulRequest(debug)));
+        debug?.unsuccessful === true || unsuccessfulRequest(debug)), false, debug?.contentSpanMs);
     },
     observe(message) {
       if (typeof message !== 'string' || !typeHint.test(message)) return;
@@ -354,7 +397,7 @@ export function createTpsMeter(onChange, { clock = () => performance.now() } = {
         const key = stepKey(sessionId, event.turn_id, event.step.index);
         const step = observedSteps.get(key);
         record(sessionId, makeSample(event.turn_id, event.step.index, at,
-          stepMetrics(undefined, event.step, step?.first), step?.requestId, unsuccessfulRequest(event.step)));
+          stepMetrics(undefined, event.step, step?.first), step?.requestId, unsuccessfulRequest(event.step), event.step));
       } else if (event.type === 'turn.ended' && event.turn) {
         endLive(sessionId, event.turn.turn_id);
         for (const sample of samplesInTurn(event.turn)) record(sessionId, sample);
