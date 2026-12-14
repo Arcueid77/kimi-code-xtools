@@ -24,12 +24,71 @@ async function portableLaunch({ app, bundle }) {
   await verifyPortableEntry(installation);
   const [entry, actualBundle] = await Promise.all([realpath(launcherScript), realpath(bundle)]);
   if (!(await stat(actualBundle)).isFile()) return null;
-  // WScript.Shell reads back at most 1,023 argument characters. Pass the
-  // paths directly to Node and leave an existing shortcut intact if too long.
+  // Keep the arguments readable by WScript.Shell as well as the Windows shell.
   const args = windowsShortcutArguments([entry, '--login', '--bundle', actualBundle, '--app', installation.file]);
   if (args.length > 1_023) return null;
   return { file: process.execPath, args, icon: installation.file, minimized: true };
 }
+
+// WScript.Shell can reject paths outside the machine's ANSI code page.
+// Use the Unicode shell link interface, without resolving or launching a target.
+const shellLink = `
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+[ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IShellLinkW {
+    void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, IntPtr data, int flags);
+    void GetIDList(out IntPtr id);
+    void SetIDList(IntPtr id);
+    void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size);
+    void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+    void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size);
+    void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+    void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int size);
+    void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+    void GetHotkey(out short key);
+    void SetHotkey(short key);
+    void GetShowCmd(out int cmd);
+    void SetShowCmd(int cmd);
+    void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, out int index);
+    void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+    void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, int reserved);
+    void Resolve(IntPtr window, int flags);
+    void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+}
+
+public class LoginLink {
+    public string TargetPath, Arguments, Description;
+    static IShellLinkW Create() {
+        return (IShellLinkW)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+    }
+    public static LoginLink Read(string path) {
+        var link = Create();
+        ((IPersistFile)link).Load(path, 0);
+        var target = new StringBuilder(32768);
+        var args = new StringBuilder(32768);
+        var mark = new StringBuilder(1024);
+        link.GetPath(target, target.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH
+        link.GetArguments(args, args.Capacity);
+        link.GetDescription(mark, mark.Capacity);
+        return new LoginLink { TargetPath = target.ToString(), Arguments = args.ToString(), Description = mark.ToString() };
+    }
+    public static void Write(string path, string target, string args, string mark, string icon, int window) {
+        var link = Create();
+        link.SetPath(target);
+        link.SetArguments(args);
+        link.SetDescription(mark);
+        link.SetIconLocation(icon, 0);
+        link.SetShowCmd(window);
+        ((IPersistFile)link).Save(path, true);
+    }
+}
+'@
+`;
 
 async function loginShortcut(shell, action, portable, launch) {
   const { stdout } = await shell(`
@@ -40,15 +99,21 @@ async function loginShortcut(shell, action, portable, launch) {
     $mark = $env:XTOOLS_LOGIN_MARK
     $target = $env:XTOOLS_LOGIN_TARGET
     $arguments = [string]$env:XTOOLS_LOGIN_ARGUMENTS
-    $shell = New-Object -ComObject WScript.Shell
     $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     $entry = $null
+    if ($item -or $action -eq 'enable') {
+      ${shellLink}
+    }
     if ($item) {
       if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         [Console]::Write('conflict')
         return
       }
-      $entry = $shell.CreateShortcut($path)
+      try { $entry = [LoginLink]::Read($path) }
+      catch {
+        [Console]::Write('conflict')
+        return
+      }
       if ($entry.Description -cne $mark -and $entry.Description -cne $env:XTOOLS_LOGIN_OTHER_MARK) {
         [Console]::Write('conflict')
         return
@@ -61,15 +126,9 @@ async function loginShortcut(shell, action, portable, launch) {
     if ($action -eq 'enable') {
       if (!(Matches-Launch $entry)) {
         [IO.Directory]::CreateDirectory($folder) | Out-Null
-        $entry = $shell.CreateShortcut($path)
-        $entry.TargetPath = $target
-        $entry.Arguments = $arguments
-        $entry.Description = $mark
-        $entry.IconLocation = $env:XTOOLS_LOGIN_ICON + ',0'
-        $entry.WindowStyle = [int]$env:XTOOLS_LOGIN_WINDOW
-        $entry.Save()
+        [LoginLink]::Write($path, $target, $arguments, $mark, $env:XTOOLS_LOGIN_ICON, [int]$env:XTOOLS_LOGIN_WINDOW)
       }
-      if (!(Test-Path -LiteralPath $path -PathType Leaf) -or !(Matches-Launch ($shell.CreateShortcut($path)))) {
+      if (!(Test-Path -LiteralPath $path -PathType Leaf) -or !(Matches-Launch ([LoginLink]::Read($path)))) {
         throw 'Could not verify the login shortcut.'
       }
       [Console]::Write('on')

@@ -129,7 +129,8 @@ async function fixture(context) {
     }
     for (const child of children) if (child.exitCode === null) child.kill();
     const checked = await realpath(directory);
-    if (checked === directory) await rm(checked, { recursive: true, force: true });
+    // Windows can still hold bridge.pid briefly after the helper stops responding.
+    if (checked === directory) await rm(checked, { recursive: true, force: true, maxRetries: 5 });
   });
   await mkdir(app);
   await mkdir(updates, { recursive: true });

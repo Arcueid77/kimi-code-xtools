@@ -79,16 +79,21 @@ test('Windows startup creates and verifies one owned shortcut for the installed 
   const installed = createDesktopStartup({ stateDir, shell });
   const createLink = (mark) => windowsPowerShell(`
     $entry = (New-Object -ComObject WScript.Shell).CreateShortcut($env:XTOOLS_FIXTURE_LINK)
-    $entry.TargetPath = $env:XTOOLS_FIXTURE_TARGET
+    $entry.TargetPath = $env:ComSpec
     $entry.Description = $env:XTOOLS_FIXTURE_DESCRIPTION
     $entry.Save()
-  `, { env: { ...process.env, XTOOLS_FIXTURE_LINK: link, XTOOLS_FIXTURE_TARGET: app, XTOOLS_FIXTURE_DESCRIPTION: mark } });
+  `, { env: { ...process.env, XTOOLS_FIXTURE_LINK: link, XTOOLS_FIXTURE_DESCRIPTION: mark } });
   const inspect = async () => JSON.parse((await windowsPowerShell(`
-    $entry = (New-Object -ComObject WScript.Shell).CreateShortcut($env:XTOOLS_FIXTURE_LINK)
-    @{ target=$entry.TargetPath; args=$entry.Arguments; window=$entry.WindowStyle } | ConvertTo-Json -Compress
+    $folder = (New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($env:XTOOLS_FIXTURE_LINK))
+    $entry = $folder.ParseName([IO.Path]::GetFileName($env:XTOOLS_FIXTURE_LINK)).GetLink
+    @{ target=$entry.Path; window=$entry.ShowCommand } | ConvertTo-Json -Compress
   `, { env: { ...process.env, XTOOLS_FIXTURE_LINK: link } })).stdout);
   await mkdir(folder);
   await writeFile(unrelated, 'unrelated');
+  await writeFile(link, 'unreadable shortcut');
+  assert.deepEqual(await installed.setEnabled(true), { state: 'conflict' });
+  assert.equal(await readFile(link, 'utf8'), 'unreadable shortcut');
+  await rm(link);
   await createLink('another owner');
   const existing = await readFile(link);
   assert.deepEqual(await installed.setEnabled(true), { state: 'conflict' });
@@ -98,7 +103,7 @@ test('Windows startup creates and verifies one owned shortcut for the installed 
 
   assert.deepEqual(await installed.status(), { state: 'off' });
   assert.deepEqual(await installed.setEnabled(true), { state: 'on' });
-  assert.deepEqual(await inspect(), { target: app, args: '', window: 1 });
+  assert.deepEqual(await inspect(), { target: app, window: 1 });
   assert.deepEqual(await installed.setEnabled(true), { state: 'on' });
   assert.deepEqual(await createDesktopStartup({ stateDir, shell }).status(), { state: 'on' });
 
@@ -113,8 +118,12 @@ test('Windows startup creates and verifies one owned shortcut for the installed 
   assert.equal(launched.target.toLowerCase(), process.execPath.toLowerCase());
   assert.equal(launched.window, 7);
   const launcher = fileURLToPath(new URL('../scripts/runtime-launcher.mjs', import.meta.url));
-  assert.equal(launched.args, `"${launcher}" "--login" "--bundle" "${bundle}" "--app" "${app}"`);
-  assert.ok(launched.args.length <= 1_023);
+  // Shell.Application truncates long arguments. Check the complete Unicode
+  // string in the file as well as the launcher's own readback.
+  const args = `"${launcher}" "--login" "--bundle" "${bundle}" "--app" "${app}"`;
+  assert.ok(args.length > 260 && args.length <= 1_023);
+  assert.ok((await readFile(link)).includes(Buffer.from(args, 'utf16le')));
+  assert.deepEqual(await portable.status(), { state: 'on' });
 
   // Exercise the handoff with a temporary user profile. The launcher prepares
   // its directory before checking the safety marker and never starts Desktop.
