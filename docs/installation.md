@@ -14,6 +14,8 @@
 
 第一次使用建议先选便携启动器。看到左侧 **搜索** 下方的 **XTools** 就说明入口已加载。打开 **概览 → 快速上手**，选择导入 CLI 会话、本机正文搜索或多主机待处理。较早版本可以在 **功能** 搜「正文」开启本机搜索，或直接打开 **导入会话**。
 
+在 **XTools → 设置 → 界面与编辑** 打开 **开机自启动**，下次登录 Windows 时就会通过当前安装版或便携入口打开 Kimi Code。这个开关默认关闭，只作用于当前 Windows 用户。Windows 的 **启动应用** 可以单独禁用该启动项。安装版维护后台有独立的登录启动入口。
+
 ### Windows x64 便携启动器
 
 1. 从官方菜单正常退出已经运行的 Kimi Code Desktop。如果目标客户端已写入 XTools 安装版入口，先使用同版本的 `Uninstall.cmd` 还原入口，再退出客户端。
@@ -29,6 +31,8 @@
 
 创建快捷方式时也可带上 `--app`。升级时正常退出客户端，换用新版便携包。目录变动后从新位置重新注册快捷方式。运行 `--remove-desktop-entry` 或 `--remove-start-menu-entry` 可移除相应入口，再删除解压目录即可卸载。便携模式将维护后台和安全状态保存在当前用户的 `~/.kimi-code-xtools/portable/` 下。
 
+移动便携包后，从新位置打开 XTools，关闭再开启 **开机自启动** 即可更新启动路径。删除便携包前可运行 `Launch.cmd --remove-login-entry` 移除便携版的开机启动项。
+
 `Launch.cmd --safe` 停止注入并释放便携后台，已打开的官方客户端可继续运行。调试端口随官方客户端退出而关闭。用 `Launch.cmd --enable` 解除安全模式，再从便携入口打开客户端。启动器只连接所启动且已验证归属的客户端回环端口。
 
 ### Windows x64 安装版
@@ -42,7 +46,7 @@ Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动
 | 命令 | 作用 |
 | --- | --- |
 | `.\Install.cmd --status` | 查看入口、安全模式、维护后台和终端补丁状态。 |
-| `.\Install.cmd --safe on` | 恢复官方入口、停止维护后台并关闭自启动。 |
+| `.\Install.cmd --safe on` | 恢复官方入口，停止维护后台并关闭后台的登录启动。 |
 | `.\Install.cmd --safe off` | 重新应用已保存的功能设置。 |
 | `.\Install.cmd --terminal on` 或 `off` | 应用或移除原生终端入口。安全模式下先保存设置，退出安全模式时应用。 |
 
@@ -90,6 +94,7 @@ macOS 打包脚本支持可选的 Developer ID 签名和公证。向目标 runne
 ## Windows quick start
 
 - **Portable launcher.** Quit Desktop, extract the ZIP ending in `windows-x64-portable.zip`, and open `Launch.cmd`. Use `--app "D:\Apps\Kimi Code"` for a custom installation. If an installer patch is present, restore the official entry with `Uninstall.cmd` before switching.
+- **Start at sign-in.** In **XTools → Settings → Interface & editing**, turn on **Start at sign-in** to open Kimi Code through the current installation or portable launcher when you sign in. It is off by default and applies to your Windows account. Windows Startup apps can disable this entry. After moving the portable package, turn the setting off and on from the new location. To remove the portable startup entry before deleting the package, run `Launch.cmd --remove-login-entry`.
 - **Shortcuts and safe mode.** Add or remove the current user's shortcuts with `--desktop-entry`, `--start-menu-entry`, `--remove-desktop-entry`, or `--remove-start-menu-entry`. Use `--safe` to stop the enhancement, and `--enable` before the next launcher start to resume. The portable launcher leaves Desktop's files intact and needs no administrator access.
 - **Installer.** Extract the ZIP ending in `windows-x64.zip`, open `Install.cmd`, and reopen Desktop. This mode supports native remote terminals, Release updates, and repair after Desktop upgrades. Open PowerShell in the extracted folder and run `.\Install.cmd --help`. Use `--status`, `--safe on`, `--safe off` or `--terminal on` / `off` if listed. Use the package matching the installed release and reopen Desktop after changes. For v0.6.3 run `.\runtime\node.exe .\payload\scripts\desktop-doctor.mjs` to check the installation.
 - **Maintenance.** The recovery launcher restarts a stopped maintenance process. In **XTools → Settings → Version & maintenance**, choose **Recover service** if the helper is disconnected. The updater becomes available after the helper passes its health check.

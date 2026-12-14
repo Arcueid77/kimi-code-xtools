@@ -155,6 +155,8 @@ export function createControlClient(window, fetch, legacy, portable = false) {
     inspectConfigRepair: (signal) => query('/config-repair/inspect', undefined, false, signal),
     applyConfigRepair: (signal) => query('/config-repair/apply', {}, false, signal),
     safe: () => query('/features/safe', {}),
+    desktopStartup: () => query('/desktop-startup'),
+    setDesktopStartup: (enabled) => query('/desktop-startup', { enabled }),
     maintenanceStatus: () => recover('/recovery', 'GET'),
     async recoverMaintenance() {
       const status = await recover('/recover', 'POST');

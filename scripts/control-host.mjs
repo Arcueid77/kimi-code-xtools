@@ -15,6 +15,7 @@ import { readSessionTiming } from './session-timing.mjs';
 import { CliImportError, cliImportFeature, createCliImport } from './cli-import.mjs';
 import { applyKimiConfigRepair, ConfigRepairError, inspectKimiConfig } from './kimi-config-repair.mjs';
 import { createWorkflowServices, WorkflowError } from './workflow-services.mjs';
+import { createDesktopStartup } from './desktop-startup.mjs';
 
 async function applySafetyEntry(stateDir) {
   const cache = await readJson(offlineCachePath(stateDir));
@@ -32,7 +33,7 @@ export async function startControlHost({
   stateDir = bridgeDirectory(), build, monitorUpdates = true, startBridge = startRemoteBridge,
   applySafety = applySafetyEntry, updateWorker = launchUpdateWorker, installerUpdates = true,
   loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true }),
-  cliImportOptions, workflowOptions, timingHome = kimiDirectory(), configHome = timingHome,
+  cliImportOptions, workflowOptions, timingHome = kimiDirectory(), configHome = timingHome, startupLauncher, startupOptions,
 } = {}) {
   if (await isSafeMode(stateDir)) return null;
   const releaseLock = await acquireProcessLock(join(stateDir, 'control.pid'));
@@ -49,6 +50,7 @@ export async function startControlHost({
   const history = createRequestHistory(stateDir);
   const importer = createCliImport(cliImportOptions);
   const workflow = createWorkflowServices(stateDir, workflowOptions);
+  const desktopStartup = createDesktopStartup({ stateDir, portable: !installerUpdates, launcher: startupLauncher, ...startupOptions });
   const workflowJobs = new Map();
   const workflowEnabled = (id) => !closing && preferences.settings.features[id] !== 'off' &&
     (!id.startsWith('attention.') || allowed('remote.attention'));
@@ -111,6 +113,17 @@ export async function startControlHost({
       if (req.url === '/features/diagnostics' && req.method === 'POST') {
         await recordDiagnostics(stateDir, JSON.parse((await bodyOf(req, 8192)).toString()));
         return json(res, 202, { accepted: true });
+      }
+      if (req.url === '/desktop-startup') {
+        if (req.method === 'GET') return json(res, 200, await desktopStartup.status());
+        if (req.method === 'POST') {
+          const input = await bodyOf(req, 128).then((body) => JSON.parse(body?.toString())).catch(() => null);
+          if (typeof input?.enabled !== 'boolean' || Object.keys(input).length !== 1) {
+            return json(res, 400, { error: 'invalid-startup-setting' });
+          }
+          if (closing) return json(res, 503, { error: 'control-unavailable' });
+          return json(res, 200, await desktopStartup.setEnabled(input.enabled));
+        }
       }
       if (req.url?.startsWith('/workflow/')) {
         if (req.url === '/workflow/status' && req.method === 'GET') return json(res, 200, await workflow.status());
@@ -276,10 +289,11 @@ export async function startControlHost({
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
-    const [stateDir, build, mode] = process.argv.slice(2);
+    const [stateDir, build, mode, app, bundle] = process.argv.slice(2);
     const launcher = mode === '--launcher';
     const host = await startControlHost({ stateDir, build, monitorUpdates: !launcher && process.platform === 'win32',
-      installerUpdates: !launcher, ...(launcher ? { async applySafety() {} } : {}) });
+      installerUpdates: !launcher, startupLauncher: launcher && app && bundle ? { app, bundle } : undefined,
+      ...(launcher ? { async applySafety() {} } : {}) });
     if (host) for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { void host.close(); });
   } catch {
     process.exitCode = 1;

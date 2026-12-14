@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { chmod, mkdir, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -9,6 +10,7 @@ import { Script } from 'node:vm';
 import { connectCdp, createRuntimeAttachment, isRendererTarget, localDebuggerAddress } from './runtime-cdp.mjs';
 import { discoverKimi, ownsDebugPort, sameWindowsPath, verifyPortableEntry, windowsDebugIdentity, windowsDesktopRunning } from './runtime-platform.mjs';
 import { setWindowsShortcut } from './runtime-shortcuts.mjs';
+import { createDesktopStartup } from './desktop-startup.mjs';
 import { desktopInstances, kimiDirectory } from './remote-auth.mjs';
 import { startMaintenanceSupervisor } from './maintenance-supervisor.mjs';
 import { diagnosticsPath, isSafeMode, readFeatures, setSafeMode } from './feature-settings.mjs';
@@ -145,7 +147,8 @@ export async function launchRuntime({ app, platform = process.platform, base = r
   const stop = AbortSignal.any([ended.signal, ...(signal ? [signal] : [])]);
   async function startHelper() {
     if (helper) return;
-    helper = await startMaintenanceSupervisor({ stateDir: base, build: bundle.revision, launcher: true });
+    helper = await startMaintenanceSupervisor({ stateDir: base, build: bundle.revision, launcher: true,
+      startupLauncher: portable ? { app: app.file, bundle: bundleFile } : undefined });
     if (!helper) throw new Error('无法启动这个用户的 XTools 后台。');
     if (!await helper.recover()) throw new Error('XTools 维护后台未就绪。');
   }
@@ -228,15 +231,26 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const bundle = take('--bundle') ?? join(root, 'dist', 'runtime.js');
     wrapper = take('--wrapper');
     const shortcut = values[0]?.match(/^--(remove-)?(desktop|start-menu)-entry$/);
-    if (values.length > 1 || (values.length && !shortcut && !['--enable', '--safe', '--status', '--verify-package', '--inspect'].includes(values[0]))) {
-      throw new Error('用法：runtime-launcher [--app 路径] [--bundle 文件] [--enable | --safe | --status | --inspect | --[remove-]desktop-entry | --[remove-]start-menu-entry]');
+    if (values.length > 1 || (values.length && !shortcut &&
+        !['--enable', '--safe', '--status', '--verify-package', '--inspect', '--remove-login-entry', '--login'].includes(values[0]))) {
+      throw new Error('用法：runtime-launcher [--app 路径] [--bundle 文件] [--enable | --safe | --status | --inspect | --[remove-]desktop-entry | --[remove-]start-menu-entry | --remove-login-entry]');
     }
     const base = runtimeHome();
     if (values.includes('--verify-package')) {
       const data = await loadBundle(bundle);
       console.log(JSON.stringify({ revision: data.revision, platform: process.platform, arch: process.arch }));
+    } else if (values.includes('--login')) {
+      // The normal launcher must survive the minimized shortcut process exiting.
+      if (process.platform !== 'win32' || !app || wrapper) throw new Error('无效的 Windows 登录启动入口。');
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--bundle', bundle, '--app', app],
+        { detached: true, windowsHide: true, stdio: 'ignore' });
+      await once(child, 'spawn');
+      child.unref();
     } else if (shortcut) {
       console.log(await setDesktopEntry(wrapper, !shortcut[1], app, shortcut[2] === 'start-menu'));
+    } else if (values.includes('--remove-login-entry')) {
+      if (process.platform !== 'win32') throw new Error('此开机启动入口适用于 Windows。');
+      await createDesktopStartup({ stateDir: base, portable: true }).removePortable();
     } else if (values.includes('--safe') || values.includes('--enable')) {
       await privateDirectory(base);
       await setSafeMode(base, values.includes('--safe'));

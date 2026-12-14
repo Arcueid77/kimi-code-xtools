@@ -13,6 +13,7 @@ import { automaticInstallation, defaultUpdateOrigin, repositoryOrigin } from './
 import { featurePreset, modes, setFeatureMode } from '../src/feature-config.mjs';
 import { isSafeMode, readFeatures, saveFeatures, setSafeMode } from './feature-settings.mjs';
 import { nativeControls } from './native-ui.mjs';
+import { createDesktopStartup } from './desktop-startup.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sourceRoot = dirname(here);
@@ -33,7 +34,7 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs',
-  'cli-import.mjs', 'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs'];
+  'cli-import.mjs', 'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
 const execute = promisify(execFile);
 
 function hash(data) {
@@ -443,6 +444,7 @@ export async function uninstallWindowsDesktop(input, { base = profileDirectory()
     await disableUpdates(base);
     await unlink(offlineCachePath(base)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
     await uninstallBridge({ base, startup });
+    await createDesktopStartup({ stateDir: base }).removeInstalled(renderer.dir);
     return uninstalled;
   });
   if (!result) throw new Error('另一个 XTools 安装任务正在运行。');

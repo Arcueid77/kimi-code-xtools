@@ -33,12 +33,13 @@ export async function stopSupervisor(base, endpoint) {
   throw new Error('XTools 后台恢复入口未能退出。');
 }
 
-function launchWorker({ stateDir, build, launcher }) {
-  return spawn(process.execPath, [entry, stateDir, build, ...(launcher ? ['--launcher'] : [])],
+function launchWorker({ stateDir, build, launcher, startupLauncher }) {
+  const args = launcher && startupLauncher ? [startupLauncher.app, startupLauncher.bundle] : [];
+  return spawn(process.execPath, [entry, stateDir, build, ...(launcher ? ['--launcher', ...args] : [])],
     { stdio: 'ignore', windowsHide: true });
 }
 
-export async function startMaintenanceSupervisor({ stateDir, build, launcher = false, startWorker = launchWorker,
+export async function startMaintenanceSupervisor({ stateDir, build, launcher = false, startupLauncher, startWorker = launchWorker,
   tick = 1_500, readyTimeout = 8_000 } = {}) {
   if (await isSafeMode(stateDir)) return null;
   const releaseLock = await acquireProcessLock(join(stateDir, 'recovery.pid'));
@@ -76,7 +77,7 @@ export async function startMaintenanceSupervisor({ stateDir, build, launcher = f
   }
 
   function launch() {
-    const child = startWorker({ stateDir, build, launcher });
+    const child = startWorker({ stateDir, build, launcher, startupLauncher });
     const running = { child };
     worker = running;
     running.done = new Promise((done) => {

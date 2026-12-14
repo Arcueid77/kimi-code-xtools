@@ -2,6 +2,11 @@ import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { windowsPowerShell } from './runtime-platform.mjs';
 
+export function windowsShortcutArguments(values) {
+  if (values.some((value) => /["\r\n\0]/.test(value))) throw new Error('无效的快捷方式路径。');
+  return values.map((value) => '"' + value.replace(/\\+$/, (trailing) => trailing.repeat(2)) + '"').join(' ');
+}
+
 export async function setWindowsShortcut({ wrapper, app, install, startMenu = false, shell = windowsPowerShell } = {}) {
   let launch, target, args;
   if (install) {
@@ -11,8 +16,7 @@ export async function setWindowsShortcut({ wrapper, app, install, startMenu = fa
     target = await realpath(join(root, 'runtime', 'bin', 'node.exe'));
     const paths = [join(root, 'payload', 'scripts', 'runtime-launcher.mjs'), '--bundle', join(root, 'runtime', 'runtime.js'),
       '--wrapper', launch, ...(app ? ['--app', resolve(app)] : [])];
-    if (paths.some((path) => /["\r\n\0]/.test(path))) throw new Error('无效的快捷方式路径。');
-    args = paths.map((path) => '"' + path.replace(/\\+$/, (trailing) => trailing.repeat(2)) + '"').join(' ');
+    args = windowsShortcutArguments(paths);
   }
   const { stdout } = await shell(`
     $kind = [Environment+SpecialFolder]$env:XTOOLS_SHORTCUT_FOLDER

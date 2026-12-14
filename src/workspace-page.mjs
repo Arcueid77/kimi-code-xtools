@@ -34,6 +34,13 @@ const labels = {
     exportMarkdown: '导出会话 Markdown', exporting: '正在导出…', exportFailed: '无法导出会话，请检查会话是否可访问。',
     standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
     display: '界面与编辑', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
+    startup: '开机自启动', startupDescription: '登录 Windows 后打开 Kimi Code。',
+    startupPortable: '登录 Windows 后通过当前便携启动器打开 Kimi Code。',
+    startupSystem: '如果在 Windows 的「启动应用」中禁用了此项，以系统设置为准。',
+    startupOther: '现有启动项指向其他位置。关闭后重新开启可使用当前入口。',
+    startupMissing: '未找到当前客户端的启动入口。',
+    startupConflict: '同名启动项已被占用。',
+    startupSaving: '正在保存启动设置…', startupFailed: '未能确认启动设置，请重试。',
     tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
     wideReading: '宽屏阅读列', wideReadingDescription: '宽窗口中让对话内容使用更多空间。',
     configuration: '配置迁移', exportPreferences: '导出设置', importPreferences: '导入设置',
@@ -87,6 +94,13 @@ const labels = {
     exportMarkdown: 'Export chat as Markdown', exporting: 'Exporting…', exportFailed: 'Could not export this chat. Check whether the conversation is available.',
     standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
     display: 'Interface & editing', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
+    startup: 'Start at sign-in', startupDescription: 'Open Kimi Code when you sign in to Windows.',
+    startupPortable: 'Open Kimi Code through this portable launcher when you sign in to Windows.',
+    startupSystem: 'If this entry is disabled in Windows Startup apps, the Windows setting takes precedence.',
+    startupOther: 'The existing entry points elsewhere. Turn it off and on to use the current launcher.',
+    startupMissing: 'Could not find the launcher for this installation.',
+    startupConflict: 'The startup entry name is already in use.',
+    startupSaving: 'Saving startup settings…', startupFailed: 'Could not confirm the startup setting. Try again.',
     tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
     wideReading: 'Wide conversation column', wideReadingDescription: 'Give conversation content more room in wide windows.',
     configuration: 'Configuration transfer', exportPreferences: 'Export settings', importPreferences: 'Import settings',
@@ -148,6 +162,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading,
   exportPreferences, previewPreferences, onChange, features }) {
   const build = revision?.slice(0, 8);
+  const showStartup = /^Win/i.test(window.navigator?.platform ?? '');
   let current;
   try {
     const saved = window.sessionStorage.getItem(viewKey);
@@ -163,6 +178,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   let requestedAt = 0;
   let requestedAction;
   let loadingStatus, maintenance;
+  let startupState, startupLoad, startupNextCheck = 0, startupSaving = false, startupError = false;
+  let disposed = false;
   let recovering = false, recoveryFailed = false;
   let previousLanguage;
   let renderedView;
@@ -327,6 +344,13 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                       <option value="en">English</option>
                     </select>
                   </div>
+                  <div class="xtools-workspace-row" data-desktop-startup${showStartup ? '' : ' hidden'}>
+                    <div><span id="xtools-startup-label" data-copy="startup"></span>
+                      <p id="xtools-startup-description" data-copy="${runtimeMode ? 'startupPortable' : 'startupDescription'}"></p>
+                      <p data-value="startup" role="status" hidden></p></div>
+                    <button type="button" class="xtools-switch" data-action="startup" role="switch"
+                      aria-labelledby="xtools-startup-label" aria-describedby="xtools-startup-description"></button>
+                  </div>
                   <div class="xtools-workspace-row">
                     <div><span id="xtools-tps-setting" data-copy="tps"></span><p data-copy="tpsDescription"></p></div>
                     <button type="button" class="xtools-switch" data-action="tps" role="switch" aria-labelledby="xtools-tps-setting"></button>
@@ -425,7 +449,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       if (fallback.tagName === 'SELECT') fallback.addEventListener('change', () => activate(fallback.value));
       else fallback.addEventListener('click', activate);
       const attributes = Object.fromEntries([...fallback.attributes].filter(({ name }) =>
-        name === 'class' || name.startsWith('data-') || name === 'aria-labelledby').map(({ name, value }) => [name, value]));
+        name === 'class' || name.startsWith('data-') || ['aria-labelledby', 'aria-describedby'].includes(name)).map(({ name, value }) => [name, value]));
       controls.push({ fallback, activate, details, attributes });
     }
     register(main.querySelector('.xtools-workspace-back'), () => close(true), (copy) => ({ label: copy.back, icon: 'chevron-left' }));
@@ -486,6 +510,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         { value: 'zh', label: '简体中文' },
         { value: 'en', label: 'English' },
       ],
+    }));
+    if (showStartup) register(main.querySelector('[data-action="startup"]'), () => void runStartup(), (copy) => ({
+      label: copy.startup, modelValue: startupEnabled(), disabled: startupUnavailable(),
     }));
     register(main.querySelector('[data-action="tps"]'), (value) => {
       toggleTps(typeof value === 'boolean' ? value : !overview().tpsVisible);
@@ -734,6 +761,13 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
   }
 
   function paintSettings(copy) {
+    const startupMessage = startupSaving ? 'startupSaving' : startupError ? 'startupFailed' : {
+      on: 'startupSystem', 'other-target': 'startupOther', 'missing-target': 'startupMissing',
+      conflict: 'startupConflict', unavailable: 'unavailable', unsupported: 'startupMissing',
+    }[startupState] ?? (startupState === undefined ? 'loading' : undefined);
+    const startupNotice = node('[data-value="startup"]');
+    startupNotice.hidden = !startupMessage;
+    setText(startupNotice, copy[startupMessage] ?? '');
     setText(node('[data-value="settingsImport"]'), settingsImport ? copy[settingsImport] : '');
     node('[data-import-preview]').hidden = !importPlan;
     if (importPlan) {
@@ -794,8 +828,47 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     setText(notice, actionError ? copy.actionFailed : '');
   }
 
+  function startupEnabled() { return startupState === 'on' || startupState === 'other-target'; }
+  function startupUnavailable() { return startupSaving || (!startupEnabled() && startupState !== 'off'); }
+
+  function loadStartup() {
+    if (disposed || !showStartup || startupSaving || startupLoad || Date.now() < startupNextCheck) return;
+    const request = remote.desktopStartup();
+    startupLoad = request;
+    void request.then(({ state }) => state, () => 'unavailable').then((state) => {
+      if (startupLoad !== request) return;
+      startupLoad = undefined;
+      startupState = state ?? 'unavailable';
+      startupNextCheck = Date.now() + (state === 'unavailable' ? 5_000 : 30_000);
+      render();
+    });
+  }
+
+  async function runStartup() {
+    if (startupUnavailable()) return;
+    const enabled = !startupEnabled();
+    startupLoad = undefined;
+    startupSaving = true;
+    startupError = false;
+    render();
+    try {
+      const { state } = await remote.setDesktopStartup(enabled);
+      if (state === 'busy') startupError = true;
+      else startupState = state;
+    } catch { startupError = true; }
+    finally {
+      startupSaving = false;
+      startupNextCheck = startupError ? 0 : Date.now() + 30_000;
+      if (!disposed) {
+        render();
+        if (startupError && current === 'settings') loadStartup();
+      }
+    }
+  }
+
   function loadStatus() {
     if (current !== 'settings') return;
+    loadStartup();
     if (loadingStatus) return loadingStatus;
     loadingStatus = Promise.allSettled([remote.releaseStatus(), remote.maintenanceStatus()]).then(([release, service]) => {
       maintenance = service.status === 'fulfilled' ? service.value : undefined;
@@ -819,6 +892,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     render();
     try {
       const result = await remote.recoverMaintenance();
+      startupNextCheck = 0;
       await loadingStatus;
       await loadStatus();
       recoveryFailed = !result.healthy && !maintenance?.healthy;
@@ -948,6 +1022,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     renderedView = next ? current : undefined;
     if (next && current === 'settings') {
       if (!refreshTimer) {
+        startupNextCheck = 0;
         refreshTimer = window.setInterval(loadStatus, 2_500);
         void loadStatus();
       }
@@ -962,7 +1037,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     close,
     show: select,
     dispose() {
+      disposed = true;
       importRevision++;
+      startupLoad = undefined;
       window.clearInterval(refreshTimer);
       refreshTimer = undefined;
       for (const { view } of controls) view?.dispose();
