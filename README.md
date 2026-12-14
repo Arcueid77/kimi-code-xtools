@@ -62,6 +62,12 @@
   </tr>
 </table>
 
+<p>
+  <strong>Kimi Code 配置兼容修复</strong><br>
+  检测到 <code>config.toml</code> 中 <code>[loop_control]</code> 的已弃用键名时弹窗提示，确认后自动备份原文件并升级为新版键名。<br>
+  <a href="docs/images/zh/config-repair-dialog.png"><img src="docs/images/zh/config-repair-dialog.png" alt="检测到 Kimi Code 配置兼容问题并自动备份修复的弹窗" width="418"></a>
+</p>
+
 ## 功能
 
 | 功能 | 使用方式 |
@@ -90,6 +96,7 @@
 | 编辑器与项目 | 本地文件的预览工具栏可选择外部编辑器打开，并在编辑器支持时定位行号。已支持拖入项目文件夹的客户端沿用原生流程。 |
 | 项目和会话 | 项目标题显示运行中和待确认的数量。同项目的普通会话可以拖排或用 **Alt+↑ / Alt+↓** 调整，项目行的恢复按钮可切回最近活动排序。启用项目手动排序时，远程项目的拖排顺序按主机保存，在列表重新加载或重连后恢复。 |
 | 外观与同步 | 设置可调紧凑间距、用户消息色、对话字体和字重。自定义 CSS、外观脚本、出站通知和 WebDAV 各自开启。Windows 更新可切换 Stable 和 Beta。 |
+| 配置兼容修复 | 启动时检测 `config.toml` 中 `[loop_control]` 的已弃用键名并弹窗修复，写入前自动生成时间戳备份；也可在 **XTools → 设置 → 版本与维护** 点击 **Kimi Code 配置检查** 手动复查。 |
 
 回退只适用于已验证原生接口的空闲本机会话。确认后会移除所选轮次及其后续历史。文件修改需单独处理。出站通知发送匿名状态摘要。WebDAV 同步可移植设置、SSH 简单别名和书签锚点。外发配置使用 Windows DPAPI、macOS 钥匙串或 Linux Secret Service。[功能开关与边界](docs/feature-management.md)
 
