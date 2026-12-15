@@ -1308,8 +1308,9 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     'sidebar.session-order': {
       probe: () => storeProbe('kimi.sessionViews', [], 'native-session-rows'),
       start({ scope }) {
-        draw(scope, 'session-order', installSessionOrder(window, app, { scope, nativeUi, language, changed: schedule }),
-          ['kimi.sessions', 'kimi.workspaces']);
+        draw(scope, 'session-order', installSessionOrder(window, app, {
+          scope, nativeUi, language, changed: schedule, getSessions: () => store('kimi.sessions')?.sessions,
+        }), ['kimi.sessions', 'kimi.workspaces']);
       },
     },
     'remote.core': {

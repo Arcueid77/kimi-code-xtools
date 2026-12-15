@@ -1,43 +1,104 @@
 import { icon, nativeInstances } from './native-ui.mjs';
+import { writeSessionSegment } from './remote-session-url.mjs';
 
 const orderKey = 'kimi-code-xtools.session-order.v1';
 
-export function orderedSessions(sessions, order) {
-  if (!order?.length) return sessions;
-  const ranks = new Map(order.map((id, index) => [id, index]));
-  return sessions.toSorted((a, b) => (ranks.get(a.id) ?? order.length) - (ranks.get(b.id) ?? order.length));
+function timestamp(value) {
+  const time = typeof value === 'string' ? Date.parse(value) : value;
+  return Number.isFinite(time) ? time : -Infinity;
+}
+
+function move(ids, from, to, after) {
+  const index = ids.indexOf(from);
+  if (index < 0 || from === to || !ids.includes(to)) return;
+  ids.splice(index, 1);
+  ids.splice(ids.indexOf(to) + Number(after), 0, from);
+}
+
+export function orderedSessions(sessions, order, details) {
+  if (sessions.length < 2) return sessions;
+  // A fork can inherit its source's updatedAt. WorkspaceGroup only exposes
+  // updatedAt, while the native session store also has the creation time.
+  const rows = sessions.map((row) => {
+    const session = details?.get(row.id);
+    const created = timestamp(row.createdAt ?? session?.createdAt);
+    const updated = timestamp(row.updatedAt ?? session?.updatedAt);
+    return { row, created, at: Math.max(created, updated) };
+  });
+  // Keep undated rows in their native slots. First observation could be a
+  // page of history, a reconnect or an unpinned session, not a creation.
+  const dated = rows.filter(({ at }) => Number.isFinite(at)).sort((a, b) => b.at - a.at || b.created - a.created);
+  let next = 0;
+  const ids = rows.map((item) => (Number.isFinite(item.at) ? dated[next++] : item).row.id);
+
+  // Legacy snapshots lack drag endpoints. Reorder only their own slots,
+  // leaving newly created, recently active and paginated rows in place.
+  const legacy = Array.isArray(order) ? order : order?.legacy;
+  if (legacy?.length) {
+    const ranks = new Map(legacy.map((id, index) => [id, index]));
+    const known = ids.filter((id) => ranks.has(id)).sort((a, b) => ranks.get(a) - ranks.get(b));
+    let index = 0;
+    for (let i = 0; i < ids.length; i++) if (ranks.has(ids[i])) ids[i] = known[index++];
+  }
+  for (const [from, to, after] of order?.moves ?? []) move(ids, from, to, after);
+  if (ids.every((id, index) => id === sessions[index].id)) return sessions;
+  const byId = new Map(sessions.map((row) => [row.id, row]));
+  return ids.map((id) => byId.get(id));
 }
 
 export function moveSession(sessions, from, to, after) {
   const ids = sessions.map(({ id }) => id);
-  if (from === to || !ids.includes(from) || !ids.includes(to)) return ids;
-  ids.splice(ids.indexOf(from), 1);
-  ids.splice(ids.indexOf(to) + Number(after), 0, from);
+  move(ids, from, to, after);
   return ids;
 }
 
-export function installSessionOrder(window, app, { scope, nativeUi, language, changed }) {
+function readOrder(value) {
+  const legacy = Array.isArray(value) ? value : value?.legacy;
+  const moves = value?.moves ?? [];
+  if (!Array.isArray(legacy) || !legacy.every((id) => typeof id === 'string') || !Array.isArray(moves) ||
+      !moves.every((m) => Array.isArray(m) && typeof m[0] === 'string' && typeof m[1] === 'string' &&
+        typeof m[2] === 'boolean') || (!legacy.length && !moves.length)) return;
+  return {
+    legacy: legacy.map(writeSessionSegment),
+    moves: moves.map(([from, to, after]) => [writeSessionSegment(from), writeSessionSegment(to), after]),
+  };
+}
+
+export function installSessionOrder(window, app, { scope, nativeUi, language, changed, getSessions }) {
   const document = app.ownerDocument;
   const decorated = new Map();
   const byNode = new WeakMap();
   let saved = load();
+  let previousSessions;
   let dragging;
   let dropMarker;
 
   function load() {
     try {
       const entries = JSON.parse(window.localStorage.getItem(orderKey) ?? '[]');
-      return new Map(entries.filter((entry) => Array.isArray(entry) && typeof entry[0] === 'string' &&
-        Array.isArray(entry[1]) && entry[1].every((id) => typeof id === 'string')));
+      const orders = new Map();
+      for (const entry of entries) {
+        if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;
+        const order = readOrder(entry[1]);
+        if (order) orders.set(entry[0].replace(/xrc\.[A-Za-z0-9_-]+/g, writeSessionSegment), order);
+      }
+      return orders;
     } catch { return new Map(); }
   }
 
-  function save(key, order) {
+  function save(key, placement) {
     // Merge changes from any other window before writing this project's order.
     saved = load();
-    if (order) saved.set(key, order);
-    else saved.delete(key);
-    try { window.localStorage.setItem(orderKey, JSON.stringify([...saved])); } catch {}
+    if (placement) {
+      const order = saved.get(key) ?? { legacy: [], moves: [] };
+      // Replace an earlier placement unless another row used it as an anchor.
+      const last = order.moves.findLastIndex(([from, to]) => from === placement[0] || to === placement[0]);
+      if (order.moves[last]?.[0] === placement[0]) order.moves.splice(last, 1);
+      order.moves.push(placement);
+      saved.set(key, order);
+    } else saved.delete(key);
+    const entries = [...saved].map(([id, order]) => [id, order.moves.length ? order : order.legacy]);
+    try { window.localStorage.setItem(orderKey, JSON.stringify(entries)); } catch {}
     changed();
   }
 
@@ -56,7 +117,8 @@ export function installSessionOrder(window, app, { scope, nativeUi, language, ch
 
   function reorder(group, from, to, after) {
     const list = group.instance.props.group.sessions;
-    save(group.key, moveSession(list, from, to, after));
+    if (moveSession(list, from, to, after).every((id, index) => id === list[index].id)) return;
+    save(group.key, [from, to, after]);
   }
 
   scope.listen(window, 'storage', (event) => {
@@ -105,7 +167,7 @@ export function installSessionOrder(window, app, { scope, nativeUi, language, ch
     if (!group.instance.isUnmounted && group.instance.props.group === group.applied) group.instance.props.group = group.base;
     group.resetView?.dispose();
     group.reset?.remove();
-    byNode.delete(group.root);
+    if (byNode.get(group.root) === group) byNode.delete(group.root);
   }
 
   scope.own(() => {
@@ -117,24 +179,42 @@ export function installSessionOrder(window, app, { scope, nativeUi, language, ch
   return function render() {
     const visible = new Set();
     const sidebar = app.querySelector('.session-list-panel');
+    const sessions = getSessions?.();
+    const sessionsChanged = sessions !== previousSessions;
+    previousSessions = sessions;
+    let details;
     for (const instance of sidebar ? nativeInstances(app, 'WorkspaceGroup', sidebar) : []) {
       const root = instance.subTree.el;
       const source = instance.props.group;
       const panel = root?.closest?.('.session-list-panel');
       if (!panel || !source?.workspace || !Array.isArray(source.sessions)) continue;
       const key = JSON.stringify([source.workspace.hostId ?? null, source.workspace.id]);
-      const group = decorated.get(instance) ?? { instance, root, key, base: source };
-      decorated.set(instance, group);
-      byNode.set(root, group);
+      let group = decorated.get(instance);
+      if (group && (group.key !== key || group.root !== root)) {
+        clear(group);
+        group = undefined;
+      }
+      if (!group) {
+        group = { instance, root, key };
+        decorated.set(instance, group);
+        byNode.set(root, group);
+      }
       visible.add(instance);
-      if (source !== group.applied) group.base = source;
+      const replaced = instance.props.group !== group.applied;
+      if (replaced) group.base = instance.props.group;
       const order = saved.get(key);
-      if (group.order !== order || source !== group.applied || group.sessions !== group.base.sessions) {
+      if (replaced || group.order !== order || group.sessions !== group.base.sessions || sessionsChanged) {
         group.order = order;
         group.sessions = group.base.sessions;
+        if (!details && Array.isArray(sessions)) details = new Map(sessions.map((session) => [session.id, session]));
         // Supply a view of the native group. The keyed SessionRows and pagination stay with Vue.
-        group.applied = order ? { ...group.base, sessions: orderedSessions(group.base.sessions, order) } : group.base;
-        if (source !== group.applied) instance.props.group = group.applied;
+        const sorted = orderedSessions(group.sessions, order, details);
+        if (sorted === group.sessions) group.applied = group.base;
+        else if (replaced || sorted.length !== group.applied.sessions.length ||
+            sorted.some((row, index) => row !== group.applied.sessions[index])) {
+          group.applied = { ...group.base, sessions: sorted };
+        }
+        if (instance.props.group !== group.applied) instance.props.group = group.applied;
       }
       const actions = root.querySelector(':scope > .gh .gh-actions');
       if (order && actions && !group.reset?.isConnected && nativeUi.available) {
