@@ -9,6 +9,8 @@ import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { searchAcrossDevices } from '../src/cross-device-search.mjs';
 import { installRemoteAdapter } from '../src/remote-adapter.mjs';
 import { originalBody, originalPath, remoteHost, remoteId, tagRemote } from '../src/remote-identity.mjs';
+import { createPatchManager } from '../src/patch-manager.mjs';
+import { observePromptDelivery } from '../src/request-events.mjs';
 
 const remoteA = remoteHost('account', 'office');
 const remoteB = remoteHost('account', 'studio');
@@ -122,6 +124,50 @@ test('requires the local capability, proxies authorized device streams and close
   account = 'other-account';
   assert.equal((await fetch(`${origin}/rc/account/office/sessions/session:cancel`, { method: 'POST', headers })).status, 401);
   await Promise.all(closed);
+});
+
+test('the bridge permits Desktop 1.7.1 PUT preflight and writes only on the authenticated prompt route', async (t) => {
+  const stateDir = await mkdtemp(join(await realpath(tmpdir()), 'xtools-prompt-'));
+  const submitted = [];
+  let enabled = true;
+  const relay = {
+    clear() {},
+    async devices() { return { devices: [{ id: 'office', online: true }, { id: 'closed', online: false }] }; },
+    async request(_account, path, init) {
+      submitted.push([init.method, path, JSON.parse(init.body)]);
+      return Response.json({ code: 0, data: { prompt_id: 'p_01-A', status: 'running' } });
+    },
+  };
+  const bridge = await startRemoteBridge({ stateDir, relay, allowed: (id) => enabled || id !== 'remote.sessions',
+    loadAccount: async () => ({ account: 'account', region: 'mainland-cn', origin: 'https://code-rc.kimi.com' }) });
+  t.after(async () => { await bridge.close(); await rm(stateDir, { recursive: true, force: true }); });
+  const origin = 'http://127.0.0.1:' + bridge.endpoint.port;
+  const path = '/rc/account/office/sessions/same/prompts/p_01-A';
+  const preflight = async (route) => {
+    const response = await fetch(origin + route, { method: 'OPTIONS', headers: { origin: 'app://renderer',
+      'access-control-request-method': 'PUT', 'access-control-request-headers': 'authorization,content-type' } });
+    assert.equal(response.status, 204);
+    return response.headers.get('access-control-allow-methods').split(',').includes('PUT');
+  };
+  const headers = { origin: 'app://renderer', authorization: 'Bearer ' + bridge.endpoint.secret, 'content-type': 'application/json' };
+  const body = { delivery: 'auto', content: [] };
+  const put = (route, changes) => fetch(origin + route, { method: 'PUT', headers: { ...headers, ...changes }, body: JSON.stringify(body) });
+  assert.equal(await preflight(path), true);
+  for (const route of [path + ':abort', path + '/extra', path + 'x'.repeat(128), path.replace('/p_01-A', ''),
+    '/rc/account/office/workspaces/id', '/rc/account/office/fs:mkdir']) {
+    assert.equal(await preflight(route), false);
+    assert.equal((await put(route)).status, 405);
+  }
+  assert.equal((await put(path, { authorization: '' })).status, 401);
+  assert.equal((await put(path, { origin: 'https://unrelated.test' })).status, 403);
+  assert.equal((await put(path.replace('account', 'another'))).status, 401);
+  assert.equal((await put(path.replace('office', 'closed'))).status, 503);
+  enabled = false;
+  assert.equal((await put(path)).status, 403);
+  enabled = true;
+  assert.deepEqual(submitted, []);
+  assert.equal((await (await put(path)).json()).data.prompt_id, 'p_01-A');
+  assert.deepEqual(submitted, [['PUT', '/devices/office/api/v1/sessions/same/prompts/p_01-A', body]]);
 });
 
 function fixtureWindow() {
@@ -246,6 +292,65 @@ test('native HTTP paging sees distinct local and remote copies, and uncertain se
   assert.equal(second.status,503);
   assert.equal(calls.filter(([verb, name]) => verb === 'POST' && name.endsWith('/prompts')).length, 1);
   assert.ok(calls.filter(([verb, name]) => verb === 'GET' && name.endsWith('/prompts')).length >= 1);
+});
+
+test('URL prompt IDs survive scoped requests and uncertain delivery only queries the owning queue', async (t) => {
+  const { window } = fixtureWindow();
+  const original = window.fetch;
+  const writes = [];
+  const reads = [];
+  const accepted = { prompt_id: 'p_01', user_message_id: 'u_01', status: 'running' };
+  let queue = { active: accepted, queued: [] };
+  window.fetch = async (input, init) => {
+    const { pathname } = new URL(input.url ?? input);
+    if (init?.method === 'PUT') {
+      writes.push([pathname, JSON.parse(init.body)]);
+      if (pathname.endsWith('/p_01')) throw new Error('simulated link loss');
+      if (pathname.endsWith('/p_02')) return Response.json({}, { status: 503 });
+      if (pathname.endsWith('/p_03')) return new Response('{', { headers: { 'content-type': 'application/json' } });
+      return Response.json({ code: 0, data: { prompt_id: 'p_04', status: 'queued' } });
+    }
+    if (pathname.endsWith('/prompts')) { reads.push(pathname); return Response.json({ code: 0, data: queue }); }
+    return original(input, init);
+  };
+  const adapter = installRemoteAdapter(window);
+  t.after(() => adapter.dispose());
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  const prefix = 'http://127.0.0.1:4000/api/v1';
+  const session = remoteId(remoteA, 'same');
+  const path = prefix + '/hosts/' + remoteA + '/proxy/api/v1/sessions/' + session + '/prompts/';
+  const list = '/rc/account/office/sessions/same/prompts';
+  const payload = { method: 'PUT', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ delivery: 'auto', content: [{ type: 'file', file_id: remoteId(remoteA, 'file') }] }) };
+  const send = async (url) => (await window.fetch(url, payload)).json();
+  assert.deepEqual((await send(path + 'p_01')).data, accepted);
+  assert.deepEqual((await send(path.replace(session, 'same') + 'p_01')).data, accepted);
+  assert.deepEqual(writes, [[list + '/p_01', { delivery: 'auto', content: [{ type: 'file', file_id: 'file' }] }]]);
+  assert.deepEqual(reads, [list, list]);
+  queue = { queued: [{ prompt_id: 'p_02', status: 'queued' }] };
+  assert.equal((await send(path + 'p_02')).data.status, 'queued');
+  assert.match((await send(path + 'p_03')).msg, /uncertain/);
+  assert.match((await send(path + 'p_03')).msg, /uncertain/);
+  assert.equal((await send(path + 'p_04')).data.prompt_id, 'p_04');
+  assert.equal((await send(prefix + '/sessions/local/prompts/p_04')).msg, 'cross-device-id');
+  assert.equal((await send(path.replace(remoteA, remoteB) + 'p_04')).code, 50301);
+  assert.deepEqual(writes.map(([url]) => url), ['p_01', 'p_02', 'p_03', 'p_04'].map((id) => list + '/' + id));
+});
+
+test('delivery diagnostics record the PUT prompt ID from the URL, leaving other operations alone', async () => {
+  const origin = 'http://127.0.0.1:4000';
+  const window = { fetch: async () => Response.json({ code: 50301, msg: 'Remote send result is uncertain.' }, { status: 503 }) };
+  const errors = [];
+  const release = observePromptDelivery(createPatchManager(window), () => origin, { delivery: (...args) => errors.push(args) });
+  const route = origin + '/api/v1/hosts/' + remoteA + '/proxy/api/v1/sessions/same/prompts/';
+  await window.fetch(new Request(route + 'p_05', { method: 'PUT', body: '{}' }));
+  await window.fetch(route + 'p_06:abort', { method: 'PUT', body: '{}' });
+  await window.fetch(origin + '/api/v1/sessions/local/prompts', { method: 'POST', body: '{"prompt_id":"legacy"}' });
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  const detail = { code: 'KAP-50301', http: 503, uncertain: true };
+  assert.deepEqual(errors, [[remoteId(remoteA, 'same'), 'p_05', detail], ['local', 'legacy', detail]]);
 });
 
 test('native workspace aggregation retains the selected offline device cache', async () => {

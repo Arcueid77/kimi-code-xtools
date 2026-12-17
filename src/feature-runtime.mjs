@@ -1,5 +1,5 @@
 import { createTpsMeter, formatGenerationRate, generationRate, observeKapSocket } from './tps.mjs';
-import { findStandaloneWorkspace, hasStandaloneDefaultName, isRemoteStandaloneWorkspace, openStandaloneSession, standaloneRoot } from './workspace.mjs';
+import { openStandaloneSession, syncStandaloneNames, workspacePresentation } from './workspace.mjs';
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
 import { installCrossDeviceSearch } from './cross-device-search.mjs';
@@ -183,6 +183,11 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     return app?.__vue_app__?.config?.globalProperties?.$pinia?._s?.get(id);
   }
 
+  const nativeUi = createNativeUi(window, app, boot.nativeUi);
+  function workspaceView(workspaces = store('kimi.workspaces')) {
+    return workspacePresentation(workspaces, nativeUi.workspaceViews);
+  }
+
   function button(className, label, action) {
     const el = document.createElement('button');
     el.type = 'button';
@@ -302,7 +307,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     const snapshot = origin && snapshots.get(origin.host);
     const raw = snapshot?.chats.find((entry) => entry.id === sessionId);
     const workspaceId = session?.workspaceId ?? raw?.workspace_id;
-    const project = store('kimi.workspaces')?.workspacesView?.find((entry) => entry.id === workspaceId) ??
+    const project = workspaceView().items.find((entry) => entry.id === workspaceId) ??
       snapshot?.projects.find((entry) => entry.id === workspaceId);
     return { ...scope, deviceName: device?.name, project: project?.name };
   }
@@ -320,7 +325,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   const sessionTools = createSessionTools({ window, language, identity: requestIdentity, devices: () => remote.describe().devices,
     async list(options) {
       const page = await remote.listConversations(options);
-      const projects = new Map((store('kimi.workspaces')?.workspacesView ?? []).map((project) => [project.id, project.name]));
+      const projects = new Map(workspaceView().items.map((project) => [project.id, project.name]));
       return { next: page.next, rows: page.items.filter((item) => !item.parent_session_id).map((item) => ({ id: item.id,
         title: item.title, project: projects.get(item.workspace_id), host: page.device, cached: page.cached })) };
     },
@@ -377,7 +382,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     async load(signal) {
       const groups = await remote.attentionSessions(signal);
       const local = groups.find((group) => group.hostId === null && group.status === 'ready');
-      if (local) local.projects = new Map((store('kimi.workspaces')?.workspacesView ?? []).map((project) => [project.id, project]));
+      if (local) local.projects = new Map(workspaceView().items.map((project) => [project.id, project]));
       return groups;
     },
   });
@@ -392,7 +397,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   function projectCounts() {
     const workspaces = store('kimi.workspaces');
     const views = store('kimi.sessionViews');
-    const workspaceHosts = new Map((workspaces?.workspacesView ?? []).map(({ id, hostId }) => [id, hostId]));
+    const workspaceHosts = new Map(workspaceView(workspaces).items.map(({ id, hostId }) => [id, hostId]));
     const readyHosts = new Set(remote.describe().hosts.filter(({ status }) => status === 'ready').map(({ id }) => id));
     return projectActivity(store('kimi.sessions')?.sessions ?? [], attention.describe().groups, {
       workspaceOf: (session) => workspaces?.workspaceIdForSession?.(session) ?? session.workspaceId,
@@ -412,7 +417,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     const source = store('kimi.sessions')?.sessions?.find((entry) => entry.id === session);
     if (!source) return null;
     const workspaces = store('kimi.workspaces');
-    const project = workspaces?.workspacesView?.find((item) => item.id === workspaces.workspaceIdForSession?.(source));
+    const workspaceId = workspaces?.workspaceIdForSession?.(source) ?? source.workspaceId;
+    const project = workspaceView(workspaces).items.find((item) => item.id === workspaceId);
     const host = remoteIdOrigin(session)?.host ?? source.hostId ?? project?.hostId;
     if (!hostReady(host)) return null;
     const roots = workspaces?.sessionPanelRoots?.(source)?.roots ??
@@ -447,7 +453,6 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       else delete window[terminalHook];
     });
   }
-  const nativeUi = createNativeUi(window, app, boot.nativeUi);
   const snippets = createSnippetLibrary(window.localStorage);
   const remoteSidebar = createRemoteSidebar(remote, { language, activeSession, schedule, terminal, nativeUi, store });
   const remoteManager = remoteSidebar.createManager();
@@ -603,14 +608,14 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     const routeId = sessionIdAtPath(window.location.pathname);
     const route = remoteIdOrigin(routeId);
     const active = remoteIdOrigin(activeSession());
-    const workspace = store('kimi.workspaces')?.visibleWorkspace?.hostId;
+    const workspace = workspaceView().visible?.hostId;
     const host = route?.host ?? active?.host ?? (remoteHostOrigin(workspace) ? workspace : undefined);
     return { host, switching: Boolean(route && routeId !== activeSession()) };
   }
 
   function cachedSearchMatches(query) {
     const sessions = store('kimi.sessions')?.sessions ?? [];
-    const projects = new Map((store('kimi.workspaces')?.workspacesView ?? []).map((project) => [project.id, project]));
+    const projects = new Map(workspaceView().items.map((project) => [project.id, project]));
     const hosts = store('kimi.hosts');
     const needle = query.toLowerCase();
     return sessions.flatMap((session) => {
@@ -893,20 +898,12 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   function renderStandalone() {
     clearStandaloneControls(true);
     const workspaces = store('kimi.workspaces');
-    if (!workspaces) return;
-    const standalone = findStandaloneWorkspace(workspaces, standaloneRoot(workspaces.fsHome));
-    const groupName = text().standaloneGroup;
-    for (const workspace of workspaces.workspaces) {
-      if (workspace !== standalone && !isRemoteStandaloneWorkspace(workspace)) continue;
-      const { id, name } = workspace;
-      if (name === groupName || (!hasStandaloneDefaultName(workspace) &&
-          !Object.values(copy).some((labels) => labels.standaloneGroup === name))) continue;
-      const prior = originalNames.get(id);
-      originalNames.set(id, { name: prior && prior.applied === name ? prior.name : name, applied: groupName });
-      workspaces.applyWorkspaceRename(id, groupName);
-    }
-    const view = standalone && workspaces.workspacesView.find((entry) => entry.id === standalone.id);
-    const selected = standalone !== undefined && standalone.id === workspaces.activeWorkspaceId;
+    if (!Array.isArray(workspaces?.workspaces)) return;
+    const standalone = syncStandaloneNames(workspaces, text().standaloneGroup,
+      Object.values(copy).map((labels) => labels.standaloneGroup), originalNames);
+    const { ordered, activeId } = workspaceView(workspaces);
+    const view = standalone && ordered?.find((entry) => entry.id === standalone.id);
+    const selected = standalone !== undefined && standalone.id === activeId;
     for (const row of app.querySelectorAll(projectRow)) syncProjectPicker(row, standalone, view, selected);
   }
 
@@ -926,7 +923,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     clearProjectGroups(app, (id) => Boolean(hosts?.blocked?.(id)), true);
     if (hosts && workspaces) {
       for (const menu of app.querySelectorAll(projectMenu)) {
-        groupRemoteProjects(menu, workspaces.workspacesView, hosts.hosts, (id) => hosts.blocked(id),
+        groupRemoteProjects(menu, workspaceView(workspaces).ordered ?? [], hosts.hosts, (id) => hosts.blocked(id),
           t && typeof hosts.workspacePathLabel === 'function' ? (entry) => hosts.workspacePathLabel(entry, t) : undefined, nativeUi);
       }
     }
@@ -1176,7 +1173,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         draw(scope, 'prompt-snippets', installPromptSnippets(window, app, {
           scope, language, library: snippets,
           context: () => workspacePage.isOpen ? undefined : JSON.stringify([activeSession(), window.location.pathname,
-            store('kimi.workspaces')?.activeWorkspaceId]),
+            workspaceView().activeId]),
         }), ['kimi.sessions', 'kimi.workspaces']);
       },
     },
@@ -1197,7 +1194,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           }
           const workspaces = store('kimi.workspaces');
           for (const [id, { name, applied }] of originalNames) {
-            if (workspaces?.workspaces.some((entry) => entry.id === id && entry.name === applied)) {
+            if (workspaces?.workspaces?.some((entry) => entry.id === id && entry.name === applied)) {
               workspaces.applyWorkspaceRename(id, name);
             }
           }
@@ -1339,6 +1336,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         }));
         draw(scope, 'remote-workspace-order', installRemoteWorkspaceOrder(window, {
           scope, getWorkspaces: () => store('kimi.workspaces'), changed: schedule,
+          getOrdered: (workspaces) => workspaceView(workspaces).ordered,
           preferencesReady: () => store('kimi.uiPreferences')?.synced !== false,
           initialOrder: preparation.nativeWorkspaceOrder,
         }), ['kimi.workspaces', 'kimi.uiPreferences']);

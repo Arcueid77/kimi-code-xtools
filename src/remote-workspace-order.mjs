@@ -54,6 +54,7 @@ function restoreOrder(order, visibleIds, saved) {
 
 export function installRemoteWorkspaceOrder(window, {
   scope, getWorkspaces, changed, preferencesReady, initialOrder = readNativeWorkspaceOrder(window),
+  getOrdered = (store) => store.workspacesView,
 }) {
   let saved = readOrder(window, storageKey);
   let bound;
@@ -80,8 +81,10 @@ export function installRemoteWorkspaceOrder(window, {
   scope.own(() => unsubscribe?.());
 
   function recordDrag(store, args, after) {
-    if (restoring || store.workspaceSortMode !== 'manual' || !Array.isArray(store.workspacesView)) return;
-    const before = projectsByHost(store.workspacesView.map(({ id }) => id));
+    if (restoring || store.workspaceSortMode !== 'manual') return;
+    const view = getOrdered(store);
+    if (!Array.isArray(view)) return;
+    const before = projectsByHost(view.map(({ id }) => id));
     const edits = [...projectsByHost(args[0])].filter(([host, ids]) => !sameOrder(before.get(host), ids));
     if (!edits.length) return;
     after(scope.guard(() => {
@@ -106,10 +109,11 @@ export function installRemoteWorkspaceOrder(window, {
       }));
     }
     if (!saved.size || store?.workspaceSortMode !== 'manual' || !preferencesReady() ||
-        typeof store.reorderWorkspaces !== 'function' || !Array.isArray(store.workspaceOrder) ||
-        !Array.isArray(store.workspacesView)) return;
+        typeof store.reorderWorkspaces !== 'function' || !Array.isArray(store.workspaceOrder)) return;
+    const view = getOrdered(store);
+    if (!Array.isArray(view)) return;
     const order = store.workspaceOrder;
-    const next = restoreOrder(order, store.workspacesView.map(({ id }) => id), saved);
+    const next = restoreOrder(order, view.map(({ id }) => id), saved);
     if (next === order) return;
     restoring = true;
     try { store.reorderWorkspaces(next); }

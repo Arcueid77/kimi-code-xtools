@@ -15,11 +15,23 @@ function component(source, name) {
   const raw = new RegExp(`([\\w$]+)=[\\w$]+\\(\\{__name:"${name}",`).exec(source)?.[1];
   if (!raw) return undefined;
   const scoped = new RegExp(`([\\w$]+)=[\\w$]+\\(${raw.replaceAll('$', '\\$')},\\[\\["__scopeId"`).exec(source)?.[1];
+  return exported(source, raw, scoped);
+}
+
+function exported(source, raw, scoped) {
+  if (!raw) return undefined;
   const symbols = [...source.matchAll(/\bexport\s*\{([^}]+)\}/g)].flatMap((match) => match[1].split(','));
   for (const binding of symbols) {
     const [local, symbol = local] = binding.trim().split(/\s+as\s+/);
     if ((local === scoped || local === raw) && identifier.test(symbol)) return symbol;
   }
+}
+
+// 1.7.1 moved the computed list out of Pinia. Reuse the shared accessor
+// imported by the app, never the factory that creates new watchers.
+function workspaceAccessor(source) {
+  const match = /return\{mergedWorkspaces:[^{}]{0,120}\bworkspacesView:[^{}]{0,150}\bactiveWorkspaceId:[^{}]{0,120}\bvisibleWorkspace:[^{}]{0,240}\}\}let ([\w$]+);function ([\w$]+)\(\)\{return \1\?\?=[\w$]+\(\),\1\}/.exec(source);
+  return exported(source, match?.[2]);
 }
 
 export function nativeControls(main, load) {
@@ -35,6 +47,10 @@ export function nativeControls(main, load) {
   for (const file of new Set(bindings.map((binding) => binding.file))) {
     const source = load(file);
     if (!source) continue;
+    const accessor = workspaceAccessor(source);
+    if (accessor && bindings.some((item) => item.file === file && item.symbol === accessor)) {
+      controls.workspaceViews = { file, symbol: accessor };
+    }
     for (const name of componentNames) {
       if (controls[name]) continue;
       const symbol = component(source, name);

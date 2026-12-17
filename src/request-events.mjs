@@ -1,4 +1,4 @@
-import { remoteHostOrigin, remoteId, remoteIdOrigin } from './remote-identity.mjs';
+import { promptSubmission, remoteHostOrigin, remoteId, remoteIdOrigin } from './remote-identity.mjs';
 import { stepMetrics, timestamp as date } from './request-metrics.mjs';
 
 const relevant = /"type"\s*:\s*"(?:turns(?:\.removed)?|turn\.(?:started|updated|ended)|item\.(?:started|ended))"/;
@@ -135,12 +135,15 @@ export function observePromptDelivery(patches, origin, recorder) {
   function target(input, options) {
     try {
       const url = new URL(input?.url ?? input);
-      if (url.origin !== origin() || (options?.method ?? input?.method ?? 'GET').toUpperCase() !== 'POST') return;
-      const match = url.pathname.match(/^\/api\/v1\/(?:hosts\/([^/]+)\/proxy\/api\/v1\/)?sessions\/([^/]+)\/(?:prompts|steer)$/);
-      if (!match) return;
-      const session = decodeURIComponent(match[2]);
+      const method = (options?.method ?? input?.method ?? 'GET').toUpperCase();
+      if (url.origin !== origin() || (method !== 'POST' && method !== 'PUT')) return;
+      const match = url.pathname.match(/^\/api\/v1(?:\/hosts\/([^/]+)\/proxy\/api\/v1)?(\/sessions\/.*)$/);
+      const route = match && promptSubmission(method, match[2]);
+      if (!route) return;
+      const session = decodeURIComponent(route.sessionId);
       const host = match[1] && decodeURIComponent(match[1]);
-      return host && remoteHostOrigin(host) && !remoteIdOrigin(session) ? remoteId(host, session) : session;
+      return { session: host && remoteHostOrigin(host) && !remoteIdOrigin(session) ? remoteId(host, session) : session,
+        promptId: route.promptId };
     } catch { return; }
   }
 
@@ -148,9 +151,10 @@ export function observePromptDelivery(patches, origin, recorder) {
     match: (input, options) => Boolean(target(input, options)),
     handle(next, input, options) {
       const response = next();
-      const session = target(input, options);
+      const { session, promptId } = target(input, options);
       async function report(detail) {
-        const id = typeof options?.body === 'string' ? JSON.parse(options.body).prompt_id : await input?.clone?.().json().then((data) => data?.prompt_id);
+        const id = promptId ?? (typeof options?.body === 'string' ? JSON.parse(options.body).prompt_id
+          : await input?.clone?.().json().then((data) => data?.prompt_id));
         if (typeof id === 'string') recorder.delivery(session, id, detail);
       }
       Promise.resolve(response).then(async (value) => {

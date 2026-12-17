@@ -10,6 +10,7 @@ import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, setUpdateChanne
 import { acquireProcessLock, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 import { standaloneRoot } from '../src/workspace.mjs';
+import { promptSubmission } from '../src/remote-identity.mjs';
 
 export const bridgeVersion = 1;
 const rendererOrigin = 'app://renderer';
@@ -26,6 +27,7 @@ export function bridgeDirectory(profile = homedir()) {
 
 function isAllowed(pathname, verb) {
   if (pathname === '/ws') return verb === 'UPGRADE';
+  if (verb === 'PUT') return Boolean(promptSubmission(verb, pathname));
   if (/^\/sessions(?:[/:]|$)/.test(pathname)) return ['GET', 'POST', 'DELETE', 'PATCH'].includes(verb);
   if (verb === 'GET' && (harmlessReads.has(pathname) || /^\/workspaces\/[^/]+\/(?:git-branches|trust|skills)$/.test(pathname))) return true;
   if (verb === 'GET' && /^\/files\/[^/]+$/.test(pathname)) return true;
@@ -56,13 +58,14 @@ export async function bodyOf(req, limit = requestLimit) {
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
 
-export function acceptRenderer(req, res, secret) {
+export function acceptRenderer(req, res, secret, allowPut) {
   if (req.headers.origin !== rendererOrigin) { json(res, 403, { error: 'invalid-origin' }); return false; }
   res.setHeader('access-control-allow-origin', rendererOrigin);
   res.setHeader('vary', 'Origin');
   if (req.method === 'OPTIONS') {
     res.setHeader('access-control-allow-headers', 'authorization,content-type,accept,range');
-    res.setHeader('access-control-allow-methods', 'GET,POST,DELETE,PATCH,OPTIONS');
+    res.setHeader('access-control-allow-methods', allowPut?.(req.url)
+      ? 'GET,POST,PUT,DELETE,PATCH,OPTIONS' : 'GET,POST,DELETE,PATCH,OPTIONS');
     if (req.headers['access-control-request-private-network'] === 'true') res.setHeader('access-control-allow-private-network', 'true');
     res.writeHead(204).end();
     return false;
@@ -183,8 +186,13 @@ export async function startRemoteBridge({
     return current.account;
   }
 
+  function allowPut(path) {
+    try { return isAllowed(parseRemote(path).pathname, 'PUT'); }
+    catch { return false; }
+  }
+
   const server = createServer(async (req, res) => {
-    if (!acceptRenderer(req, res, secret)) return;
+    if (!acceptRenderer(req, res, secret, allowPut)) return;
     const disconnect = new AbortController();
     res.once('close', () => { if (!res.writableEnded) disconnect.abort(); });
     try {

@@ -90,6 +90,15 @@ export function originalId(host, value) {
   return key?.id ?? value;
 }
 
+// KAP puts the caller's prompt ID in the URL for PUT, in the body for legacy POST.
+// Match submissions only. Queue changes, aborts and prompts:steer are separate actions.
+export function promptSubmission(method, pathname) {
+  let match;
+  if (method === 'PUT') match = /^\/sessions\/([^/:?#]+)\/prompts\/([A-Za-z0-9_-]{1,128})$/.exec(pathname);
+  if (method === 'POST') match = /^\/sessions\/([^/:?#]+)\/(?:prompts|steer)$/.exec(pathname);
+  if (match) return { sessionId: match[1], promptId: match[2] };
+}
+
 export function originalBody(value, host, files = true) {
   if (Array.isArray(value)) return value.map((entry) => originalBody(entry, host, files));
   if (!value || typeof value !== 'object') return value;

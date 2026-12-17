@@ -1,4 +1,4 @@
-import { originalBody, originalPath, remoteHost, remoteHostOrigin, remoteIdOrigin, tagRemote } from './remote-identity.mjs';
+import { originalBody, originalPath, promptSubmission, remoteHost, remoteHostOrigin, remoteIdOrigin, tagRemote } from './remote-identity.mjs';
 import { searchAcrossDevices } from './cross-device-search.mjs';
 import { installRemoteSessionUrls, sessionIdAtPath, sessionPath } from './remote-session-url.mjs';
 import { createScope } from './feature-manager.mjs';
@@ -265,17 +265,23 @@ export function createRemoteAdapter(window, {
       }
       operation = operationKey(host, path, method, body);
       if (operation && operations.has(operation.key)) return confirmPrompt(host, operation);
-      if (operation) operations.set(operation.key, Date.now());
+      if (operation) {
+        operations.set(operation.key, Date.now());
+        if (operations.size > recordLimit) operations.delete(operations.keys().next().value);
+      }
       const response = await bridge(target, { method, headers, body, signal });
       if (scope !== sessions) return failure('feature-disabled', 403);
       if (operation && response.status >= 500) return confirmPrompt(host, operation);
-      if (operation) operations.delete(operation.key);
       if (remoteHostOrigin(host)?.account !== inventory?.account) return failure('account-changed');
-      if (operations.size > recordLimit) operations.delete(operations.keys().next().value);
       if (response.ok && fileContent(path, method)) return response;
       const contentType = response.headers.get('content-type') ?? '';
-      if (!contentType.includes('json')) return response.status === 401 ? failure('Remote Control sign-in expired.') : response;
+      if (!contentType.includes('json')) {
+        if (operation && response.ok) return confirmPrompt(host, operation);
+        if (operation) operations.delete(operation.key);
+        return response.status === 401 ? failure('Remote Control sign-in expired.') : response;
+      }
       const envelope = await response.json();
+      if (operation) operations.delete(operation.key);
       if (!response.ok && envelope.error) {
         if (response.status === 401) void refresh(true);
         return failure(envelope.error, response.status === 403 ? 403 : 503);
@@ -290,19 +296,24 @@ export function createRemoteAdapter(window, {
   }
 
   function operationKey(host, path, method, body) {
-    if (method !== 'POST' || typeof body !== 'string' || !/\/(?:prompts|steer)(?:\?|$)/.test(path)) return null;
-    const parsed = JSON.parse(body);
-    const id = parsed.prompt_id;
-    return id ? { key: `${host}\0${path}\0${id}`, id, path: path.replace(/\/(?:prompts|steer)(?:\?.*)?$/, '/prompts') } : null;
+    const route = promptSubmission(method, path.split('?', 1)[0]);
+    if (!route) return null;
+    const id = route.promptId ?? (typeof body === 'string' && JSON.parse(body)?.prompt_id);
+    if (typeof id !== 'string' || !id) return null;
+    const list = originalPath(`/sessions/${route.sessionId}/prompts`, host);
+    return { key: `${host}\0${list}\0${id}`, id, path: list };
   }
 
   async function confirmPrompt(host, operation) {
     try {
       const response = await bridge(brokerPath(host, operation.path));
-      const { data } = await response.json();
+      const { data, code } = await response.json();
       const active = data?.active?.prompt_id === operation.id;
-      const queued = Array.isArray(data?.queued) && data.queued.some((item) => item.prompt_id === operation.id);
-      if (active || queued) return result({ prompt_id: operation.id, status: active ? 'running' : 'queued' });
+      const item = active ? data.active : data?.queued?.find((entry) => entry.prompt_id === operation.id);
+      if (response.ok && code === 0 && item && item.status !== 'failed') {
+        return result({ prompt_id: operation.id, user_message_id: item.user_message_id,
+          status: item.status ?? (active ? 'running' : 'queued') });
+      }
     } catch {}
     return failure('Remote send result is uncertain. Check the conversation before retrying.');
   }
@@ -516,7 +527,7 @@ export function createRemoteAdapter(window, {
     try { url = new URL(target, window.location.href); } catch { return null; }
     if (url.origin !== kapOrigin() || !url.pathname.startsWith(`${api}/`)) return null;
     const path = url.pathname.slice(api.length);
-    return { url, path, remote: remoteRoute(path), method: options?.method ?? input?.method ?? 'GET' };
+    return { url, path, remote: remoteRoute(path), method: (options?.method ?? input?.method ?? 'GET').toUpperCase() };
   }
 
   const sessionHttp = {
@@ -568,7 +579,7 @@ export function createRemoteAdapter(window, {
     match(input, options) {
       const target = httpTarget(input, options);
       return attachments && !attachments.signal.aborted && target && (target.remote ? fileRequest(target.remote.path) :
-        target.method === 'POST' && /^\/sessions\/[^/]+\/(?:prompts|steer)$/.test(target.path));
+        Boolean(promptSubmission(target.method, target.path)));
     },
     async handle(next, input, options) {
       const { url, remote } = httpTarget(input, options);

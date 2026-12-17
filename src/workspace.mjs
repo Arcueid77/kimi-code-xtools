@@ -32,6 +32,35 @@ export function hasStandaloneDefaultName({ name, root }) {
   return !name || name === root.split(/[\\/]/).filter(Boolean).at(-1) || pathKey(name) === pathKey(root);
 }
 
+// Older clients expose unwrapped Pinia getters. 1.7.1 shares Vue computed
+// refs separately. The raw catalog is safe for labels, never for saving order.
+export function workspacePresentation(store, views) {
+  try {
+    const native = store?.workspacesView !== undefined ? store : undefined;
+    const ordered = native ? native.workspacesView : views?.workspacesView?.value;
+    if (Array.isArray(ordered)) {
+      return { items: ordered, ordered, activeId: native ? native.activeWorkspaceId : views.activeWorkspaceId.value,
+        visible: native ? native.visibleWorkspace : views.visibleWorkspace?.value };
+    }
+  } catch { /* The app can still be initializing the shared projection. */ }
+  const items = Array.isArray(store?.workspaces) ? store.workspaces : [];
+  return { items, activeId: store?.activeWorkspaceId ?? store?.storedActiveWorkspaceId };
+}
+
+export function syncStandaloneNames(workspaces, groupName, aliases, originalNames) {
+  if (!Array.isArray(workspaces?.workspaces)) return;
+  const standalone = findStandaloneWorkspace(workspaces, standaloneRoot(workspaces.fsHome));
+  for (const workspace of workspaces.workspaces) {
+    if (workspace !== standalone && !isRemoteStandaloneWorkspace(workspace)) continue;
+    const { id, name } = workspace;
+    if (name === groupName || (!hasStandaloneDefaultName(workspace) && !aliases.includes(name))) continue;
+    const prior = originalNames.get(id);
+    originalNames.set(id, { name: prior && prior.applied === name ? prior.name : name, applied: groupName });
+    workspaces.applyWorkspaceRename(id, groupName);
+  }
+  return standalone;
+}
+
 export async function openStandaloneSession(window, workspaces, { signal, nativeFetch = window.fetch.bind(window) } = {}) {
   const kap = (path, body) => localKap(window, nativeFetch, path, { body, signal });
   const home = workspaces.fsHome || (await kap('/fs:home'))?.home;

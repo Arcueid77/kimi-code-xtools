@@ -49,13 +49,36 @@ function desktop(storage = new Map()) {
   };
 }
 
-function attach(fixture, { initialOrder, preferencesReady = () => true } = {}) {
+function attach(fixture, { initialOrder, preferencesReady = () => true, getOrdered } = {}) {
   const scope = createScope();
   const restore = installRemoteWorkspaceOrder(fixture.window, {
-    scope, getWorkspaces: () => fixture.store, changed() {}, initialOrder, preferencesReady,
+    scope, getWorkspaces: () => fixture.store, changed() {}, initialOrder, preferencesReady, getOrdered,
   });
   return { restore, close: () => scope.dispose() };
 }
+
+test('1.7.1 waits for the separate computed project list before restoring or recording a drag', async () => {
+  const fixture = desktop();
+  const { store } = fixture;
+  const computed = Object.getOwnPropertyDescriptor(store, 'workspacesView').get.bind(store);
+  delete store.workspacesView;
+  let ready = false;
+  const view = attach(fixture, { getOrdered: () => ready ? computed() : undefined });
+  try {
+    fixture.load([...local, a, b]);
+    view.restore();
+    ready = true;
+    store.reorderWorkspaces([...local, b, a]);
+    fixture.load(local);
+    fixture.load([...local, a, b]);
+    ready = false;
+    view.restore();
+    assert.deepEqual(store.workspaceOrder.slice(0, 2), [a, b]);
+    ready = true;
+    view.restore();
+    assert.deepEqual(store.workspaceOrder, [b, a, ...local]);
+  } finally { await view.close(); }
+});
 
 test('native project drag survives reopening ahead of the remote catalog and a later reconnect', async () => {
   const first = desktop();

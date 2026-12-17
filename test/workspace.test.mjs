@@ -1,10 +1,65 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { remoteHost, remoteId } from '../src/remote-identity.mjs';
-import { findStandaloneWorkspace, hasStandaloneDefaultName, isRemoteStandaloneWorkspace, openStandaloneSession, standaloneRoot } from '../src/workspace.mjs';
+import { findStandaloneWorkspace, hasStandaloneDefaultName, isRemoteStandaloneWorkspace, openStandaloneSession,
+  standaloneRoot, syncStandaloneNames, workspacePresentation } from '../src/workspace.mjs';
+import { nativeControls } from '../scripts/native-ui.mjs';
 
 const home = 'C:\\Users\\Example';
 const root = standaloneRoot(home);
+
+test('standalone aliases survive a split workspace store, list refresh and language change', () => {
+  const hostId = remoteHost('account', 'device');
+  const name = '.kimi-code-xtools-standalone';
+  const local = { id: 'local', kind: 'implicit', root, name };
+  const remote = { ...local, hostId, id: remoteId(hostId, 'local'), root: '/home/user/' + name };
+  const custom = { ...remote, id: remoteId(hostId, 'custom'), name: 'Notes' };
+  const managed = { ...local, id: 'other', kind: 'managed' };
+  const store = {
+    fsHome: home, storedActiveWorkspaceId: local.id, workspaces: [local, remote, custom, managed],
+    applyWorkspaceRename(id, label) {
+      this.workspaces = this.workspaces.map((row) => row.id === id ? { ...row, name: label } : row);
+    },
+  };
+  const saved = new Map();
+  const aliases = ['无项目会话', 'No project'];
+  const render = (language) => syncStandaloneNames(store, aliases[language], aliases, saved);
+  assert.equal(render(0).id, local.id);
+  assert.deepEqual(store.workspaces.map((item) => item.name), [aliases[0], aliases[0], 'Notes', name]);
+  assert.equal(workspacePresentation(store).activeId, local.id);
+  assert.equal(workspacePresentation(store).ordered, undefined);
+  assert.equal(workspacePresentation(store, { workspacesView: { get value() { throw new Error('initializing'); } } }).items,
+    store.workspaces);
+  const views = {
+    workspacesView: { get value() { return [...store.workspaces].reverse(); } },
+    activeWorkspaceId: { value: remote.id }, visibleWorkspace: { value: remote },
+  };
+  render(1);
+  assert.equal(workspacePresentation(store, views).activeId, remote.id);
+  assert.equal(workspacePresentation(store, views).visible.hostId, hostId);
+  assert.deepEqual(workspacePresentation(store, views).ordered.map((row) => row.name), [name, 'Notes', aliases[1], aliases[1]]);
+  assert.deepEqual([...saved.values()].map((item) => item.name), [name, name]);
+  store.workspaces = [local, remote];
+  render(0);
+  render(0);
+  assert.deepEqual(store.workspaces.map((row) => row.name), [aliases[0], aliases[0]]);
+  const old = { workspacesView: [local], activeWorkspaceId: local.id, visibleWorkspace: local };
+  assert.equal(workspacePresentation(old, views).activeId, local.id);
+  assert.equal(workspacePresentation(old).ordered, old.workspacesView);
+});
+
+test('native discovery accepts only an imported shared workspace accessor, independent of bundle names', () => {
+  const boot = 'import{v as make,d$ as getViews}from"./shared.js";const app=make(Root).use(plugin);app.mount("#app")';
+  const controls = 'import{h as draw}from"./vue.js";draw(t,{name:x.icon,size:"md"},null,' +
+    ['Checkbox', 'Button', 'Input', 'Menu'].map((name) => name + '=define({__name:"' + name + '",setup(){}});').join('');
+  const views = 'function setup(){return{mergedWorkspaces:a,workspacesView:b,activeWorkspaceId:c,visibleWorkspace:d}}' +
+    'let memo;function shared(){return memo??=setup(),memo}';
+  const vendor = controls + views + 'export{Checkbox,Button,Input,Menu,shared as d$,setup as factory}';
+  const discover = (main, code) => nativeControls(main, (name) => name === 'shared.js' ? code : null);
+  assert.deepEqual(discover(boot, vendor).workspaceViews, { file: 'shared.js', symbol: 'd$' });
+  assert.equal(discover(boot.replace('d$', 'factory'), vendor).workspaceViews, undefined);
+  assert.equal(discover(boot, vendor.replace(views, '')).workspaceViews, undefined);
+});
 
 test('recognizes a remote implicit standalone group and preserves custom names', () => {
   const hostId = remoteHost('account', 'device');
