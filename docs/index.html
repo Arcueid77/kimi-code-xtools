@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kimi Code XTools | Your Kimi sessions, across devices</title>
+<meta name="description" content="Continue remote sessions in Kimi Code Desktop, find past code and terminal output, and bring CLI conversations into a new draft.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Kimi Code XTools">
+<meta property="og:description" content="Pick up a chat on another machine without leaving Kimi Code Desktop.">
+<meta property="og:url" content="https://arcueid77.github.io/kimi-code-xtools/">
+<meta property="og:image" content="https://arcueid77.github.io/kimi-code-xtools/images/zh/remote-attention.png">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#121e30;--line:#2d4059;--text:#edf4ff;--muted:#b4c4d9;--accent:#9aecc9}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 4%,#17344c 0,transparent 48%),var(--bg);color:var(--text);font:17px/1.65 system-ui,sans-serif}a{color:var(--accent);text-underline-offset:4px}a:focus-visible{outline:3px solid #fff;outline-offset:4px}header,main,footer{width:min(1120px,calc(100% - 36px));margin:auto}header,footer{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:20px 0}header{border-bottom:1px solid var(--line)}header nav{display:flex;gap:18px}header strong{letter-spacing:.04em}section{margin:58px 0}.hero{display:grid;grid-template-columns:1fr 1.14fr;gap:32px;align-items:center;margin-top:66px}.eyebrow{color:var(--accent);font-size:.82rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase}h1{font-size:clamp(2.3rem,5vw,4.25rem);line-height:1.04;letter-spacing:-.055em;margin:14px 0 20px}h2{font-size:clamp(1.65rem,3.5vw,2.35rem);line-height:1.2;margin:0 0 20px}h3{line-height:1.3;margin:0 0 10px}p{margin:0 0 14px}.lede{font-size:1.15rem}.muted,figcaption,footer{color:var(--muted)}.links{display:flex;gap:12px;flex-wrap:wrap;margin:23px 0 12px}.button{display:inline-block;background:var(--accent);color:#07281d;padding:10px 16px;border-radius:9px;font-weight:750;text-decoration:none}.button.secondary{background:transparent;color:var(--text);border:1px solid var(--line)}figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}figure img{display:block;width:100%;height:auto}figcaption{font-size:.85rem;padding:9px 13px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.card{padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px}.card p:last-child{margin-bottom:0}footer{border-top:1px solid var(--line);font-size:.9rem}
+@media(max-width:800px){.hero,.grid{grid-template-columns:1fr}.hero{margin-top:35px}section{margin:42px 0}}
+</style>
+</head>
+<body>
+<header><strong>Kimi Code XTools</strong><nav aria-label="Project links"><a href="#zh" lang="zh-CN">简体中文</a><a href="https://github.com/Arcueid77/kimi-code-xtools">GitHub</a></nav></header>
+<main>
+<section class="hero" aria-labelledby="headline">
+<div><p class="eyebrow">Open-source desktop extension</p>
+<h1 id="headline">Pick up a chat on another machine.</h1>
+<p class="lede">Open a remote project in the Kimi Code Desktop sidebar and continue the original conversation without switching to a browser.</p>
+<div class="links"><a class="button" href="https://github.com/Arcueid77/kimi-code-xtools/releases/latest">Download latest release</a><a class="button secondary" href="https://github.com/Arcueid77/kimi-code-xtools/blob/main/docs/installation.md">Install guide</a></div>
+<p class="muted">Windows x64: portable or installer. macOS and Linux: development launchers.</p></div>
+<figure><a href="images/zh/remote-attention.png"><img src="images/zh/remote-attention.png" alt="Kimi Code Desktop sidebar with remote projects and a queue of conversations awaiting attention"></a><figcaption>Remote projects and pending actions in Kimi Code Desktop. Screenshot uses demo data.</figcaption></figure>
+</section>
+<section aria-labelledby="features"><h2 id="features">What you can do</h2>
+<div class="grid"><article class="card"><h3>Check what needs you</h3><p>See which connected machine has a conversation waiting for approval or a reply. Open the original chat from the list.</p></article>
+<article class="card"><h3>Find the code you saw earlier</h3><p>Search local chat text and retained terminal output, then jump back to the matching turn.</p></article>
+<article class="card"><h3>Bring over a CLI conversation</h3><p>Preview a handoff from Claude Code, Codex CLI, Gemini CLI, or OpenCode and open it as a new draft.</p></article></div></section>
+<section id="zh" lang="zh-CN" aria-labelledby="cn"><h2 id="cn">在 Kimi Code 侧栏继续另一台电脑的对话</h2>
+<p>展开远程主机和项目，直接回到原会话；在「待处理」里看哪台设备还在等审批或回复。远控需要两台设备登录同一账号，目标机保持 Kimi Code Desktop 运行并开启远控。</p>
+<p><strong>Windows 第一次试用：</strong>退出 Kimi Code Desktop，从发布页下载 <code>windows-x64-portable.zip</code>，完整解压后运行 <code>Launch.cmd</code>，无需管理员权限。macOS 和 Linux 当前提供开发版启动器。</p>
+<p><a href="https://github.com/Arcueid77/kimi-code-xtools/releases/latest">下载最新版</a> · <a href="https://github.com/Arcueid77/kimi-code-xtools/blob/main/docs/compatibility.md">兼容性说明</a></p></section>
+</main>
+<footer><span>MIT licensed. An independent extension for Kimi Code Desktop.</span><a href="https://github.com/Arcueid77/kimi-code-xtools/issues">Report an issue</a></footer>
+</body>
+</html>
