@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -7,6 +8,28 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
+
+export function readDesktopVersion(directory) {
+  const exe = join(dirname(dirname(directory)), 'Kimi Code.exe');
+  if (process.platform !== 'win32' || !existsSync(exe)) return;
+  try {
+    const version = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '(Get-Item -LiteralPath $env:XTOOLS_OFFICIAL_EXE).VersionInfo.FileVersion'], {
+      env: { ...process.env, XTOOLS_OFFICIAL_EXE: exe }, encoding: 'utf8', timeout: 4000, windowsHide: true,
+    }).trim();
+    return /^\d+(?:\.\d+){1,3}$/.test(version) ? version : undefined;
+  } catch { return undefined; }
+}
+
+export async function readDesktopBuild(directory) {
+  const html = await readFile(join(directory, 'index.html'), 'utf8');
+  const encoded = html.match(/<!-- kimi-code-xtools:entry ([A-Za-z0-9+/=]+) -->/)?.[1];
+  const native = encoded ? Buffer.from(encoded, 'base64').toString('utf8') : html;
+  const main = native.match(/<script\b[^>]*\bsrc=["']\/assets\/(main-[\w.-]+\.js)["']/)?.[1];
+  const bytes = main && await readFile(join(directory, 'assets', main)).catch(() => null);
+  return { desktopVersion: readDesktopVersion(directory),
+    bundleHash: bytes ? createHash('sha256').update(bytes).digest('hex') : undefined };
+}
 
 export function updateDirectory(stateDir) {
   return join(stateDir, 'updates');

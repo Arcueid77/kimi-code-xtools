@@ -17,7 +17,7 @@ const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mj
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'request-history.mjs', 'cli-import.mjs',
   'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
 const helperSource = ['feature-config.mjs', 'request-metrics.mjs', 'workspace.mjs', 'remote-identity.mjs', 'secret-redaction.mjs',
-  'local-control.mjs'];
+  'local-control.mjs', 'compatibility.mjs'];
 
 export function isWindowsDesktop(renderer) {
   return process.platform === 'win32' && existsSync(join(dirname(dirname(renderer)), 'Kimi Code.exe'));

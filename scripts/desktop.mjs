@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
@@ -8,8 +8,9 @@ import { promisify } from 'node:util';
 import { bridgeReady, bridgeStatus, installBridge, isWindowsDesktop, profileDirectory, uninstallBridge } from './desktop-bridge-install.mjs';
 import { patchTerminalEntry } from './terminal-entry.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from './repair-state.mjs';
-import { readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
-import { automaticInstallation, defaultUpdateOrigin, repositoryOrigin } from './release-updater.mjs';
+import { readDesktopVersion, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
+import { desktopSupport } from '../src/compatibility.mjs';
+import { automaticInstallation, defaultUpdateOrigin, previousInstallation, repositoryOrigin } from './release-updater.mjs';
 import { featurePreset, modes, setFeatureMode } from '../src/feature-config.mjs';
 import { isSafeMode, readFeatures, saveFeatures, setSafeMode } from './feature-settings.mjs';
 import { nativeControls } from './native-ui.mjs';
@@ -30,7 +31,7 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
   'attention.mjs', 'session-markdown.mjs', 'request-events.mjs', 'request-page.mjs', 'quota-card.mjs', 'session-tools.mjs', 'bookmarks.mjs',
   'file-references.mjs', 'preview-tools.mjs', 'history-images.mjs', 'sidebar-tools.mjs', 'request-metrics.mjs', 'runtime-bootstrap.mjs',
   'diagnostic-insights.mjs', 'editor-flow.mjs', 'local-search.mjs', 'appearance.mjs', 'workflow-page.mjs',
-  'secret-redaction.mjs', 'prompt-snippets.mjs', 'config-repair.mjs'];
+  'secret-redaction.mjs', 'prompt-snippets.mjs', 'config-repair.mjs', 'compatibility.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs',
@@ -122,15 +123,7 @@ function replaceIndex(renderer, html) {
 }
 
 function desktopVersion(renderer) {
-  if (!isWindowsDesktop(renderer.dir)) return undefined;
-  try {
-    const version = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      '(Get-Item -LiteralPath $env:XTOOLS_OFFICIAL_EXE).VersionInfo.FileVersion'], {
-      env: { ...process.env, XTOOLS_OFFICIAL_EXE: join(dirname(dirname(renderer.dir)), 'Kimi Code.exe') },
-      encoding: 'utf8', timeout: 4000, windowsHide: true,
-    }).trim();
-    return /^\d+(?:\.\d+){1,3}$/.test(version) ? version : undefined;
-  } catch { return undefined; }
+  return readDesktopVersion(renderer.dir);
 }
 
 function nativeIdentity(renderer, originalPath) {
@@ -230,10 +223,19 @@ export function inspectDesktop(input) {
     index: renderer.original };
 }
 
+export function checkDesktopSupport(identity, automatic) {
+  const support = desktopSupport(identity);
+  if (support === 'incompatible') throw new Error('此版 XTools 与当前客户端不兼容。Incompatible Desktop build.');
+  if (automatic && support !== 'matched') {
+    throw new Error('当前客户端构建未验证，已保留原版。请手动确认安装。Unverified Desktop build. Manual approval required.');
+  }
+}
+
 async function installCachedRenderer(input, options) {
   const { base, sourceDir, bridgeBuild, repairId } = options;
   const renderer = loadRenderer(input);
   if (await isSafeMode(base)) throw new Error('XTools 安全模式已开启。');
+  if (isWindowsDesktop(renderer.dir)) checkDesktopSupport(inspectDesktop(input), options.automatic);
   const { settings } = await readFeatures(base, { terminalInstalled: renderer.terminal });
   const plan = prepareRenderer(renderer, { ...options, settings });
   if ((await bridgeStatus(base))?.build !== bridgeBuild) throw new Error('新版后台尚未就绪。');
@@ -285,6 +287,8 @@ export async function installWindowsDesktop(input, {
   }
   const result = await withProcessLock(join(base, 'install.pid'), async () => {
     if (await isSafeMode(base)) throw new Error('XTools 安全模式已开启。');
+    const identity = inspectDesktop(input);
+    if (isWindowsDesktop(renderer.dir)) checkDesktopSupport(identity, release === 'auto');
     const migrated = await readFeatures(base, { terminalInstalled: renderer.terminal });
     if (migrated.origin === 'default') await saveFeatures(base, migrated.settings);
     let cached;
@@ -300,14 +304,21 @@ export async function installWindowsDesktop(input, {
         throw new Error('客户端安装或自动更新设置已经变更。');
       }
     }
+    const previous = !repair && identity.releaseId && await previousInstallation(base, identity,
+      JSON.parse(readFileSync(join(sourceRoot, 'package.json'), 'utf8')).version).catch(() => null);
     const activeBridge = await installBridge({ base, startup });
     try {
       cached ??= stageOfflineCache(base, renderer.dir, activeBridge);
-      const info = { base, sourceDir: cacheSource(base, cached.id), bridgeBuild: activeBridge.revision };
+      const info = { base, sourceDir: cacheSource(base, cached.id), bridgeBuild: activeBridge.revision, automatic: release === 'auto' };
       const { cacheSaved, ...installed } = applyRenderer
         ? await applyRenderer(renderer.dir, info) : await installCachedRenderer(renderer.dir, info);
       if (installed.revision !== cached.revision) throw new Error('客户端版本与离线缓存不一致。');
       if (!cacheSaved && !repair) await writeJson(offlineCachePath(base), { ...cached, releaseId: installed.releaseId });
+      if (previous && installed.releaseId && installed.releaseId !== previous.id) {
+        await writeJson(join(updateDirectory(base), 'rollback.json'),
+          { ...previous, fromId: installed.releaseId, fromRevision: installed.revision })
+          .catch(() => console.warn('无法保存回退记录。Could not save rollback metadata.'));
+      }
       return { ...installed, bridgeBuild: activeBridge.revision };
     } catch (error) {
       try { await activeBridge.rollback(); } catch (failure) {
@@ -331,6 +342,7 @@ async function applyWindowsRenderer(input, options, receipt) {
     '--bridge-build', bridgeBuild, '--result', receipt, '--state-dir', base];
   if (releaseId) args.push('--release-id', releaseId);
   if (repairId) args.push('--repair-id', repairId);
+  if (options.automatic) args.push('--update-mode', 'auto');
   const matches = (result) => result.revision && result.releaseId === releaseId &&
     result.repairId === repairId && result.bridgeBuild === bridgeBuild;
   try {
@@ -463,7 +475,7 @@ function parseArgs(command, args) {
     ? new Set(['--app', '--release-id', '--state-dir', '--result', '--repair-id', '--cache-id', '--stamp', '--bridge-build'])
     : command === 'configure' ? new Set(['--app', '--terminal'])
     : ['safe', 'restore-entry'].includes(command) ? new Set(['--app', '--state-dir']) : new Set(['--app']);
-  if (command === 'release-install') allowed.add('--update-mode');
+  if (['release-install', 'renderer-install'].includes(command)) allowed.add('--update-mode');
   const parsed = Object.create(null);
   for (let i = 0; i < args.length; i += 2) {
     const option = args[i];
@@ -511,6 +523,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       const repair = command === 'repair-install' ? { cacheId: flags['--cache-id'], stamp: flags['--stamp'] } : undefined;
       const result = command === 'renderer-install' ? await installCachedRenderer(input, {
         sourceDir: sourceRoot, releaseId, repairId, bridgeBuild: flags['--bridge-build'], base: flags['--state-dir'],
+        automatic: flags['--update-mode'] === 'auto',
       }) : await installWindowsDesktop(input, {
         base: flags['--state-dir'], release: command === 'release-install' ? updateMode : undefined, repair,
         applyRenderer: (path, info) => applyWindowsRenderer(path, { ...info, releaseId, repairId }, receipt + '.renderer'),

@@ -1,0 +1,68 @@
+[
+  {
+    "version": "1.6.1",
+    "hash": "35f71e1bb4b7fb5d58137e5027cd8114b2cea0cc7059524f4e0adb404d86a439",
+    "method": "POST",
+    "accepted": [
+      "POST"
+    ],
+    "refresh": "store",
+    "steer": true,
+    "terminal": true,
+    "workspace": "store",
+    "controls": true,
+    "composer": true,
+    "size": 152687872,
+    "digest": "HaNnhP45moZnG8jru9hvhDeQsDZJnH8JsCBm6c2u1ecmR25gzhS7ReGvixj+f1xsudvrs4++VXw3+IwhIzUwcw=="
+  },
+  {
+    "version": "1.7.0",
+    "hash": "72a21b7482881522775a51da6686f85b138def25f83cf2bf355a39caa415623b",
+    "method": "POST",
+    "accepted": [
+      "POST"
+    ],
+    "refresh": "api",
+    "steer": true,
+    "terminal": true,
+    "workspace": "store",
+    "controls": true,
+    "composer": true,
+    "size": 152635056,
+    "digest": "jTIoawK5ltAYeHHfM/oAmB8zmiEpJt6zg1NyecuuWA3Xxx3vOhzoG+xkBPjDQfbglHmRomuQj98hS5Dilvh/pA=="
+  },
+  {
+    "version": "1.7.1",
+    "hash": "e06fd1895516188aa0fdf9c50ff32f3eccb6a98a162e88c7d449e49e18be07fe",
+    "method": "PUT",
+    "accepted": [
+      "POST",
+      "PUT"
+    ],
+    "refresh": "api",
+    "steer": true,
+    "terminal": true,
+    "workspace": "accessor",
+    "controls": true,
+    "composer": true,
+    "size": 152672456,
+    "digest": "Y1fuemv4QlZYD0SfLVD+xKduF6wkbOPl5sFsSLqBuMHq0zeFLrmos2e4C5NHgUQ2yhlOqAb43hI2wjO2/5OKMg=="
+  },
+  {
+    "version": "1.8.0-canary.20261218032515-de6c33a",
+    "hash": "30f548cfa67011f402eb3bf597a28332a2c03c022a5c1a886f3934f1fa316aa5",
+    "method": "PUT",
+    "accepted": [
+      "POST",
+      "PUT"
+    ],
+    "refresh": "api",
+    "steer": true,
+    "terminal": true,
+    "workspace": "accessor",
+    "controls": true,
+    "composer": true,
+    "size": 152730672,
+    "digest": "m1A56fYyhjiZiyEguGf9DBkGUnzuDsYXBUSahJ6APVkhckZZ1S7O3vYj4Lz0nyJhyWRTeYwoaB7pCcCr5gD+Xg=="
+  }
+]

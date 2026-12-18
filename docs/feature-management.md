@@ -120,6 +120,16 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 
 ## 兼容探测
 
+**功能** 页显示当前构建是否匹配[前端兼容矩阵](compatibility.md)。状态「运行中」只代表该模块已启动。诊断使用 `lastStarted` 记录最近启动，旧版 `lastVerified` 只按启动记录迁移。涉及历史写入的轮次回退继续按单项验证范围限制。
+
+远控刷新优先使用原生 `loadWorkspaces`。新版改用共享客户端的 `listWorkspaces` 和 Store 的 `applyWorkspaceList`，保留移除检查点。等待期间切换主机或关闭功能会丢弃过期结果。缺少接口时提示项目刷新受限。安装版终端只在唯一工厂匹配时接入，保留额外参数。
+
+后台按授权设备列表提供的版本决定投递路径。目标为 1.6.1 或 1.7.0 时，将新式 PUT 的排队和插队分别转给旧式 POST 的 `prompts` 和 `steer`，保留消息 ID。不识别的投递方式在转换前拒绝。其他设备保持原生方法。写入结果不明时只核对所属设备的队列。
+
+维护者可运行 `npm run compat:check` 检查矩阵和投递组合，Windows 下用 `npm run compat:verify` 核验固定版本官方包。需要 7-Zip 和 Chrome，路径可用 `XTOOLS_7Z`、`CHROME_PATH` 指定。已下载的原名安装包可放在 `XTOOLS_DESKTOP_FIXTURES`。更新 `scripts/desktop-builds.json` 和 `src/compatibility.mjs` 后运行 `node scripts/compatibility-check.mjs --write` 生成矩阵。
+
+每小时的工作流读取 Windows、macOS、Linux 的 Stable 和 Canary 清单，记录各架构发布包摘要。Windows 新包校验大小和 SHA-512 后提取资源做静态探测，只缓存检查记录。正式版未匹配时工作流报错，Canary 变化用于预警。固定版本的正式包回归失败会阻止发布。预警不会自动发布 XTools 或修改用户设置。
+
 - 安装时记录官方主模块名称、SHA-256 和 XTools revision。终端入口结构识别失败时，其他模块仍由独立加载器运行。
 - 运行时检查 Store 操作、挂载点、网络能力及主机接口。连续运行异常会停用当前模块，依赖模块随之降级。
 - 原生主机目录提供账号设备的明确标记时，会话适配让出路由和列表。官方设备接口保留自己的请求处理。维护者应为新增原生标记补充测试用例。
@@ -129,6 +139,10 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 - 额度快照和请求历史按当前账号与空间读取。已知 Token 与字段齐全的样本分别计数，原生通知覆盖通过当前运行时的通知状态与事件核对。
 
 ## 升级检查与恢复
+
+`update.json` 的可选 `compatibility` 字段包含构建列表 `tested` 和禁止安装的版本 `blocked`。新版后台下载前检查，下载后复核构建与入口。候选安装器切换后台前和写入入口前独立检查自己的规则。旧清单仍可解析。客户端升级后的离线修复沿用现有版本，功能按实际能力重新探测。
+
+回退候选来自上次较低版本的正式安装记录，要求应用目录、仓库、入口、缓存、后台构建和本次官方主模块一致。旧版须有同构建运行记录，至少一个模块启动，无已报告的失败或挂钩冲突。只有当前安装仍匹配记录才显示候选。确认后校验指定标签的清单、Release ID、提交、下载包大小和 SHA-256。回退沿用安装锁、入口和后台联合校验及空闲重载。开始安装前关闭自动安装，即使后续安装失败也保持关闭。
 
 [正式 Release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)提供各平台发布包和 `update.json`。开发包状态和目标平台的桌面验收范围见[平台支持矩阵](support.md)。
 

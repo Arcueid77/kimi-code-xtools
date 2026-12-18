@@ -412,6 +412,8 @@
 .xtools-settings-block > h3:first-child { margin-block-start: 0; }
 .xtools-settings-block [data-settings-slot="dav"] { margin-block-start: var(--space-3, 12px); }
 .xtools-maintenance-settings, .xtools-feature-list > * + * { border-block-start: var(--p-hairline) solid var(--color-line); }
+.xtools-maintenance-settings .xtools-workspace-row:first-child { flex-wrap: wrap; }
+.xtools-maintenance-settings .xtools-workspace-row:first-child > div { flex: 1 1 14rem; }
 .xtools-color-reset { justify-content: flex-end; }
 .xtools-settings-block [data-value="settingsImport"]:empty { display: none; }
 .xtools-workflow-group { padding: var(--space-4, 16px); }

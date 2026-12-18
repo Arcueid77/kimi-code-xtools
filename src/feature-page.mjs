@@ -1,4 +1,5 @@
 import { featureDefinitions, modes, profiles } from './feature-config.mjs';
+import { desktopSupport } from './compatibility.mjs';
 
 const words = {
   zh: {
@@ -10,7 +11,7 @@ const words = {
     safe: '进入硬安全模式', export: '导出诊断', failedSafe: '请在安装包目录运行 .\\Install.cmd --safe on，源码版用 npm run desktop:safe -- on。',
     failedSafeLauncher: '请从 XTools 启动入口传入 --safe。',
     localOnly: '已保存在客户端。维护后台恢复后可重新保存。',
-    running: '运行中', disabled: '已关闭', unsupported: '不兼容', degraded: '降级运行',
+    running: '运行中', disabled: '已关闭', unsupported: '不兼容', unverified: '未验证', degraded: '降级运行',
     'dependency-disabled': '依赖已停用', superseded: '已有官方功能', failed: '启动失败', 'restart-required': '需要重启',
     'native-account-devices': '当前 Desktop 已提供账号设备。',
     'native-hosts-incompatible': '返回的主机能力与远端适配不匹配。',
@@ -33,6 +34,8 @@ const words = {
     'undo-unverified': '此客户端版本的轮次回退未验证。可继续使用原生分叉。',
     'native-folder-drop': '可将本地文件夹拖到原生项目侧栏。',
     'missing-native-folder-drop': '未确认当前客户端的原生文件夹拖入能力。',
+    'unverified-folder-drop': '已找到文件路径接口，当前版本的文件夹拖入尚未验证。',
+    'missing-project-refresh': '缺少原生项目刷新接口。远程会话仍可用，项目列表可能需要重载。',
     'missing-native-badge': '当前平台或客户端缺少已确认的原生角标接入。',
     'workflow-helper-unavailable': '新版维护后台未就绪。',
     'secure-storage-unavailable': '本机系统凭据库不可用。请确认凭据库已解锁，Linux 还需可用的 Secret Service。',
@@ -50,7 +53,7 @@ const words = {
     safe: 'Enter hard safe mode', export: 'Export diagnostics', failedSafe: 'Run .\\Install.cmd --safe on in the extracted installer folder or npm run desktop:safe -- on from source.',
     failedSafeLauncher: 'Run the XTools launcher with --safe.',
     localOnly: 'Saved in this client. Save again when the helper reconnects.',
-    running: 'Running', disabled: 'Disabled', unsupported: 'Unsupported', degraded: 'Degraded',
+    running: 'Running', disabled: 'Disabled', unsupported: 'Unsupported', unverified: 'Unverified', degraded: 'Degraded',
     'dependency-disabled': 'Dependency disabled', superseded: 'Superseded', failed: 'Failed', 'restart-required': 'Restart required',
     'native-account-devices': 'This Desktop has native account devices.',
     'native-hosts-incompatible': 'The native hosts response is incompatible.',
@@ -73,6 +76,8 @@ const words = {
     'undo-unverified': 'Turn rewind is unverified for this client. Use the native Fork action.',
     'native-folder-drop': 'Drop a local folder onto the native project sidebar.',
     'missing-native-folder-drop': 'Native folder drop support could not be confirmed.',
+    'unverified-folder-drop': 'The file API is present. Folder drop has not been verified on this build.',
+    'missing-project-refresh': 'Native project refresh unavailable. Remote sessions remain available, but the list may need a reload.',
     'missing-native-badge': 'A supported native badge integration was not found.',
     'workflow-helper-unavailable': 'The updated maintenance helper is unavailable.',
     'secure-storage-unavailable': 'OS secure storage is unavailable. Unlock the credential store. Linux requires an accessible Secret Service.',
@@ -117,6 +122,8 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
   const definitions = new Map(featureDefinitions.map((feature) => [feature.id, feature]));
   const root = document.createElement('div');
   const summary = document.createElement('div');
+  const compatibility = document.createElement('p');
+  compatibility.className = 'xtools-workspace-note';
   const info = document.createElement('p');
   info.className = 'xtools-workspace-note';
   info.setAttribute('role', 'status');
@@ -172,7 +179,7 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
   const safe = button(async () => { if (!(await api.safe())) { note = 'failedSafe'; render(); } });
   summary.className = 'xtools-feature-actions';
   summary.append(profile, recommended, probe, disable);
-  root.append(searchField, summary, info, table, noMatches);
+  root.append(searchField, summary, compatibility, info, table, noMatches);
   const download = button(() => {
     const url = URL.createObjectURL(new Blob([output.textContent], { type: 'application/json' }));
     const anchor = document.createElement('a');
@@ -238,6 +245,14 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     const key = JSON.stringify([value, zh, note]);
     if (updated === key && (!nativeUi.available || buttons.every(({ view }) => view))) return;
     updated = key;
+    const match = desktopSupport(value.boot);
+    const statusLabel = {
+      matched: zh ? '前端构建已匹配' : 'Renderer build matched',
+      incompatible: zh ? '已知不兼容' : 'Known incompatibility',
+      unverified: zh ? '此构建未验证，按功能探测' : 'Unverified build. Probing each feature',
+    };
+    compatibility.textContent = [`Kimi Code ${value.boot.desktopVersion || '—'}`, statusLabel[match],
+      zh ? '「运行中」表示模块已启动，实际操作需另行验证。' : 'Running means the module started. Live operations require separate verification.'].join(' · ');
     searchLabel.textContent = copy.search;
     for (const [group, { heading }] of groups) heading.textContent = copy[group];
     profileLabel.textContent = copy.profile;
@@ -262,14 +277,15 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
       const remove = id === 'remote.terminal' && value.boot.terminal && mode.value === 'off';
       const deps = meta.dependencies.map((dependency) => definitions.get(dependency).title[zh ? 0 : 1]).join(', ');
       detail.dataset.state = launcherTerminal ? 'unsupported' : status.state;
-      detail.textContent = [copy[detail.dataset.state],
+      const unverified = ['undo-unverified', 'unverified-folder-drop'].includes(status.reason);
+      detail.textContent = [unverified ? copy.unverified : copy[detail.dataset.state],
       copy[launcherTerminal ? 'runtime-terminal-unavailable' : remove ? 'terminal-remove' : status.reason] ??
         (status.state === 'restart-required' ? copy.explainRestart : ''),
       deps ? `${copy.dependencies} ${deps}` : ''].filter(Boolean).join(' · ');
     }
     filter(copy);
     const { desktopVersion, bundle, bundleHash, revision, terminal } = value.boot;
-    output.textContent = JSON.stringify({ desktopVersion, bundle, bundleHash, revision, terminal,
+    output.textContent = JSON.stringify({ desktopVersion, bundle, bundleHash, compatibility: match, revision, terminal,
       profile: value.settings.profile, features: value.states, hookConflicts: value.hookConflicts }, null, 2);
     for (const entry of buttons) {
       if (!entry.view) entry.view = nativeUi.replace(entry.node, 'Button', (ui) => ui.vnode(ui.Button, {

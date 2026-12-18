@@ -85,7 +85,7 @@ async function nativeManifest(cdp, session) {
   }));
   const assets = new Map(read);
   return { nativeUi: nativeControls(source, (name) => assets.get(name)),
-    bundle: index.slice('/assets/'.length), bundleHash: createHash('sha256').update(source).digest('hex').slice(0, 16) };
+    bundle: index.slice('/assets/'.length), bundleHash: createHash('sha256').update(source).digest('hex') };
 }
 
 export function createRuntimeAttachment(cdp, { onError = () => {} } = {}) {

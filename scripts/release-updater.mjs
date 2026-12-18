@@ -6,9 +6,10 @@ import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { liveBridge, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
+import { liveBridge, readDesktopBuild, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
 import { cacheSource, offlineCachePath, probeRepair, readRepairStatus } from './repair-state.mjs';
-import { isSafeMode } from './feature-settings.mjs';
+import { diagnosticsPath, isSafeMode } from './feature-settings.mjs';
+import { desktopSupport, validDesktopPolicy } from '../src/compatibility.mjs';
 
 const execute = promisify(execFile);
 export const checkInterval = 6 * 60 * 60_000;
@@ -145,7 +146,9 @@ function manifestRelease(value, repository) {
   }
   const { url, size, sha256 } = byName.get(`kimi-code-xtools-${tag}-windows-x64.zip`);
   if (size > maxArchiveBytes) throw invalid();
-  return { id: releaseId, tag, commit, asset: { url, size, sha256 } };
+  if (value.compatibility !== undefined && !validDesktopPolicy(value.compatibility)) throw invalid();
+  return { id: releaseId, tag, commit, asset: { url, size, sha256 },
+    ...(value.compatibility ? { compatibility: value.compatibility } : {}) };
 }
 
 async function latestBeta(config, repo, fetcher, retryAt) {
@@ -316,6 +319,52 @@ export function automaticInstallation(config) {
   return typeof config?.autoInstall === 'boolean' ? config.autoInstall : config?.enabled === true;
 }
 
+function sameBuild(a, b) {
+  return Boolean(a?.desktopVersion && a?.bundleHash && a.desktopVersion === b?.desktopVersion && a.bundleHash === b.bundleHash);
+}
+
+// A previous tag alone is not sufficient. Require a healthy installed cache and
+// a runtime report from that exact renderer before offering it as a fallback.
+export async function previousInstallation(stateDir, entry, nextVersion) {
+  const { installed } = await readJson(join(updateDirectory(stateDir), 'status.json')) ?? {};
+  if (!installed || installed.app !== entry.directory || installed.id !== entry.releaseId ||
+      installed.revision !== entry.revision || installed.bridgeBuild !== entry.bridgeBuild ||
+      !commitHash.test(installed.commit) || !versionTag.test(installed.tag) || betaTag.test(installed.tag) ||
+      versionAtLeast(installed.tag, 'v' + nextVersion)) return;
+  const runtime = await readJson(diagnosticsPath(stateDir));
+  if (!sameBuild(entry, runtime) || runtime.revision !== entry.revision || runtime.hookConflicts?.length ||
+      !Object.values(runtime.features ?? {}).some(item => item.state === 'running') ||
+      Object.values(runtime.features).some(item => item.state === 'failed')) return;
+  const cache = await readJson(offlineCachePath(stateDir));
+  if (cache?.app !== entry.directory || cache.revision !== entry.revision || cache.releaseId !== entry.releaseId ||
+      cache.bridgeBuild !== installed.bridgeBuild || (await probeRepair(stateDir)).phase !== 'healthy') return;
+  const { id, tag, commit, app, repository } = installed;
+  return { id, tag, commit, app, repository, desktopVersion: entry.desktopVersion, bundleHash: entry.bundleHash,
+    sha256: installed.asset?.sha256 };
+}
+
+async function rollbackTarget(root, config, entry) {
+  if (!config || !entry?.releaseId) return;
+  const saved = await readJson(join(root, 'rollback.json')).catch(() => null);
+  if (!saved || saved.app !== config.app || saved.repository !== config.repository ||
+      saved.fromId !== entry.releaseId || saved.fromRevision !== entry.revision ||
+      !versionTag.test(saved.tag) || betaTag.test(saved.tag) || !commitHash.test(saved.commit) ||
+      !/^[1-9]\d*$/.test(saved.id) || versionAtLeast(saved.tag, 'v' + entry.version)) return;
+  return saved;
+}
+
+export async function rollbackRelease(target, fetcher = fetch) {
+  apiRepository(target);
+  if (!versionTag.test(target.tag) || betaTag.test(target.tag)) throw new Error('rollback-unavailable');
+  const url = new URL(`https://github.com/${target.repository}/releases/download/${target.tag}/update.json`);
+  const response = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000));
+  if (!response?.ok || !response.body) throw new Error('rollback-unavailable');
+  const release = manifestRelease(await readUpdateManifest(response), target.repository);
+  if (release.id !== target.id || release.commit !== target.commit || release.tag !== target.tag ||
+      (target.sha256 && target.sha256 !== release.asset.sha256)) throw new Error('rollback-mismatch');
+  return release;
+}
+
 function installDiscoveredRelease(config, status) {
   return updateChannel(config?.channel) === updateChannel(status?.channel) && automaticInstallation(config) && (['available', 'installing'].includes(status?.phase) ||
     (status?.phase === 'rate-limited' && Boolean(status.tag)));
@@ -335,7 +384,7 @@ function isDue(config, status) {
 
 export async function checkForRelease(stateDir, {
   lookup = latestRelease, checkout = downloadRelease, install = installRelease, verify = verifyInstallation,
-  mode = 'auto', force = mode !== 'auto',
+  mode = 'auto', force = mode !== 'auto', approvedTag, identify = readDesktopBuild, previousRelease = rollbackRelease,
 } = {}) {
   const root = updateDirectory(stateDir);
   const settings = join(root, 'config.json');
@@ -366,25 +415,45 @@ export async function checkForRelease(stateDir, {
       const recovered = await recoverRelease(stateDir, config, previous.pending);
       if (recovered) return await finish({ phase: 'installed', tag: recovered.tag, installed: recovered });
       await finish({ phase: 'checking' });
-      release = await lookup(config, { retryAt });
+      const rollingBack = mode === 'rollback';
+      const target = rollingBack && await rollbackTarget(root, config, entry);
+      if (rollingBack && (!target || target.tag !== approvedTag || !sameBuild(target, await identify(config.app)))) {
+        throw new Error('rollback-unavailable');
+      }
+      release = rollingBack ? await previousRelease(target) : await lookup(config, { retryAt });
       if (!release) return await finish({ phase: 'no-release' });
       const current = previous.installed;
-      if (entry.releaseId === release.id || versionAtLeast(`v${entry.version}`, release.tag) ||
+      if (!rollingBack && (entry.releaseId === release.id || versionAtLeast(`v${entry.version}`, release.tag) ||
           (current?.app === config.app && current.repository === config.repository &&
-          current.id === entry.releaseId && current.revision === entry.revision && versionAtLeast(current.tag, release.tag))) {
+          current.id === entry.releaseId && current.revision === entry.revision && versionAtLeast(current.tag, release.tag)))) {
         return await finish({ phase: 'current', tag: release.tag });
       }
-      const manual = mode === 'install';
+      const manual = mode === 'install' || rollingBack;
+      const desktop = release.compatibility && await identify(config.app);
+      if (desktop) {
+        const support = desktopSupport(desktop, release.compatibility);
+        if (support === 'incompatible' || (support === 'unverified' && !rollingBack && (!manual || approvedTag !== release.tag))) {
+          return await finish({ phase: support, tag: release.tag, desktopVersion: desktop.desktopVersion });
+        }
+      }
+      if (approvedTag && approvedTag !== release.tag) return await finish({ phase: 'config-changed' });
       if (!manual && !automaticInstallation(config)) return await finish({ phase: 'available', tag: release.tag });
       await finish({ phase: 'installing', tag: release.tag });
       const candidate = await checkout(join(root, 'releases'), config, release);
       const latestConfig = await readJson(settings);
+      if (rollingBack || desktop) {
+        const now = await installedRenderer(config.app);
+        if (!sameBuild(target || desktop, await identify(config.app)) || now.revision !== entry.revision ||
+            now.releaseId !== entry.releaseId || now.bridgeBuild !== entry.bridgeBuild) throw new Error('desktop-changed');
+      }
       if (await isSafeMode(stateDir) || latestConfig?.app !== config.app || latestConfig?.repository !== config.repository ||
           latestConfig?.remote !== config.remote || updateChannel(latestConfig?.channel) !== channel ||
           (!manual && !automaticInstallation(latestConfig))) {
         return await finish({ phase: 'config-changed' });
       }
       installing = { release, commit: candidate.commit, app: config.app, repository: config.repository };
+      // Stop automatic reinstallation before the older helper takes over.
+      if (rollingBack && !(await setAutomaticUpdates(stateDir, false, 'autoInstall'))) throw new Error('rollback-unavailable');
       await finish({ phase: 'installing', tag: release.tag, pending: installing });
       const receipt = await install(stateDir, config, release, candidate, { manual });
       if (!(await verify(stateDir, config, release, receipt))) throw new Error('新版客户端入口与新后台未能通过联合验证。');
@@ -398,7 +467,7 @@ export async function checkForRelease(stateDir, {
         const tag = release?.tag ?? (installDiscoveredRelease(config, previous) ? previous.tag : undefined);
         return finish({ phase: 'rate-limited', tag, retryAt: error.retryAt });
       }
-      return finish({ phase: 'failed', tag: release?.tag, reason: reasonOf(error) });
+      return finish({ phase: 'failed', tag: mode === 'rollback' ? undefined : release?.tag, reason: reasonOf(error) });
     }
   });
   return result ?? { phase: 'busy' };
@@ -465,6 +534,8 @@ export async function releaseStatus(stateDir, build, loadedRepair) {
   const check = updateChannel(stored.channel) === channel ? stored : { phase: 'idle', retryAt: stored.retryAt };
   let readyRelease;
   const entry = config?.app && await installedRenderer(config.app).catch(() => null);
+  const target = await rollbackTarget(root, config, entry);
+  const rollbackTag = target && sameBuild(target, await readJson(diagnosticsPath(stateDir)).catch(() => null)) ? target.tag : undefined;
   if (installed && installed.repository === config?.repository && installed.app === config?.app &&
       (!build || build === installed.bridgeBuild) && config?.app) {
     if (entry?.releaseId === installed.id && entry.revision === installed.revision) readyRelease = installed.id;
@@ -474,7 +545,7 @@ export async function releaseStatus(stateDir, build, loadedRepair) {
     delete check.reason;
   }
   return { configured: Boolean(config), enabled: Boolean(config?.enabled), autoInstall: automaticInstallation(config),
-    manualInstall: true, ...check, channel, installed, installedVersion: entry?.revision && entry.version, readyRelease,
+    manualInstall: true, ...check, channel, installed, installedVersion: entry?.revision && entry.version, readyRelease, rollbackTag,
     ...await readRepairStatus(stateDir, build, loadedRepair) };
 }
 
@@ -548,7 +619,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (!process.argv[2]) throw new Error('缺少 XTools 后台目录。');
     const base = resolve(process.argv[2]);
     const mode = process.argv[3];
-    const result = mode === 'repair' ? await checkForRepair(base, process.argv[4]) : await checkForRelease(base, { mode });
+    const result = mode === 'repair' ? await checkForRepair(base, process.argv[4]) :
+      await checkForRelease(base, { mode, approvedTag: process.argv[4] });
     if (['failed', 'rate-limited'].includes(result.phase)) process.exitCode = 1;
   } catch {
     process.exitCode = 1;

@@ -20,6 +20,12 @@ jobs:
       - run: npm ci --ignore-scripts
       # Keep PowerShell process inspection within its timeout on Windows runners.
       - run: npm test -- --test-concurrency=1
+      - name: Check the Desktop compatibility matrix
+        run: npm run compat:check
+      - name: Check pinned Desktop builds in an isolated browser
+        if: github.event_name == 'push'
+        timeout-minutes: 20
+        run: node scripts/compatibility-check.mjs --verify
       - name: Build and verify the Windows portable launcher
         shell: pwsh
         run: |
@@ -135,6 +141,8 @@ jobs:
           })
           $portable = @($entries | Where-Object name -ceq $portableName)
           if ($portable.Count -ne 1) { throw 'The Windows portable launcher is missing.' }
+          $compatibility = node --input-type=module -e "import {desktopPolicy} from './src/compatibility.mjs'; console.log(JSON.stringify(desktopPolicy))" | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$compatibility.tested.Count) { throw 'Missing Desktop compatibility metadata.' }
           $update = [ordered]@{
             schema = 1
             repository = $env:GITHUB_REPOSITORY
@@ -144,6 +152,7 @@ jobs:
             # Existing installers validate the exact five entries in schema 1.
             assets = @($entries | Where-Object name -cne $portableName)
             windowsPortable = $portable[0]
+            compatibility = $compatibility
           }
           [IO.File]::WriteAllText($updatePath, ($update | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
           $updateHash = (Get-FileHash -LiteralPath $updatePath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -200,6 +209,9 @@ jobs:
 
           [安装说明 / Installation guide](https://github.com/$env:GITHUB_REPOSITORY/blob/$tag/docs/installation.md)
           "@
+          $changes = "docs/releases/$tag.md"
+          if (Test-Path -LiteralPath $changes) { $prefix = (Get-Content -Raw -LiteralPath $changes) + "`n`n" + $prefix }
+          $prefix += "`n`n[兼容矩阵 / Compatibility](https://github.com/$env:GITHUB_REPOSITORY/blob/$tag/docs/compatibility.md)"
           if ($ready.body -and -not $ready.body.Contains($download)) { $prefix += "`n`n" + $ready.body }
           [IO.File]::WriteAllText($notes, $prefix, [Text.UTF8Encoding]::new($false))
           $publication = @('--latest')

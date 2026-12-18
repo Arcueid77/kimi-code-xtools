@@ -68,6 +68,7 @@ function combineRecords(oldItems, newItems, key = 'id') {
 }
 
 export function createRemoteAdapter(window, {
+  language = () => 'en',
   patches = createPatchManager(window), observeFrame = () => {}, onChange = () => {},
   onCapability = () => {}, onStatus = () => {}, onSessionsClosed = () => {}, legacy = false, portable = false,
 } = {}) {
@@ -79,6 +80,7 @@ export function createRemoteAdapter(window, {
   const pages = new Map();
   const snapshots = new Map();
   const refreshed = new Map();
+  let catalogRevision = 0;
   const failedLoads = new Set();
   const operations = new Map();
   const synthetic = new WeakSet();
@@ -213,6 +215,7 @@ export function createRemoteAdapter(window, {
         if (!payload.account || !Array.isArray(payload.devices)) throw new Error('version-unsupported');
         if (inventory && payload.account !== inventory.account) clearRemote(true);
         inventory = payload;
+        if (force) catalogRevision++;
         window.localStorage.setItem(`${selectionKey}.active-account`, payload.account);
         setStatus('ready');
         if (sessions) {
@@ -284,6 +287,9 @@ export function createRemoteAdapter(window, {
       if (operation) operations.delete(operation.key);
       if (!response.ok && envelope.error) {
         if (response.status === 401) void refresh(true);
+        if (envelope.error === 'prompt-delivery-unsupported') return failure(language() === 'zh'
+          ? '未发送。当前投递方式无法转给旧版远程主机，请升级远端 Kimi Code。'
+          : 'Not sent. Update Kimi Code on the remote host to use this delivery mode.', 409);
         return failure(envelope.error, response.status === 403 ? 403 : 503);
       }
       const data = tagRemote(envelope.data, host, requestHint(path), Boolean(attachments));
@@ -315,7 +321,8 @@ export function createRemoteAdapter(window, {
           status: item.status ?? (active ? 'running' : 'queued') });
       }
     } catch {}
-    return failure('Remote send result is uncertain. Check the conversation before retrying.');
+    return failure(language() === 'zh' ? '无法确认是否已送达。请先检查会话，再决定是否重试。' :
+      'Remote send result is uncertain. Check the conversation before retrying.');
   }
 
   function requestTo(origin, path, source) {
@@ -727,7 +734,7 @@ export function createRemoteAdapter(window, {
     control,
     describe() {
       const devices = deviceViews();
-      return { status, inventory, devices, selection: selection(), checking: Boolean(pending), hosts: remoteKinds(devices), snapshots, capability };
+      return { status, inventory, devices, selection: selection(), checking: Boolean(pending), hosts: remoteKinds(devices), snapshots, capability, catalogRevision };
     },
     refresh,
     attentionSessions,

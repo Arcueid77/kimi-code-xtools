@@ -83,11 +83,11 @@ export function sanitizeDiagnostics(value) {
 export async function recordDiagnostics(base, value) {
   const entry = sanitizeDiagnostics(value);
   const previous = await readJson(diagnosticsPath(base)).catch(() => null);
-  const lastVerified = { ...previous?.lastVerified };
+  const lastStarted = { ...(previous?.lastStarted ?? previous?.lastVerified) };
   for (const [id, feature] of Object.entries(entry.features)) {
     if (feature.state === 'running' && entry.bundleHash) {
-      lastVerified[id] = { desktopVersion: entry.desktopVersion, hash: entry.bundleHash };
+      lastStarted[id] = { desktopVersion: entry.desktopVersion, hash: entry.bundleHash };
     }
   }
-  await writeJson(diagnosticsPath(base), { ...entry, lastVerified, recordedAt: Date.now() });
+  await writeJson(diagnosticsPath(base), { ...entry, lastStarted, recordedAt: Date.now() });
 }

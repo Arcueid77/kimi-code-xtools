@@ -1,5 +1,5 @@
 import { createTpsMeter, formatGenerationRate, generationRate, observeKapSocket } from './tps.mjs';
-import { openStandaloneSession, syncStandaloneNames, workspacePresentation } from './workspace.mjs';
+import { openStandaloneSession, syncStandaloneNames, workspaceLoader, workspacePresentation } from './workspace.mjs';
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
 import { installCrossDeviceSearch } from './cross-device-search.mjs';
@@ -227,7 +227,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   // The native app can connect before the helper's settings request resolves.
   if (['metrics.generation', 'metrics.requests'].some((id) => initial.features[id] !== 'off')) observeLocalMetrics();
   lifecycle.own(() => localMetrics?.());
-  const remote = createRemoteAdapter(window, { patches, observeFrame: metricsFeed.observe, onChange: schedule, portable: boot.portable,
+  const remote = createRemoteAdapter(window, { patches, language, observeFrame: metricsFeed.observe, onChange: schedule, portable: boot.portable,
     onCapability: () => { void manager?.inspect(); },
     onStatus: () => { void manager?.inspect(); },
     onSessionsClosed: clearNativeRemoteState,
@@ -948,26 +948,34 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   function nativeRemoteFeed(scope) {
     let signature;
     let ready = new Set();
+    const signatureOf = ({ hosts, snapshots, catalogRevision }) =>
+      JSON.stringify([catalogRevision, ...hosts.map((host) => [host.id, host.status, snapshots.has(host.id)])]);
     return scope.guard(async () => {
       const hostStore = store('kimi.hosts');
       const workspaces = store('kimi.workspaces');
       const sessions = store('kimi.sessionList');
-      if (nativeFeedPending || typeof hostStore?.load !== 'function' || typeof workspaces?.loadWorkspaces !== 'function') return;
-      const { hosts, snapshots } = remote.describe();
-      const next = JSON.stringify(hosts.map((host) => [host.id, host.status, snapshots.has(host.id)]));
+      if (nativeFeedPending || typeof hostStore?.load !== 'function') return;
+      const loadProjects = workspaceLoader(workspaces, nativeUi);
+      if (!loadProjects) return;
+      const view = remote.describe();
+      const { hosts, snapshots } = view;
+      const next = signatureOf(view);
       if (next === signature || (signature === undefined && hosts.length === 0)) return;
       signature = next;
       nativeFeedPending = true;
       try {
         const current = new Set(hosts.filter((host) => host.status === 'ready' && snapshots.has(host.id)).map((host) => host.id));
-        const additions = [...current].filter((host) => !ready.has(host));
-        ready = current;
+        const existing = new Set(workspaces.workspaces?.map(item => item.id));
+        const stillCurrent = () => !scope.signal.aborted && store('kimi.workspaces') === workspaces &&
+          signatureOf(remote.describe()) === next;
         await hostStore.load();
-        if (scope.signal.aborted) return;
-        await workspaces.loadWorkspaces();
-        if (scope.signal.aborted) return;
-        for (const workspace of workspaces.workspaces.filter((item) => additions.includes(item.hostId))) {
-          if (scope.signal.aborted) break;
+        if (!stillCurrent()) return;
+        await loadProjects(stillCurrent);
+        if (!stillCurrent()) return;
+        const added = workspaces.workspaces.filter(item => current.has(item.hostId) && (!ready.has(item.hostId) || !existing.has(item.id)));
+        ready = current;
+        for (const workspace of added) {
+          if (!stillCurrent()) break;
           await sessions?.loadFirstWorkspacePage?.(workspace.id);
         }
       } finally {
@@ -1250,7 +1258,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     'chat.folder-drop': {
       probe: () => typeof window.kimiDesktop?.getPathForFile === 'function' && verifiedWorkspaceVersion.test(boot.desktopVersion ?? '')
         ? { state: 'superseded', reason: 'native-folder-drop', evidence: 'native-folder-drop' }
-        : { state: 'unsupported', reason: 'missing-native-folder-drop' },
+        : { state: 'unsupported', reason: typeof window.kimiDesktop?.getPathForFile === 'function'
+          ? 'unverified-folder-drop' : 'missing-native-folder-drop' },
       start() {},
     },
     'chat.editor-actions': {
@@ -1327,7 +1336,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         if (capability === 'unsupported') return { state: 'unsupported', reason: 'native-hosts-incompatible' };
         const http = networkProbe('fetch');
         if (http.state !== 'supported') return http;
-        return networkProbe('WebSocket');
+        const socket = networkProbe('WebSocket');
+        if (socket.state !== 'supported') return socket;
+        return typeof store('kimi.hosts')?.load === 'function' && workspaceLoader(store('kimi.workspaces'), nativeUi)
+          ? socket : { state: 'degraded', reason: 'missing-project-refresh' };
       },
       start({ scope }) {
         remote.startSessions(scope);

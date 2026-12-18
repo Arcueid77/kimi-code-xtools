@@ -6,6 +6,7 @@ import { featureDefinitions } from '../src/feature-config.mjs';
 import { inspectDesktop } from './desktop.mjs';
 import { profileDirectory } from './desktop-bridge-install.mjs';
 import { diagnosticsPath, isSafeMode, readFeatures, sanitizeDiagnostics } from './feature-settings.mjs';
+import { desktopSupport } from '../src/compatibility.mjs';
 import { inspectProcessLock, liveBridge, readBridgeEndpoint, readJson } from './update-state.mjs';
 
 const checksum = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -54,20 +55,21 @@ export async function doctor(input, { base = profileDirectory() } = {}) {
   const runtime = sanitizeDiagnostics(rawRuntime);
   const current = Boolean(desktop?.installed && runtime.revision === desktop.revision && runtime.bundleHash === desktop.bundleHash);
   const features = Object.fromEntries(featureDefinitions.map(({ id, risk, restartPolicy, dependencies }) => {
-    const last = rawRuntime?.lastVerified?.[id];
-    const verified = /^[a-f0-9]{64}$/.test(last?.hash) ? {
+    const last = (rawRuntime?.lastStarted ?? rawRuntime?.lastVerified)?.[id];
+    const lastStarted = /^[a-f0-9]{64}$/.test(last?.hash) ? {
       hash: last.hash, desktopVersion: /^\d+(?:\.\d+){1,3}$/.test(last.desktopVersion) ? last.desktopVersion : undefined,
     } : undefined;
     return [id, { mode: prefs.settings.features[id], risk, dependencies, restartPolicy,
       state: safe || prefs.settings.features[id] === 'off' ? 'disabled' : 'unverified',
       reason: safe ? 'safe-mode' : prefs.settings.features[id] === 'off' ? 'setting-off' : 'runtime-not-reported',
       ...(current && !safe ? runtime.features[id] : {}),
-      lastVerified: verified,
+      lastStarted,
     }];
   }));
   const recordedBundle = desktop?.index.match(/"bundleHash":"([a-f0-9]{64})"/)?.[1];
   return {
     loader: desktop ? desktop.installed ? 'installed' : 'absent' : 'unrecognized',
+    compatibility: desktopSupport(desktop ?? {}),
     revision: desktop?.revision, desktopVersion: desktop?.desktopVersion, bundle: desktop?.bundle, bundleHash: desktop?.bundleHash,
     assets, safe, settingsSource: prefs.origin, profile: prefs.settings.profile, features,
     helper: { running: Boolean(live), controlEndpointValid: Boolean(controls), remoteEndpointValid: Boolean(remote),

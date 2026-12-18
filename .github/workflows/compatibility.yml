@@ -1,0 +1,49 @@
+name: Monitor Desktop compatibility
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-contracts
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      XTOOLS_COMPAT_CACHE: ${{ github.workspace }}/.desktop-contracts
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - uses: actions/cache/restore@v4
+        with:
+          path: .desktop-contracts
+          key: desktop-probes-${{ github.run_id }}
+          restore-keys: desktop-probes-
+      - id: before
+        run: echo "hash=${{ hashFiles('.desktop-contracts/*.json') }}" >> $env:GITHUB_OUTPUT
+      - run: npm run compat:monitor
+        env:
+          XTOOLS_COMPAT_REPORT: ${{ runner.temp }}/desktop-contracts.json
+      - uses: actions/cache/save@v4
+        if: always() && steps.before.outputs.hash != hashFiles('.desktop-contracts/*.json')
+        with:
+          path: .desktop-contracts
+          key: desktop-probes-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-contracts
+          path: ${{ runner.temp }}/desktop-contracts.json
+          retention-days: 14

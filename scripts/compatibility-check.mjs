@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { desktopPolicy, desktopSupport } from '../src/compatibility.mjs';
+import { promptRoute } from './remote-bridge.mjs';
+import { inspectResources } from './desktop-contract.mjs';
+import { verifyBrowser } from './compatibility-browser.mjs';
+
+const policy = new URL('../src/compatibility.mjs', import.meta.url);
+const matrix = new URL('../docs/compatibility.md', import.meta.url);
+const dataset = new URL('./desktop-builds.json', import.meta.url);
+const cdn = 'https://cdn.kimi.com/kimi-code/desktop/';
+const sha = (bytes) => createHash('sha512').update(bytes).digest('base64');
+const channels = ['latest', 'canary'].flatMap(name => [name, name + '-mac', name + '-linux']);
+
+export function parseFeed(name, text) {
+  if (!channels.includes(name) || text.length > 64 * 1024) throw new Error('Unknown Desktop feed');
+  const version = /^version: ([\w.-]+)\r?$/m.exec(text)?.[1];
+  if (!/^\d+\.\d+\.\d+(?:-canary\.\d+-[a-z0-9]+)?$/.test(version) ||
+      name.startsWith('canary') !== version.includes('-canary.')) throw new Error('Unexpected Desktop version');
+  const files = [];
+  const entries = text.split(/\r?\n  - url: /).slice(1);
+  for (const entry of entries) {
+    const path = entry.split(/\r?\n/)[0];
+    const digest = /^    sha512: ([A-Za-z0-9+/]{86}==)\r?$/m.exec(entry)?.[1];
+    const size = Number(/^    size: (\d+)\r?$/m.exec(entry)?.[1]);
+    const arch = /-(x64|arm64|amd64|x86_64)\./.exec(path)?.[1];
+    if (!path.startsWith('binaries/' + version + '/') || !/^KimiCode(?:Canary)?-[\w.-]+$/.test(path.split('/').slice(2).join('/')) ||
+        !digest || !arch || !Number.isSafeInteger(size) || size < 1 || size > 500_000_000) throw new Error('Invalid Desktop asset');
+    files.push({ path, arch, size, digest });
+  }
+  if (!files.length) throw new Error('Empty Desktop feed');
+  return { name, version, files };
+}
+
+export function verifyRoutes(rows) {
+  const body = { content: [{ type: 'text', text: 'fixture' }], metadata: { test: true } };
+  for (const client of rows) for (const host of rows) {
+    for (const delivery of ['queue', 'steer']) {
+      const legacy = client.method === 'POST';
+      const route = legacy ? (delivery === 'queue' ? 'prompts' : 'steer') : 'prompts/fixture';
+      const payload = legacy ? { ...body, prompt_id: 'fixture' } : { ...body, delivery };
+      const wire = promptRoute('kimi-code-desktop/' + host.version, client.method, '/sessions/chat/' + route, JSON.stringify(payload));
+      const actual = JSON.parse(wire.body);
+      const target = wire.method === 'PUT' ? 'prompts/fixture' : delivery === 'queue' ? 'prompts' : 'steer';
+      assert.equal(wire.pathname, '/sessions/chat/' + target);
+      assert.ok((target === 'steer' ? host.steer : host.accepted.includes(wire.method)), client.version + ' → ' + host.version);
+      assert.deepEqual(actual, wire.method === 'PUT' ? { ...body, delivery } : { ...body, prompt_id: 'fixture' });
+    }
+  }
+}
+
+export function verifyContract(row) {
+  for (const key of ['workspace', 'refresh', 'terminal', 'controls', 'composer', 'steer']) assert.ok(row[key], row.version + ' missing ' + key);
+  assert.ok(['PUT', 'POST'].includes(row.method) && row.accepted.includes(row.method), 'Unexpected prompt route');
+}
+
+function generate(rows) {
+  const lines = [
+    '# Kimi Code Desktop 兼容矩阵 / Compatibility',
+    '',
+    '由官方 Windows x64 资源生成。精确版本和主模块摘要同时匹配才会自动安装。Canary 只用于预警。',
+    'Generated from Windows x64 resources. Automatic installation requires a matching version and renderer digest. Canary is for early warning.',
+    '',
+    '| Desktop | 入口摘要 / SHA-256 | 项目列表 / Projects | 刷新 / Refresh | 发送 / Send | 接收 / Accept | 终端接入 / Hook | 自动安装 / Auto |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...rows.map(r => `| ${r.version} | ${r.hash.slice(0, 12)} | ${r.workspace} | ${r.refresh} | ${r.method} | ${r.accepted.join(', ')} | ${r.terminal ? '✓' : '—'} | ${r.version.includes('canary') ? '—' : '✓'} |`),
+    '',
+    `验证 ${rows.length ** 2} 组发送路由，每组覆盖排队和插队。终端接入仅指安装版匹配到唯一入口。便携版不改入口。`,
+    `The ${rows.length ** 2} simulated pairs cover queue and steer. The terminal column denotes a unique installer hook. Launchers leave the app untouched.`,
+    '',
+    '这些结果覆盖静态接口和隔离测试。真实设备投递、SSH 登录、跨平台桌面操作及性能验收范围见[支持说明](support.md)。',
+    'These results cover interface checks and isolated tests. See [support](support.md) for live device, SSH, platform and performance limits.',
+    '',
+    '[每小时检测 / Hourly checks](https://github.com/Arcueid77/kimi-code-xtools/actions/workflows/compatibility.yml) · [构建记录 / Build records](../scripts/desktop-builds.json)',
+    '',
+  ];
+  return lines.join('\n');
+}
+
+// Only extract data files, never execute a downloaded installer. Strip the NSIS
+// prefix and signature so that 7-Zip cannot select the outer installer format.
+export async function inspectInstaller(bytes, file, browser = false) {
+  if (bytes.length !== file.size || sha(bytes) !== file.digest) throw new Error('Official installer integrity mismatch');
+  const offset = bytes.indexOf(Buffer.from('377abcaf271c', 'hex'));
+  if (offset < 0) throw new Error('Missing 7-Zip payload');
+  const end = offset + 32 + Number(bytes.readBigUInt64LE(offset + 12) + bytes.readBigUInt64LE(offset + 20));
+  if (end > bytes.length) throw new Error('Truncated archive');
+  const dir = await mkdtemp(join(tmpdir(), 'xtools-resources-'));
+  try {
+    await writeFile(join(dir, 'resources.7z'), bytes.subarray(offset, end));
+    execFileSync(process.env.XTOOLS_7Z || '7z', ['x', '-y', 'resources.7z', 'resources/app.asar',
+      'resources/desktop-dist/assets/*.js'], { cwd: dir, timeout: 120_000, windowsHide: true, stdio: 'pipe' });
+    const resources = join(dir, 'resources');
+    const contract = inspectResources(resources);
+    if (browser) {
+      assert.equal(contract.hash, file.hash);
+      await verifyBrowser(dir, resources);
+    }
+    return contract;
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 6 }); }
+}
+
+async function installerBytes(path, size) {
+  return process.env.XTOOLS_DESKTOP_FIXTURES ? readFile(join(process.env.XTOOLS_DESKTOP_FIXTURES, path.split('/').pop())) :
+    download(path, size);
+}
+
+async function verifyInstallers(rows) {
+  for (const record of rows) {
+    const { version, size, digest, ...expected } = record;
+    const canary = version.includes('canary');
+    const file = `KimiCode${canary ? 'Canary' : ''}-${version}-win-x64.exe`;
+    const relative = `binaries/${version}/${file}`;
+    try {
+      const input = await installerBytes(relative, size);
+      const observed = await inspectInstaller(input, record, true);
+      assert.deepEqual(observed, { version, ...expected });
+      await summary(`✓ ${version} · official package, renderer, native stores and bilingual selection`);
+    } catch (error) {
+      if (!canary) throw error;
+      console.warn('::warning::Canary probe: ' + error.message.split('\n')[0]);
+    }
+  }
+}
+
+async function download(path, max) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(cdn + path, { redirect: 'error', signal: AbortSignal.timeout(max > 65536 ? 240_000 : 20_000) });
+      if (!response.ok) throw new Error('Desktop CDN ' + response.status);
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        if (size > max) throw new Error('Desktop CDN response exceeded size limit');
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks);
+    } catch (error) { if (attempt >= 3) throw error; }
+  }
+}
+
+async function summary(content) {
+  console.log(content);
+  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, content + '\n');
+}
+
+async function monitor(rows) {
+  const cache = process.env.XTOOLS_COMPAT_CACHE || join(tmpdir(), 'xtools-contracts');
+  await mkdir(cache, { recursive: true });
+  const feeds = await Promise.allSettled(channels.map(async name =>
+    parseFeed(name, (await download(name + '.yml', 65536)).toString('utf8'))));
+  const report = [];
+  let failed = false;
+  const signature = createHash('sha256');
+  for (const url of [import.meta.url, './desktop-contract.mjs', './terminal-entry.mjs', './native-ui.mjs', policy]) {
+    signature.update(await readFile(new URL(url, import.meta.url)));
+  }
+  const revision = signature.digest('hex');
+  for (const [i, item] of feeds.entries()) {
+    const name = channels[i];
+    try {
+      if (item.status === 'rejected') throw item.reason;
+      const feed = item.value;
+      report.push(feed);
+      await summary('### ' + name + ' · ' + feed.version + '\n' + feed.files.map(f => '- ' + f.path.split('/').pop() + ' · SHA-512 ' + f.digest).join('\n'));
+      const lastPath = join(cache, name + '.json');
+      const previous = await readFile(lastPath, 'utf8').catch(() => null);
+      const snapshot = JSON.stringify(feed);
+      if (previous && previous !== snapshot) console.warn('::warning::Desktop feed changed: ' + name + ' ' + feed.version);
+      if (previous !== snapshot) await writeFile(lastPath, snapshot);
+      if (name.includes('-')) continue;
+      const file = feed.files.find(f => f.path.endsWith('-win-x64.exe'));
+      const key = createHash('sha256').update(file.digest + revision).digest('hex');
+      const path = join(cache, key + '.json');
+      const hit = await readFile(path, 'utf8').catch(() => null);
+      const row = hit ? JSON.parse(hit) : await inspectInstaller(await installerBytes(file.path, file.size), file);
+      assert.equal(row.version, feed.version);
+      if (!hit) await writeFile(path, JSON.stringify(row));
+      feed.contract = row;
+      await summary('Renderer · ' + JSON.stringify(row));
+      verifyContract(row);
+      verifyRoutes([...rows.filter(r => !r.version.includes('canary')), row]);
+      if (name === 'latest' && desktopSupport({ desktopVersion: row.version, bundleHash: row.hash }) !== 'matched') {
+        throw new Error('New stable renderer. Review before allowing automatic installation.');
+      }
+      if (name === 'canary' && !rows.some(r => r.hash === row.hash)) console.warn('::warning::New Canary renderer. Review the contract report.');
+    } catch (error) {
+      if (name.startsWith('latest')) failed = true;
+      console.error('::' + (name.startsWith('latest') ? 'error' : 'warning') + '::' + name + ' · ' + error.message.split('\n')[0]);
+    }
+  }
+  if (process.env.XTOOLS_COMPAT_REPORT) await writeFile(process.env.XTOOLS_COMPAT_REPORT, JSON.stringify(report, null, 2));
+  if (failed) throw new Error('Stable Desktop compatibility needs review');
+}
+
+async function main(action) {
+  const rows = JSON.parse(await readFile(dataset, 'utf8'));
+  if (action === '--monitor') return monitor(rows);
+  if (action === '--inspect') return summary(JSON.stringify(inspectResources(process.argv[3])));
+  for (const row of rows) verifyContract(row);
+  const stable = rows.filter(r => !r.version.includes('canary'));
+  assert.deepEqual(stable.map(({ version, hash }) => ({ version, hash })), desktopPolicy.tested);
+  assert.ok(stable.length >= 3 && rows.length > stable.length);
+  verifyRoutes(rows);
+  const content = generate(rows);
+  if (action === '--verify') await verifyInstallers(rows);
+  else if (action === '--write') await writeFile(matrix, content);
+  else if (action === '--check') assert.equal((await readFile(matrix, 'utf8')).replaceAll('\r\n', '\n'), content, 'Regenerate docs/compatibility.md');
+  else throw new Error('Expected --monitor, --inspect, --verify, --write or --check');
+  await summary(content);
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) await main(process.argv[2]);

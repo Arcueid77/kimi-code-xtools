@@ -130,9 +130,10 @@ test('the bridge permits Desktop 1.7.1 PUT preflight and writes only on the auth
   const stateDir = await mkdtemp(join(await realpath(tmpdir()), 'xtools-prompt-'));
   const submitted = [];
   let enabled = true;
+  let version;
   const relay = {
     clear() {},
-    async devices() { return { devices: [{ id: 'office', online: true }, { id: 'closed', online: false }] }; },
+    async devices() { return { devices: [{ id: 'office', online: true, version }, { id: 'closed', online: false }] }; },
     async request(_account, path, init) {
       submitted.push([init.method, path, JSON.parse(init.body)]);
       return Response.json({ code: 0, data: { prompt_id: 'p_01-A', status: 'running' } });
@@ -168,6 +169,16 @@ test('the bridge permits Desktop 1.7.1 PUT preflight and writes only on the auth
   assert.deepEqual(submitted, []);
   assert.equal((await (await put(path)).json()).data.prompt_id, 'p_01-A');
   assert.deepEqual(submitted, [['PUT', '/devices/office/api/v1/sessions/same/prompts/p_01-A', body]]);
+  version = 'kimi-code-desktop/1.7.0';
+  assert.equal((await put(path)).status, 409);
+  assert.equal(submitted.length, 1);
+  body.delivery = 'queue';
+  assert.equal((await put(path)).status, 200);
+  assert.deepEqual(submitted[1], ['POST', '/devices/office/api/v1/sessions/same/prompts', { content: [], prompt_id: 'p_01-A' }]);
+  version = 'kimi-code-desktop/1.7.1';
+  assert.equal((await put(path)).status, 200);
+  assert.equal(submitted[2][0], 'PUT');
+  assert.equal(submitted.length, 3);
 });
 
 function fixtureWindow() {

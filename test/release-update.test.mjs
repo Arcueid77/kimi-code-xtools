@@ -11,11 +11,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { installWindowsDesktop, runDesktop } from '../scripts/desktop.mjs';
 import { liveSupervisor, stopSupervisor } from '../scripts/maintenance-supervisor.mjs';
 import { checkInterval, downloadRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease, releaseStatus,
+  previousInstallation, rollbackRelease,
   startReleaseMonitor } from '../scripts/release-updater.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
 import { bridgeRequest, liveBridge, readJson, rendererBuild, updateDirectory, writeJson } from '../scripts/update-state.mjs';
 import { watchReleaseReload } from '../src/desktop-update.mjs';
+import { desktopPolicy } from '../src/compatibility.mjs';
 
 const original = '<title>Kimi Code</title><script type="module" src="/assets/main-example.js"></script>';
 const origin = githubOrigin('https://github.com/fixture/kimi-code-xtools.git');
@@ -139,6 +141,74 @@ async function fixture(context) {
   await writeJson(join(updates, 'config.json'), { ...origin, enabled: true, app });
   return { directory, app, base, updates, launch };
 }
+
+test('the manifest stops unknown or blocked automatic updates before checkout, then rechecks after download', async (t) => {
+  const { base } = await fixture(t);
+  const manifest = { ...updateManifest('v9.0.0', 'a'.repeat(40), Buffer.from('installer')), compatibility: desktopPolicy };
+  const lookup = () => latestRelease(origin, { fetcher: async () => Response.json(manifest) });
+  let build = { desktopVersion: '1.7.1', bundleHash: 'c'.repeat(64) };
+  const options = { lookup, force: true, identify: async () => build, checkout: assert.fail, install: assert.fail };
+  assert.equal((await checkForRelease(base, options)).phase, 'unverified');
+  assert.equal((await checkForRelease(base, { ...options, mode: 'install' })).phase, 'unverified');
+  manifest.compatibility = { schema: 1, tested: [], blocked: ['1.7.1'] };
+  assert.equal((await checkForRelease(base, { ...options, mode: 'install', approvedTag: manifest.tag })).phase, 'incompatible');
+  manifest.compatibility = { ...desktopPolicy, schema: 0 };
+  await assert.rejects(lookup);
+  manifest.compatibility = desktopPolicy;
+  let downloads = 0;
+  const replaceBuild = async () => { downloads++; build = { ...build, bundleHash: 'b'.repeat(64) }; return {}; };
+  assert.equal((await checkForRelease(base, {
+    ...options, mode: 'install', approvedTag: manifest.tag, checkout: replaceBuild,
+  })).reason, 'desktop-changed');
+  build = { ...build, bundleHash: desktopPolicy.tested.find(item => item.version === '1.7.1').hash };
+  assert.equal((await checkForRelease(base, { ...options, checkout: replaceBuild })).reason, 'desktop-changed');
+  assert.equal(downloads, 2);
+});
+
+test('rollback needs an observed healthy release, matching Desktop, exact consent and verified historical manifest', async (t) => {
+  const { app, base, updates } = await fixture(t);
+  const tag = 'v0.7.7';
+  const file = updateManifest(tag, 'f'.repeat(40), Buffer.from('installer'));
+  const old = { id: file.releaseId, repository: origin.repository, tag, commit: file.commit, app, bridgeBuild: build,
+    revision: runDesktop('install', app, { releaseId: file.releaseId, bridgeBuild: build }).revision };
+  const identity = { desktopVersion: '1.7.1', bundleHash: 'a'.repeat(64) };
+  const entry = { ...identity, ...old, directory: app, releaseId: file.releaseId };
+  await writeJson(join(updates, 'status.json'), { installed: old });
+  await mkdir(join(app, 'assets'));
+  await writeFile(join(app, 'assets', 'main-example.js'), 'fixture');
+  await writeJson(offlineCachePath(base), { ...entry, assets: [] });
+  assert.equal(await previousInstallation(base, entry, '1.0.0'), undefined);
+  const diagnostics = { ...identity, revision: old.revision, features: { test: { state: 'running' } } };
+  await writeJson(join(base, 'features-runtime.json'), diagnostics);
+  const saved = await previousInstallation(base, entry, '1.0.0');
+  assert.equal(saved.tag, tag);
+  const next = runDesktop('install', app, { releaseId: '125', bridgeBuild: build });
+  await writeJson(join(updates, 'rollback.json'), { ...saved, fromId: next.releaseId, fromRevision: next.revision });
+  await writeJson(join(updates, 'status.json'), { installed: { ...old, tag: 'v1.0.0', id: '125' } });
+  assert.equal((await releaseStatus(base)).rollbackTag, tag);
+  const previousRelease = (target) => rollbackRelease(target, async url => {
+    assert.equal(url, 'https://github.com/' + origin.repository + '/releases/download/' + tag + '/update.json');
+    return Response.json(file);
+  });
+  for (const change of [{ id: '3' }, { commit: '0'.repeat(40) }, { sha256: 'a'.repeat(64) }]) {
+    await assert.rejects(previousRelease({ ...saved, ...change }), /rollback-mismatch/);
+  }
+  const options = { mode: 'rollback', previousRelease, approvedTag: tag, identify: async () => identity,
+    lookup: assert.fail, checkout: assert.fail, install: assert.fail };
+  assert.equal((await checkForRelease(base, { ...options, approvedTag: 'v0.7.6' })).reason, 'rollback-unavailable');
+  assert.equal((await checkForRelease(base, { ...options, identify: async () => ({}) })).reason, 'rollback-unavailable');
+  const result = await checkForRelease(base, { ...options, checkout: async () => ({ commit: old.commit }),
+    install: async (_, config, target, candidate, flags) => {
+      assert.equal(flags.manual, true);
+      assert.equal((await readJson(join(updates, 'config.json'))).autoInstall, false);
+      return runDesktop('install', app, { releaseId: target.id, bridgeBuild: build });
+    }, verify: async (_base, config, target, receipt) => receipt.releaseId === target.id });
+  assert.equal(result.phase, 'installed');
+  assert.equal(result.installed.id, old.id);
+  assert.equal((await releaseStatus(base, build)).readyRelease, old.id);
+  assert.equal((await releaseStatus(base, build)).rollbackTag, undefined);
+  assert.equal((await checkForRelease(base, options)).reason, 'rollback-unavailable');
+});
 
 test('discovers a legacy Release and Windows package digest when the manifest is missing', async () => {
   const lookups = [];

@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { desktopPolicy, desktopSupport, validDesktopPolicy } from '../src/compatibility.mjs';
+import { workspaceLoader } from '../src/workspace.mjs';
+import { checkDesktopSupport } from '../scripts/desktop.mjs';
+import { inspectInstaller, parseFeed, verifyContract, verifyRoutes } from '../scripts/compatibility-check.mjs';
+import { promptRoute } from '../scripts/remote-bridge.mjs';
+import { patchTerminalEntry } from '../scripts/terminal-entry.mjs';
+import { readFile } from 'node:fs/promises';
+
+test('the bundled installer and runtime require the exact stable version and renderer digest', () => {
+  for (const { version, hash } of desktopPolicy.tested) {
+    const build = { desktopVersion: version, bundleHash: hash };
+    assert.equal(desktopSupport(build), 'matched');
+    checkDesktopSupport(build, true);
+    assert.equal(desktopSupport({ ...build, desktopVersion: '9.0.0' }), 'unverified');
+    assert.throws(() => checkDesktopSupport({ ...build, bundleHash: 'f'.repeat(64) }, true), /Unverified/);
+    assert.equal(desktopSupport(build, { schema: 1, tested: [], blocked: [version] }), 'incompatible');
+    assert.equal(validDesktopPolicy({ ...desktopPolicy, blocked: [version] }), false);
+  }
+  assert.throws(() => checkDesktopSupport({}, true));
+  checkDesktopSupport({}, false);
+  assert.equal(validDesktopPolicy({ ...desktopPolicy, schema: 2 }), false);
+});
+
+test('native terminal accepts legacy, computed and extended factories, rejects ambiguous matches', () => {
+  for (const [resolver, tail] of [['const t=ws.visibleWorkspace?.hostId;', ''],
+    ['const{visibleWorkspace:e}=zs(),t=e.value?.hostId;', ''],
+    ['const{visibleWorkspace:e}=zs(),t=e.value?.hostId;', ',after']]) {
+    const input = resolver + 'return factory(typeof window>"u"?void 0:window.kimiDesktop,resolveSsh' + tail + ');const ui={__name:"ViewToggles"}';
+    const output = patchTerminalEntry(input);
+    assert.match(output, /kimi-code-xtools.native-terminal/);
+    assert.ok(output.includes('resolveSsh])' + tail + ');'));
+    assert.equal(patchTerminalEntry(input + input), null);
+    assert.equal(patchTerminalEntry(input.replace('ViewToggles', 'Unrelated')), null);
+    assert.equal(patchTerminalEntry(output), null);
+  }
+});
+
+test('project refresh uses the native checkpoint, ignores stale results and preserves the older store', async () => {
+  const writes = [];
+  const store = { removalCheckpoint: () => 23, applyWorkspaceList: (...args) => writes.push(args) };
+  const items = [{ id: 'a', hostId: 'device' }];
+  const load = workspaceLoader(store, { deviceApi: { listWorkspaces: async () => items } });
+  await load(() => false);
+  assert.deepEqual(writes, []);
+  await load(() => true);
+  assert.deepEqual(writes, [[items, 23]]);
+  assert.equal(workspaceLoader(store, {}), undefined);
+  await assert.rejects(workspaceLoader(store, { deviceApi: { listWorkspaces: async () => ({}) } })(() => true));
+  const legacy = { loadWorkspaces() { assert.equal(this, legacy); return 'loaded'; } };
+  assert.equal(workspaceLoader(legacy)(), 'loaded');
+});
+
+test('source and destination combinations keep IDs and delivery semantics, without speculative conversion', async () => {
+  const rows = JSON.parse(await readFile(new URL('../scripts/desktop-builds.json', import.meta.url), 'utf8'));
+  rows.forEach(verifyContract);
+  verifyRoutes(rows);
+  const path = '/sessions/session-1/prompts/prompt-abc';
+  const body = { content: [], delivery: 'future' };
+  for (const invalid of [body, { ...body, delivery: 'queue', prompt_id: 'other' }, null]) {
+    assert.throws(() => promptRoute('1.7.0', 'PUT', path, JSON.stringify(invalid)), /prompt-delivery-unsupported/);
+  }
+  for (const version of ['unknown', undefined, '1.7.0-dev', 'other/1.7.0']) {
+    assert.deepEqual(promptRoute(version, 'PUT', path, body), { method: 'PUT', pathname: path, body });
+  }
+});
+
+test('official feeds reject traversal, untrusted locations, malformed digests and wrong release channels', async () => {
+  const feed = 'version: 1.7.1\nfiles:\n  - url: binaries/1.7.1/KimiCode-1.7.1-win-x64.exe\n    sha512: ' +
+    'A'.repeat(86) + '==\n    size: 10\n';
+  const { files } = parseFeed('latest', feed);
+  assert.equal(files[0].arch, 'x64');
+  for (const path of ['../', 'https://unrelated.test/', 'binaries/1.7.1/../']) {
+    assert.throws(() => parseFeed('latest', feed.replace('binaries/1.7.1/', path)));
+  }
+  assert.throws(() => parseFeed('canary', feed));
+  assert.throws(() => parseFeed('latest', feed.replace('==', '')));
+  await assert.rejects(inspectInstaller(Buffer.alloc(10), files[0]), /integrity mismatch/);
+});

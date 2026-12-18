@@ -49,6 +49,9 @@ const labels = {
     changes: '项功能变动', anchors: '个书签锚点', applyImport: '应用设置', cancelImport: '取消',
     snippetsChanged: '本机片段已变动，请重新选择文件。', importFailed: '设置未能完整应用，请检查后重试。',
     maintenance: '版本与维护', check: '检查更新', installUpdate: '立即更新', automatic: '自动检查更新',
+    unverified: '此客户端构建尚未验证，已暂停本次自动安装', incompatible: '不兼容，已保留当前版本',
+    rollback: '回退至', tryUpdate: '确认试用', 'desktop-changed': '客户端已更改，请重新检查。',
+    'rollback-unavailable': '回退条件已变化或无法检查旧版。', 'rollback-mismatch': '旧版校验失败，已停止回退。',
     automaticDescription: '每 6 小时检查当前频道。', automaticInstall: '发现后自动安装',
     channel: '更新频道', channelDescription: 'Beta 需要 GitHub API 发现候选版。换频道不会降级。',
     'beta-discovery-failed': '无法读取 Beta 发布列表。', 'beta-list-invalid': 'Beta 发布列表格式无效。',
@@ -109,6 +112,9 @@ const labels = {
     changes: 'feature changes', anchors: 'bookmark anchors', applyImport: 'Apply settings', cancelImport: 'Cancel',
     snippetsChanged: 'Local snippets changed. Select the file again.', importFailed: 'Could not apply all settings. Check and try again.',
     maintenance: 'Version & maintenance', check: 'Check for updates', installUpdate: 'Update now', automatic: 'Check for updates automatically',
+    unverified: 'Unverified Desktop build. Automatic installation skipped', incompatible: 'Incompatible. Current version kept',
+    rollback: 'Roll back to', tryUpdate: 'Try update', 'desktop-changed': 'Desktop changed. Check again.',
+    'rollback-unavailable': 'The previous build cannot be verified.', 'rollback-mismatch': 'Rollback package verification failed.',
     automaticDescription: 'Check the current channel every six hours.', automaticInstall: 'Install updates when found',
     channel: 'Update channel', channelDescription: 'Beta discovery uses the GitHub API. Changing channels never downgrades.',
     'beta-discovery-failed': 'Could not read the Beta release list.', 'beta-list-invalid': 'Invalid Beta release list.',
@@ -134,6 +140,7 @@ const labels = {
 };
 
 const phases = {
+  unverified: 'unverified', incompatible: 'incompatible',
   checking: 'checking', installing: 'installing', current: 'current', 'no-release': 'noRelease',
   installed: 'installed', available: 'available', failed: 'failed', 'rate-limited': 'rateLimited', 'config-changed': 'configChanged',
 };
@@ -405,6 +412,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                     <div class="xtools-workspace-row">
                       <div><span data-copy="release"></span><p data-value="release" role="status"></p></div>
                       <button type="button" class="xtools-workspace-button" data-action="check"></button>
+                      <button type="button" class="xtools-workspace-button" data-action="tryUpdate"></button>
+                      <button type="button" class="xtools-workspace-button" data-action="rollback"></button>
                     </div>
                     <div class="xtools-workspace-row">
                       <div><label for="xtools-update-channel" data-copy="channel"></label><p data-copy="channelDescription"></p></div>
@@ -574,6 +583,25 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         ['checking', 'installing'].includes(status?.phase)),
       variant: 'secondary',
     }));
+    for (const action of ['tryUpdate', 'rollback']) {
+      const rollback = action === 'rollback';
+      register(main.querySelector(`[data-action="${action}"]`), () => {
+        const tag = rollback ? status?.rollbackTag : status?.tag;
+        if (!tag || updateUnavailable() || updatePending() || updateWaiting()) return;
+        const zh = language() === 'zh';
+        const message = rollback
+          ? (zh ? `回退到 ${tag}？安装前会关闭自动安装，之后可手动开启。`
+            : `Roll back to ${tag}? Automatic installation will be turned off before installing. You can enable it again later.`)
+          : (zh ? `${tag} 尚未验证当前客户端，部分功能可能不可用。仍要安装吗？`
+            : `${tag} is unverified on this build. Some features may be unavailable. Install anyway?`);
+        if (window.confirm(message)) void runUpdateAction(rollback ? 'rollback' : 'install', tag);
+      }, copy => ({
+        label: rollback ? `${copy.rollback} ${status?.rollbackTag ?? ''}` : copy.tryUpdate,
+        disabled: updateUnavailable() || updatePending() || ['checking', 'installing'].includes(status?.phase),
+        hidden: updateWaiting() || statusUnavailable || (rollback ? !status?.rollbackTag : status?.phase !== 'unverified'),
+        variant: 'secondary',
+      }));
+    }
     register(main.querySelector('[data-action="recover"]'), () => void runRecovery(), () => ({
       label: recoveryWords[language()].action, disabled: recovering,
       hidden: !recovering && (!maintenance || maintenance.healthy), variant: 'secondary',
@@ -790,7 +818,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       : undefined;
     const checkFailed = statusUnavailable || ['failed', 'rate-limited'].includes(status?.phase);
     const releaseText = statusUnavailable ? copy.unavailable : !status ? copy.loading : !status.configured ? copy.sourceMissing
-      : updatePending() ? copy[requestedAction === 'install' ? 'installing' : 'checking']
+      : updatePending() ? copy[requestedAction === 'check' ? 'checking' : 'installing']
       : [copy[phases[status.phase]] ?? copy.ready, status.tag, retry && `${copy.retryAfter} ${retry}`, copy[status.reason] ?? status.reason].filter(Boolean).join(' · ');
     setText(node('[data-value="release"]'), updateWaiting() ? copy.reloadWaiting
       : [releaseText, checkFailed && installed && `${copy.version} ${installed}`].filter(Boolean).join(' · '));
@@ -900,17 +928,19 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     finally { recovering = false; render(); }
   }
 
-  async function runUpdateAction(action, channel) {
+  async function runUpdateAction(action, value) {
     if (updateUnavailable()) return;
     requesting = true;
     actionError = false;
     render();
     try {
-      if (action === 'check' || action === 'install') {
+      if (['check', 'install', 'rollback'].includes(action)) {
         requestedAt = Date.now();
         requestedAction = action;
-        await (action === 'install' ? remote.installUpdate() : remote.checkForUpdate());
-      } else if (action === 'channel') status = await remote.setUpdateChannel(channel);
+        if (action === 'rollback') await remote.rollbackUpdate(value);
+        else if (action === 'install') await remote.installUpdate(value);
+        else await remote.checkForUpdate();
+      } else if (action === 'channel') status = await remote.setUpdateChannel(value);
       else if (action === 'automatic') status = await remote.setAutomaticUpdates(!status.enabled);
       else status = await remote.setAutomaticInstallation(!status.autoInstall);
     } catch {

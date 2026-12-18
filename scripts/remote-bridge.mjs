@@ -25,6 +25,23 @@ export function bridgeDirectory(profile = homedir()) {
   return join(profile, '.kimi-code-xtools', 'remote');
 }
 
+// Select the wire protocol before the only write. Never retry a PUT as POST.
+export function promptRoute(version, method, pathname, body) {
+  const prompt = method === 'PUT' && promptSubmission(method, pathname);
+  if (!prompt || !/^(?:kimi-code-desktop\/)?(?:1\.6\.1|1\.7\.0)$/.test(version)) return { method, pathname, body };
+  let input;
+  try { input = JSON.parse(body); } catch {}
+  if (!['queue', 'steer'].includes(input?.delivery) || !Array.isArray(input.content) ||
+      (input.prompt_id !== undefined && input.prompt_id !== prompt.promptId)) {
+    throw new RemoteError('prompt-delivery-unsupported', 409);
+  }
+  const { delivery, ...fields } = input;
+  return {
+    method: 'POST', pathname: `/sessions/${prompt.sessionId}/${delivery === 'queue' ? 'prompts' : 'steer'}`,
+    body: JSON.stringify({ ...fields, prompt_id: prompt.promptId }),
+  };
+}
+
 function isAllowed(pathname, verb) {
   if (pathname === '/ws') return verb === 'UPGRADE';
   if (verb === 'PUT') return Boolean(promptSubmission(verb, pathname));
@@ -78,11 +95,20 @@ export async function handleUpdateRequest(req, res, stateDir, build, updateWorke
   if (req.method === 'GET' && (req.url === '/updates' || req.url.startsWith('/updates?'))) {
     const loadedRepair = new URL(req.url, 'http://localhost').searchParams.get('repair');
     json(res, 200, await releaseStatus(stateDir, build, loadedRepair));
-  } else if (req.method === 'POST' && ['/updates/check', '/updates/install'].includes(req.url)) {
+  } else if (req.method === 'POST' && ['/updates/check', '/updates/install', '/updates/rollback'].includes(req.url)) {
     const current = await releaseStatus(stateDir, build);
+    const mode = req.url.slice('/updates/'.length);
+    let tag;
+    if (mode !== 'check') {
+      try { tag = JSON.parse((await bodyOf(req, 1024))?.toString() ?? '{}')?.tag; } catch {}
+    }
     if (!current.configured) json(res, 409, { error: 'update-unconfigured' });
+    else if ((mode === 'rollback' && (!current.rollbackTag || tag !== current.rollbackTag)) ||
+        (tag !== undefined && (typeof tag !== 'string' || !/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag)))) {
+      json(res, 409, { error: 'update-target-changed' });
+    }
     else {
-      const worker = updateWorker(stateDir, [req.url === '/updates/install' ? 'install' : 'check']);
+      const worker = updateWorker(stateDir, tag ? [mode, tag] : [mode]);
       await new Promise((resolve, reject) => {
         worker.once('spawn', resolve);
         worker.once('error', reject);
@@ -183,7 +209,7 @@ export async function startRemoteBridge({
     const found = current.inventory.devices.find((entry) => entry.id === target.device);
     if (!found) throw new RemoteError('permission-denied', 403);
     if (!found.online) throw new RemoteError('device-offline');
-    return current.account;
+    return { account: current.account, version: found.version };
   }
 
   function allowPut(path) {
@@ -220,7 +246,7 @@ export async function startRemoteBridge({
           ((target.pathname === '/search' || new URLSearchParams(target.search).has('query')) && !allowed('remote.search'))) {
         throw new RemoteError('feature-disabled', 403);
       }
-      const account = await authorizedDevice(target, req.method !== 'GET' && target.pathname !== '/search');
+      const { account, version } = await authorizedDevice(target, req.method !== 'GET' && target.pathname !== '/search');
       const headers = {};
       for (const key of ['content-type', 'accept', 'range']) if (req.headers[key]) headers[key] = req.headers[key];
       const upload = target.pathname === '/files' && req.method === 'POST';
@@ -247,8 +273,9 @@ export async function startRemoteBridge({
         request.body = JSON.stringify({ path: root });
         headers['content-type'] = 'application/json';
       }
-      const upstream = await relay.request(account, relayPath(target.device, target.pathname + target.search), {
-        ...request, method: req.method, headers, signal,
+      const wire = promptRoute(version, req.method, target.pathname, request.body);
+      const upstream = await relay.request(account, relayPath(target.device, wire.pathname + target.search), {
+        ...request, method: wire.method, body: wire.body, headers, signal,
       });
       const responseHeaders = { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
         'cache-control': 'no-store', 'access-control-expose-headers': 'content-disposition,content-range,accept-ranges' };
@@ -275,7 +302,7 @@ export async function startRemoteBridge({
     void (async () => {
       const target = parseRemote(req.url);
       if (!allowed('remote.sessions') || !isAllowed(target.pathname, 'UPGRADE')) throw new RemoteError('invalid-route');
-      const account = await authorizedDevice(target, true);
+      const { account } = await authorizedDevice(target, true);
       const headers = await relay.headers(account);
       const url = new URL(relayPath(target.device, '/ws'), account.origin);
       url.protocol = 'wss:';

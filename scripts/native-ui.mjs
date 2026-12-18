@@ -51,6 +51,12 @@ export function nativeControls(main, load) {
     if (accessor && bindings.some((item) => item.file === file && item.symbol === accessor)) {
       controls.workspaceViews = { file, symbol: accessor };
     }
+    // The workspace loader is private in 1.7. The native device API it calls
+    // is shared with the main bundle and already maps the wire representation.
+    const api = exported(source, /mergeListedWorkspaces\(await ([\w$]+)\(\)\.listWorkspaces\(\),/.exec(source)?.[1]);
+    if (api && bindings.some((item) => item.file === file && item.symbol === api)) {
+      controls.deviceApi = { file, symbol: api };
+    }
     for (const name of componentNames) {
       if (controls[name]) continue;
       const symbol = component(source, name);

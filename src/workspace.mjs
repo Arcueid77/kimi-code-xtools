@@ -5,6 +5,19 @@ const directoryName = '.kimi-code-xtools-standalone';
 const preparedRoots = new WeakMap();
 const pathNotFound = 40409;
 
+export function workspaceLoader(store, nativeUi) {
+  if (typeof store?.loadWorkspaces === 'function') return () => store.loadWorkspaces();
+  const api = nativeUi?.deviceApi;
+  if (typeof store?.removalCheckpoint !== 'function' || typeof store.applyWorkspaceList !== 'function' ||
+      typeof api?.listWorkspaces !== 'function') return;
+  return async (current) => {
+    const checkpoint = store.removalCheckpoint();
+    const items = await api.listWorkspaces();
+    if (!Array.isArray(items)) throw new Error('invalid-workspace-list');
+    if (current()) store.applyWorkspaceList(items, checkpoint);
+  };
+}
+
 function pathKey(path) {
   const normalized = path.replaceAll('\\', '/').replace(/\/+$/, '');
   return /^([a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
