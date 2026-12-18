@@ -1,42 +1,273 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Kimi Code XTools | Your Kimi sessions, across devices</title>
-<meta name="description" content="Continue remote sessions in Kimi Code Desktop, find past code and terminal output, and bring CLI conversations into a new draft.">
-<meta property="og:type" content="website">
-<meta property="og:title" content="Kimi Code XTools">
-<meta property="og:description" content="Pick up a chat on another machine without leaving Kimi Code Desktop.">
-<meta property="og:url" content="https://arcueid77.github.io/kimi-code-xtools/">
-<meta property="og:image" content="https://arcueid77.github.io/kimi-code-xtools/images/zh/remote-attention.png">
-<meta name="twitter:card" content="summary_large_image">
-<style>
-:root{color-scheme:dark;--bg:#0b1220;--panel:#121e30;--line:#2d4059;--text:#edf4ff;--muted:#b4c4d9;--accent:#9aecc9}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% 4%,#17344c 0,transparent 48%),var(--bg);color:var(--text);font:17px/1.65 system-ui,sans-serif}a{color:var(--accent);text-underline-offset:4px}a:focus-visible{outline:3px solid #fff;outline-offset:4px}header,main,footer{width:min(1120px,calc(100% - 36px));margin:auto}header,footer{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:20px 0}header{border-bottom:1px solid var(--line)}header nav{display:flex;gap:18px}header strong{letter-spacing:.04em}section{margin:58px 0}.hero{display:grid;grid-template-columns:1fr 1.14fr;gap:32px;align-items:center;margin-top:66px}.eyebrow{color:var(--accent);font-size:.82rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase}h1{font-size:clamp(2.3rem,5vw,4.25rem);line-height:1.04;letter-spacing:-.055em;margin:14px 0 20px}h2{font-size:clamp(1.65rem,3.5vw,2.35rem);line-height:1.2;margin:0 0 20px}h3{line-height:1.3;margin:0 0 10px}p{margin:0 0 14px}.lede{font-size:1.15rem}.muted,figcaption,footer{color:var(--muted)}.links{display:flex;gap:12px;flex-wrap:wrap;margin:23px 0 12px}.button{display:inline-block;background:var(--accent);color:#07281d;padding:10px 16px;border-radius:9px;font-weight:750;text-decoration:none}.button.secondary{background:transparent;color:var(--text);border:1px solid var(--line)}figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}figure img{display:block;width:100%;height:auto}figcaption{font-size:.85rem;padding:9px 13px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.card{padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px}.card p:last-child{margin-bottom:0}footer{border-top:1px solid var(--line);font-size:.9rem}
-@media(max-width:800px){.hero,.grid{grid-template-columns:1fr}.hero{margin-top:35px}section{margin:42px 0}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kimi Code XTools | Your Kimi sessions, across devices</title>
+  <meta name="description" content="Continue remote sessions in Kimi Code Desktop, find past code and terminal output, and bring CLI conversations into a new draft.">
+  <meta name="theme-color" content="#020837">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Kimi Code XTools">
+  <meta property="og:description" content="Pick up a chat on another machine without leaving Kimi Code Desktop.">
+  <meta property="og:url" content="https://arcueid77.github.io/kimi-code-xtools/">
+  <meta property="og:image" content="https://arcueid77.github.io/kimi-code-xtools/images/zh/remote-attention.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="images/xtools.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/space-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
 </head>
-<body>
-<header><strong>Kimi Code XTools</strong><nav aria-label="Project links"><a href="#zh" lang="zh-CN">简体中文</a><a href="https://github.com/Arcueid77/kimi-code-xtools">GitHub</a></nav></header>
-<main>
-<section class="hero" aria-labelledby="headline">
-<div><p class="eyebrow">Open-source desktop extension</p>
-<h1 id="headline">Pick up a chat on another machine.</h1>
-<p class="lede">Open a remote project in the Kimi Code Desktop sidebar and continue the original conversation without switching to a browser.</p>
-<div class="links"><a class="button" href="https://github.com/Arcueid77/kimi-code-xtools/releases/latest">Download latest release</a><a class="button secondary" href="https://github.com/Arcueid77/kimi-code-xtools/blob/main/docs/installation.md">Install guide</a></div>
-<p class="muted">Windows x64: portable or installer. macOS and Linux: development launchers.</p></div>
-<figure><a href="images/zh/remote-attention.png"><img src="images/zh/remote-attention.png" alt="Kimi Code Desktop sidebar with remote projects and a queue of conversations awaiting attention"></a><figcaption>Remote projects and pending actions in Kimi Code Desktop. Screenshot uses demo data.</figcaption></figure>
-</section>
-<section aria-labelledby="features"><h2 id="features">What you can do</h2>
-<div class="grid"><article class="card"><h3>Check what needs you</h3><p>See which connected machine has a conversation waiting for approval or a reply. Open the original chat from the list.</p></article>
-<article class="card"><h3>Find the code you saw earlier</h3><p>Search local chat text and retained terminal output, then jump back to the matching turn.</p></article>
-<article class="card"><h3>Bring over a CLI conversation</h3><p>Preview a handoff from Claude Code, Codex CLI, Gemini CLI, or OpenCode and open it as a new draft.</p></article></div></section>
-<section id="zh" lang="zh-CN" aria-labelledby="cn"><h2 id="cn">在 Kimi Code 侧栏继续另一台电脑的对话</h2>
-<p>展开远程主机和项目，直接回到原会话；在「待处理」里看哪台设备还在等审批或回复。远控需要两台设备登录同一账号，目标机保持 Kimi Code Desktop 运行并开启远控。</p>
-<p><strong>Windows 第一次试用：</strong>退出 Kimi Code Desktop，从发布页下载 <code>windows-x64-portable.zip</code>，完整解压后运行 <code>Launch.cmd</code>，无需管理员权限。macOS 和 Linux 当前提供开发版启动器。</p>
-<p><a href="https://github.com/Arcueid77/kimi-code-xtools/releases/latest">下载最新版</a> · <a href="https://github.com/Arcueid77/kimi-code-xtools/blob/main/docs/compatibility.md">兼容性说明</a></p></section>
-</main>
-<footer><span>MIT licensed. An independent extension for Kimi Code Desktop.</span><a href="https://github.com/Arcueid77/kimi-code-xtools/issues">Report an issue</a></footer>
+<body id="top">
+  <a href="#main" class="skip"><span lang="en">Skip to content</span><span lang="zh-CN">跳到正文</span></a>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="out" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+  <header class="bar">
+    <a class="brand" href="#top"><img src="images/xtools.svg" width="34" height="34" alt="">XTools</a>
+    <nav id="navigation">
+      <a href="#features"><span lang="en">Features</span><span lang="zh-CN">功能预览</span></a>
+      <a href="#start"><span lang="en">Quick start</span><span lang="zh-CN">快速开始</span></a>
+      <a href="#faq"><span lang="en">FAQ</span><span lang="zh-CN">常见问题</span></a>
+    </nav>
+    <div class="utilities">
+      <button type="button" id="language" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/></svg>
+        <span lang="en">中文</span><span lang="zh-CN">EN</span>
+      </button>
+      <a class="github" href="https://github.com/Arcueid77/kimi-code-xtools" aria-label="GitHub">
+        <svg aria-hidden="true" viewBox="0 0 24 24" style="fill:currentColor;stroke:none"><path d="M12 .7a11.5 11.5 0 0 0-3.64 22.4c.58.11.79-.25.79-.56v-2.18c-3.2.7-3.87-1.35-3.87-1.35-.52-1.33-1.28-1.68-1.28-1.68-1.04-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.02 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.3-.51-1.47.11-3.05 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.05a4.47 4.47 0 0 1 1.19 3.09c0 4.42-2.7 5.4-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/></svg>
+        <span>GitHub</span><svg aria-hidden="true"><use href="#out"/></svg>
+      </a>
+      <button id="menu" type="button" aria-controls="navigation" aria-expanded="false" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        <span class="sr-only" lang="en">Menu</span><span class="sr-only" lang="zh-CN">导航菜单</span>
+      </button>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="headline">
+      <img class="landscape" src="images/night-relay.webp" fetchpriority="high" width="1824" height="862" alt="">
+      <div class="intro">
+        <a class="release" href="https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.0.0">
+          <svg aria-hidden="true" viewBox="0 0 16 16"><path fill="currentColor" stroke="none" d="M7 0h2v4h2v2h2v1h3v2h-3v1h-2v2H9v4H7v-4H5v-2H3V9H0V7h3V6h2V4h2z"/></svg>
+          <span lang="en">What’s new in v1.0.0</span><span lang="zh-CN">v1.0.0 更新亮点</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+        </a>
+        <h1 id="headline">Kimi Code XTools</h1>
+        <p class="lede" lang="en">An open-source toolkit for Kimi Code Desktop.<br>Continue chats across devices, find past code and import CLI sessions.</p>
+        <p class="lede" lang="zh-CN">Kimi Code Desktop 的开源增强工具箱。<br>跨设备继续对话，搜索代码，导入 CLI 会话。</p>
+        <div class="actions">
+          <a class="button" href="https://github.com/Arcueid77/kimi-code-xtools/releases/latest">
+            <svg aria-hidden="true"><use href="#download"/></svg>
+            <span lang="en">Download latest</span><span lang="zh-CN">下载最新版</span>
+          </a>
+          <a class="button secondary" href="#start">
+            <svg aria-hidden="true"><use href="#book"/></svg>
+            <span lang="en">Quick start</span><span lang="zh-CN">快速开始</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="gallery wrap" aria-labelledby="feature-heading">
+      <h2 id="feature-heading" class="sr-only"><span lang="en">Features</span><span lang="zh-CN">功能预览</span></h2>
+      <div class="switcher" data-tabs="feature" aria-labelledby="feature-heading">
+        <a href="#remote">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="15" height="11" rx="2"/><path d="M6 19h6m-3-4v4"/><rect x="15" y="9" width="7" height="12" rx="1.5" fill="var(--bg)"/><path d="M18.5 18.5h.01"/></svg>
+          <span lang="en">Remote<span class="wide"> sessions</span></span><span lang="zh-CN">远程会话</span>
+        </a>
+        <a href="#search">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7.5"/><path d="m16 16 5 5M8.5 7.5 6 10l2.5 2.5m3-5L14 10l-2.5 2.5"/></svg>
+          <span lang="en"><span class="wide">Code </span><span class="suffix">Search</span></span><span lang="zh-CN">代码搜索</span>
+        </a>
+        <a href="#import">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h11m-4-4 4 4-4 4M5 7V5a2 2 0 0 1 2-2h8l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-2M14 3v6h6"/></svg>
+          <span lang="en"><span class="wide">CLI </span><span class="suffix">Import</span></span><span lang="zh-CN">会话导入</span>
+        </a>
+        <a href="#usage">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16M8 15v-4m5 4V5m5 10V8"/></svg>
+          <span lang="en">Usage<span class="wide"> stats</span></span><span lang="zh-CN">用量概览</span>
+        </a>
+        <a href="#requests">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>
+          <span lang="en">Requests</span><span lang="zh-CN">请求诊断</span>
+        </a>
+      </div>
+      <div id="remote" class="preview">
+        <div class="shot">
+          <a lang="en" href="images/remote-attention.png">
+            <img src="images/remote-attention.png" loading="lazy" width="1340" height="690" alt="Remote projects in the sidebar and conversations waiting for approval on two example machines">
+          </a>
+          <a lang="zh-CN" href="images/zh/remote-attention.png">
+            <img src="images/zh/remote-attention.png" loading="lazy" width="1340" height="690" alt="远程项目侧栏和两台示例主机的待处理会话">
+          </a>
+          <svg aria-hidden="true"><use href="#expand"/></svg>
+        </div>
+        <h3><span lang="en">Pick up where you left off</span><span lang="zh-CN">在另一台电脑上继续原来的对话</span></h3>
+        <p lang="en">Open a remote project in the sidebar. The queue shows which machine needs your approval or a reply and takes you straight to that chat.</p>
+        <p lang="zh-CN">从侧栏展开远程主机和项目，直接继续原会话。点击「待处理」里的条目，就能回到等你审批或回复的对话。</p>
+      </div>
+      <div id="search" class="preview">
+        <div class="shot">
+          <a lang="en" href="images/diff-history-search.png">
+            <img src="images/diff-history-search.png" loading="lazy" width="1410" height="720" alt="Matching code highlighted in a conversation and a Git diff">
+          </a>
+          <a lang="zh-CN" href="images/zh/diff-history-search.png">
+            <img src="images/zh/diff-history-search.png" loading="lazy" width="1410" height="720" alt="会话代码块和 Git Diff 同时高亮匹配的代码">
+          </a>
+          <svg aria-hidden="true"><use href="#expand"/></svg>
+        </div>
+        <h3><span lang="en">Find that one line of code</span><span lang="zh-CN">从一行代码找回整段对话</span></h3>
+        <p lang="en">Enable local full-text search to jump from a snippet or saved terminal output to the original turn. Use Ctrl+F inside a Git diff to search both sides.</p>
+        <p lang="zh-CN">开启本机正文与终端搜索，用函数名或保留的终端输出跳回原对话。在 Git Diff 里按 Ctrl+F，能同时查找新增行、删除行和上下文。</p>
+      </div>
+      <div id="import" class="preview portrait">
+        <div class="shot">
+          <a lang="en" href="images/cli-import-preview.png">
+            <img src="images/cli-import-preview.png" loading="lazy" width="969" height="1074" alt="CLI import preview with sensitive values masked before creating a draft">
+          </a>
+          <a lang="zh-CN" href="images/zh/cli-import-preview.png">
+            <img src="images/zh/cli-import-preview.png" loading="lazy" width="969" height="1018" alt="导入 CLI 会话时的脱敏提示和草稿预览">
+          </a>
+          <svg aria-hidden="true"><use href="#expand"/></svg>
+        </div>
+        <h3><span lang="en">Bring a CLI conversation into Desktop</span><span lang="zh-CN">接着命令行里的工作往下做</span></h3>
+        <p lang="en">Review the handoff, check the automatic redactions and choose a project. By default, XTools opens a new draft and waits for you to send it.</p>
+        <p lang="zh-CN">在本机预览交接内容，检查自动脱敏结果，再选择目标项目。导入后默认打开一份新草稿，等你确认再发送。</p>
+      </div>
+      <div id="usage" class="preview portrait">
+        <div class="shot">
+          <a lang="en" href="images/usage-overview.png">
+            <img src="images/usage-overview.png" loading="lazy" width="969" height="796" alt="Context breakdown, five-hour and weekly quota curves and activity by model">
+          </a>
+          <a lang="zh-CN" href="images/zh/usage-overview.png">
+            <img src="images/zh/usage-overview.png" loading="lazy" width="969" height="796" alt="上下文构成、5 小时与每周额度消耗曲线和按模型统计的活动热力图">
+          </a>
+          <svg aria-hidden="true"><use href="#expand"/></svg>
+        </div>
+        <h3><span lang="en">See how your quota is changing</span><span lang="zh-CN">看清额度用在了哪里</span></h3>
+        <p lang="en">Compare five-hour and weekly quota trends, check the context estimate and see your activity by day and model as local samples accumulate.</p>
+        <p lang="zh-CN">对照 5 小时与每周额度曲线，查看当前上下文估算。随着本机记录增加，热力图会按日期和模型展示使用情况。</p>
+      </div>
+      <div id="requests" class="preview portrait">
+        <div class="shot">
+          <a lang="en" href="images/request-anomalies.png">
+            <img src="images/request-anomalies.png" loading="lazy" width="968" height="777" alt="Request history highlighting cache drops, context compression and model changes">
+          </a>
+          <a lang="zh-CN" href="images/zh/request-anomalies.png">
+            <img src="images/zh/request-anomalies.png" loading="lazy" width="968" height="700" alt="请求列表标出缓存骤降、上下文压缩和模型变化">
+          </a>
+          <svg aria-hidden="true"><use href="#expand"/></svg>
+        </div>
+        <h3><span lang="en">Investigate a slow reply</span><span lang="zh-CN">定位哪一步拖慢了回复</span></h3>
+        <p lang="en">Inspect individual requests for a sudden drop in cache hits, cold writes or context compression. Model differences appear when both names are available.</p>
+        <p lang="zh-CN">逐条检查请求的缓存命中率骤降、冷缓存写入和上下文压缩。在请求与返回模型都有记录时，还能看到两者的差异。</p>
+      </div>
+    </section>
+
+    <section class="split wrap" id="start" aria-labelledby="start-heading">
+      <div class="section-intro">
+        <h2 id="start-heading"><span lang="en">Quick start</span><span lang="zh-CN">快速开始</span></h2>
+        <p lang="en">Start with Kimi Code Desktop installed. Choose the package for your computer.</p>
+        <p lang="zh-CN">先装好 Kimi Code Desktop，再按系统选择 XTools 启动方式。</p>
+        <a class="text-link" href="https://github.com/Arcueid77/kimi-code-xtools/blob/main/docs/installation.md">
+          <span lang="en">Full installation guide</span><span lang="zh-CN">完整安装指南</span><svg aria-hidden="true"><use href="#out"/></svg>
+        </a>
+      </div>
+      <div class="guide">
+        <div class="switcher" data-tabs="platform" aria-labelledby="start-heading">
+          <a href="#windows">Windows</a><a href="#macos">macOS</a><a href="#linux">Linux</a>
+        </div>
+        <div id="windows">
+          <h3>Windows x64 <span lang="en">portable launcher</span><span lang="zh-CN">便携启动器</span></h3>
+          <ol>
+            <li><span lang="en">Quit Kimi Code Desktop from its menu.</span><span lang="zh-CN">从菜单完全退出 Kimi Code Desktop。</span></li>
+            <li><span lang="en">Download and fully extract the ZIP ending in <code>windows-x64-portable.zip</code>.</span><span lang="zh-CN">下载文件名以 <code>windows-x64-portable.zip</code> 结尾的压缩包，完整解压。</span></li>
+            <li><span lang="en">Double-click <code>Launch.cmd</code>. Find XTools below Search in the sidebar.</span><span lang="zh-CN">双击 <code>Launch.cmd</code>，在侧栏「搜索」下方打开 XTools。</span></li>
+          </ol>
+        </div>
+        <div id="macos">
+          <h3>macOS <span lang="en">development launcher</span><span lang="zh-CN">开发版启动器</span></h3>
+          <ol>
+            <li><span lang="en">Download the macOS ZIP matching your Desktop build, arm64 or x64.</span><span lang="zh-CN">按客户端架构下载 macOS 的 arm64 或 x64 压缩包。</span></li>
+            <li><span lang="en">Extract <code>Kimi XTools.app</code>. This development build is unsigned and awaits notarization.</span><span lang="zh-CN">解压得到 <code>Kimi XTools.app</code>。开发包尚未签名和公证。</span></li>
+            <li><span lang="en">Quit Kimi Code Desktop from its menu, then open <code>Kimi XTools.app</code>.</span><span lang="zh-CN">从菜单退出 Kimi Code Desktop，再打开 <code>Kimi XTools.app</code>。</span></li>
+          </ol>
+        </div>
+        <div id="linux">
+          <h3>Linux <span lang="en">development launcher</span><span lang="zh-CN">开发版启动器</span></h3>
+          <ol>
+            <li><span lang="en">Download the Linux <code>.tar.gz</code> for arm64 or x64 to match Desktop.</span><span lang="zh-CN">按客户端架构下载 Linux 的 arm64 或 x64 <code>.tar.gz</code> 包。</span></li>
+            <li><span lang="en">Quit Kimi Code Desktop and extract the archive.</span><span lang="zh-CN">退出 Kimi Code Desktop，完整解压。</span></li>
+            <li><span lang="en">Run <code>./kimi-xtools</code> in the extracted directory. Use <code>--app</code> for a custom path.</span><span lang="zh-CN">在解压目录运行 <code>./kimi-xtools</code>，可用 <code>--app</code> 指定自定义安装路径。</span></li>
+          </ol>
+        </div>
+        <a class="text-link" href="https://github.com/Arcueid77/kimi-code-xtools/releases/latest">
+          <span lang="en">See all downloads</span><span lang="zh-CN">查看全部下载包</span><svg aria-hidden="true"><use href="#arrow"/></svg>
+        </a>
+      </div>
+    </section>
+
+    <section class="split wrap" id="faq" aria-labelledby="faq-heading">
+      <div class="section-intro">
+        <h2 id="faq-heading"><span lang="en">FAQ</span><span lang="zh-CN">常见问题</span></h2>
+        <a class="text-link" href="https://github.com/Arcueid77/kimi-code-xtools/issues">
+          <span lang="en">Ask on GitHub</span><span lang="zh-CN">在 GitHub 上反馈</span><svg aria-hidden="true"><use href="#out"/></svg>
+        </a>
+      </div>
+      <div class="questions">
+        <details>
+          <summary><span lang="en">Can I use XTools on just one computer?</span><span lang="zh-CN">只有一台电脑，可以用吗？</span></summary>
+          <p lang="en">Yes. Search local history, import CLI chats, insert prompt snippets and check generation speed or usage on a single machine. Choose the Compatibility preset for local use.</p>
+          <p lang="zh-CN">可以。搜索历史、导入 CLI 会话、插入常用提示词、查看生成速度和用量都可以在本机使用。只用本机时可选「兼容」预设。</p>
+        </details>
+        <details>
+          <summary><span lang="en">Does XTools change my Desktop installation?</span><span lang="zh-CN">会改动 Kimi Code 的安装文件吗？</span></summary>
+          <p lang="en">The launchers leave Desktop files untouched. Windows portable runs without administrator rights. The Windows installer adds a startup entry for automatic repairs and optional remote terminals. Restore it with <code>Uninstall.cmd</code> before switching to portable.</p>
+          <p lang="zh-CN">各平台启动器都保留官方文件，Windows 便携版也无需管理员权限。Windows 安装版会写入启动入口，支持自动修复和可选远程终端。改用便携版前，请先运行 <code>Uninstall.cmd</code> 还原入口。</p>
+        </details>
+        <details>
+          <summary><span lang="en">How do I connect another computer?</span><span lang="zh-CN">怎么接入另一台电脑？</span></summary>
+          <p lang="en">Sign in with the same Kimi account on both computers. Enable Remote Control on the other computer and keep Desktop running. In XTools, open Remote hosts and select the device.</p>
+          <p lang="zh-CN">两台电脑登录同一个 Kimi 账号。让目标电脑保持 Kimi Code Desktop 运行并开启远程控制，再到本机 XTools 的「远程主机」里勾选它。</p>
+        </details>
+        <details>
+          <summary><span lang="en">What happens to my CLI conversations?</span><span lang="zh-CN">导入时，原来的 CLI 会话会怎样？</span></summary>
+          <p lang="en">XTools reads the original files locally and leaves them unchanged. Review the preview for sensitive details. Selecting a remote destination uploads the handoff as Markdown to that host.</p>
+          <p lang="zh-CN">XTools 只读本机的原会话文件，原工具里的执行状态保持不变。请检查脱敏预览是否仍有敏感信息。选择远程项目时，交接内容会以 Markdown 附件上传到目标主机。</p>
+        </details>
+        <details>
+          <summary><span lang="en">Is my version of Desktop supported?</span><span lang="zh-CN">怎么确认客户端版本是否兼容？</span></summary>
+          <p lang="en">Check the <a href="https://github.com/Arcueid77/kimi-code-xtools/blob/main/docs/compatibility.md">compatibility matrix</a> for tested builds. In XTools, open Features to see which capabilities are available on your machine.</p>
+          <p lang="zh-CN">在<a href="https://github.com/Arcueid77/kimi-code-xtools/blob/main/docs/compatibility.md">兼容矩阵</a>里核对已检查的构建。打开「XTools → 功能」可以看到每项功能在本机的实际可用状态。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <img src="images/xtools.svg" width="24" height="24" alt="">
+    <span lang="en">An independent extension for Kimi Code Desktop.</span>
+    <span lang="zh-CN">为 Kimi Code Desktop 独立开发的开源扩展。</span>
+    <a href="https://github.com/Arcueid77/kimi-code-xtools/blob/main/LICENSE">MIT</a>
+    <a href="#top"><span lang="en">Back to top</span><span lang="zh-CN">回到顶部</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+  </footer>
+  <dialog id="zoom" aria-labelledby="zoom-title">
+    <div class="zoom-bar">
+      <strong id="zoom-title"></strong>
+      <a href="#" id="original" target="_blank" rel="noopener">
+        <span lang="en">Original</span><span lang="zh-CN">原图</span><svg aria-hidden="true"><use href="#out"/></svg>
+      </a>
+      <button type="button" autofocus>
+        <span class="sr-only" lang="en">Close preview</span><span class="sr-only" lang="zh-CN">关闭预览</span>
+        <svg aria-hidden="true"><use href="#close"/></svg>
+      </button>
+    </div>
+    <div class="zoom-view" tabindex="0" role="region" aria-labelledby="zoom-title"><img alt=""></div>
+  </dialog>
 </body>
 </html>
