@@ -11,12 +11,12 @@
 | **Try it first** | `*-windows-x64-portable.zip` | Quit Desktop, extract the entire archive and open `Launch.cmd`. No administrator access needed. Desktop files stay intact. |
 | **Automatic repair or native remote terminals** | `*-windows-x64.zip` | Extract the archive, run `Install.cmd` and reopen Desktop. This changes the startup entry and starts a helper at sign-in. Run `Uninstall.cmd` to restore the original entry. |
 
-**Desktop compatibility**　The Windows installer checks both the Desktop version and the renderer digest before an automatic update. v1.0.0 covers specific builds of 1.6.1, 1.7.0 and 1.7.1. Unverified builds require confirmation. See **XTools → Features** for individual checks and **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
+**Desktop compatibility**　The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0 and 1.7.1. Unverified builds require confirmation. See **XTools → Features** for individual checks and **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
 
 Open **XTools** below **Search** in the sidebar. **Quick start** in Overview takes you to a tool or its feature switch.
 
 - **Find code or terminal output.** In **Features**, search for “text search”, turn on **Local text and terminal search** and look up a function name. Open a result to jump to its turn. During a reply, check ≈ TPS by the composer and hover after completion for first response and cache hit rate.
-- **Continue a CLI chat.** Open **Import sessions** and choose Claude Code, Codex CLI, Gemini CLI, OpenCode or legacy Kimi CLI. Review the redacted handoff and put it in a new chat draft. Processes and execution state stay in the original tool.
+- **Continue a chat from another tool.** In **Import sessions**, search local history from [24 tools](docs/feature-management.md#本机-cli-会话交接), including Claude Code, Codex CLI, MiniMax Code, ZCode, WorkBuddy and CodeBuddy. Review the redacted handoff before creating a local or remote draft. Nothing is sent by default. The original session stays intact.
 - **Check pending approvals.** Sign in with the same account on both computers. Leave Desktop running with Remote Control on at the destination. Select the device in **Remote hosts**, then open **Attention** to find chats awaiting approval or a reply.
 
 Diagnostics, search and handoff previews run locally. Standard checks your Kimi device list after sign-in and connects to selected hosts. Choose **Compatible** for local use. Remote handoffs upload Markdown to the destination host. Check the preview before transferring it.

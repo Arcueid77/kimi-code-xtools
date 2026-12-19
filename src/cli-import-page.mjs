@@ -1,9 +1,18 @@
 import { handoffFileName } from './cli-import-session.mjs';
+import { cliSources, cliSourceCount } from './cli-sources.mjs';
 
 const labels = {
   zh: {
-    title: '导入会话', source: '来源', all: '全部来源', query: '搜索标题、摘要或路径', cwd: '筛选原目录',
-    kimi: 'Kimi CLI（旧版）',
+    title: '导入会话', source: '来源', all: '全部来源（' + cliSourceCount + '）', query: '搜索标题、摘要或路径', cwd: '筛选原目录',
+    kimi: 'Kimi Code / Kimi CLI', cline: 'Cline（本地任务）', vibe: 'Mistral Vibe（历史日志）',
+    kimiHint: '支持本机主会话与旧版 CLI 记录。交接会新建会话，原记录保持不变。',
+    clineHint: '仅读取含 ui_messages.json 的本地任务。',
+    coworkHint: '仅读取 Claude Desktop 留在本机的 Cowork 审计记录，不访问云端聊天。',
+    agyHint: '仅读取本地导出的 transcript_full.jsonl，未导出的会话不会显示。',
+    dshHint: '压缩记录需要当前后台支持 Zstandard 解压。',
+    mcodeHint: '仅读取本机数据库中的可见主会话，跳过已归档会话和自动任务。',
+    vibeHint: '支持同目录下含 meta.json 和 messages.jsonl 的历史会话。暂不支持新版统一存储。',
+    hermesHint: '仅读取本机 CLI 和 TUI 会话。聊天平台消息不参与导入。',
     guide: '从本机读取历史，生成脱敏预览。确认内容后可在本机或已接入的在线主机创建新会话，默认只填入草稿。',
     search: '搜索会话', results: '本机会话', back: '返回列表', empty: '找不到符合条件的会话。', untitled: '未命名会话',
     loading: '正在读取本机会话…', preparing: '正在生成交接…', opening: '正在打开新会话…',
@@ -34,8 +43,16 @@ const labels = {
     stats: (data, mode) => data.chars.toLocaleString() + ' 字符 · ' + data.bytes.toLocaleString() + ' 字节 · ' + mode,
   },
   en: {
-    title: 'Import sessions', source: 'Source', all: 'All sources', query: 'Search titles, summaries or paths', cwd: 'Filter by original directory',
-    kimi: 'Kimi CLI (legacy)',
+    title: 'Import sessions', source: 'Source', all: 'All sources (' + cliSourceCount + ')', query: 'Search titles, summaries or paths', cwd: 'Filter by original directory',
+    kimi: 'Kimi Code / Kimi CLI', cline: 'Cline (local tasks)', vibe: 'Mistral Vibe (legacy logs)',
+    kimiHint: 'Includes local main sessions and legacy CLI history. A handoff creates a new session and keeps the original intact.',
+    clineHint: 'Only local tasks with ui_messages.json are supported.',
+    coworkHint: 'Only local Cowork audit logs from Claude Desktop are included. Cloud chats are never accessed.',
+    agyHint: 'Only local transcript_full.jsonl exports are included.',
+    dshHint: 'Compressed sessions require Zstandard support in the local service.',
+    mcodeHint: 'Only visible main sessions in the local database are included. Archived sessions and automated jobs are skipped.',
+    vibeHint: 'Requires meta.json and messages.jsonl in the same session folder. The unified store is not supported yet.',
+    hermesHint: 'Only local CLI and TUI sessions are included. Messaging platforms are excluded.',
     guide: 'Preview a redacted handoff from local history. Create a new chat here or on a connected online host. The handoff stays in a draft by default.',
     search: 'Search sessions', results: 'Local sessions', back: 'Back to list', empty: 'No matching sessions.', untitled: 'Untitled session',
     loading: 'Reading local sessions…', preparing: 'Preparing handoff…', opening: 'Opening the new session…',
@@ -67,8 +84,6 @@ const labels = {
   },
 };
 
-const sourceName = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Gemini CLI', opencode: 'OpenCode', kimi: 'Kimi CLI' };
-
 export function setImportOptions(control, options, value) {
   control.replaceChildren(...options.map(({ id, name, disabled }) => {
     const option = control.ownerDocument.createElement('option');
@@ -91,12 +106,13 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     '<p class="xtools-workspace-note" data-label="guide"></p>' +
     '<form class="xtools-cli-filters">' +
       '<label><span data-label="source"></span><select data-field="source"><option value="all" data-label="all"></option>' +
-        Object.entries(sourceName).map(([id, name]) => '<option value="' + id + '"' +
-          (id === 'kimi' ? ' data-label="kimi"' : '') + '>' + name + '</option>').join('') + '</select></label>' +
+        Object.entries(cliSources).map(([id, name]) => '<option value="' + id + '"' +
+          (Object.hasOwn(labels.en, id) ? ' data-label="' + id + '"' : '') + '>' + name + '</option>').join('') + '</select></label>' +
       '<label><span data-label="query"></span><input data-field="query" type="search" maxlength="240"></label>' +
       '<label><span data-label="cwd"></span><input data-field="cwd" maxlength="2048"></label>' +
       '<button type="submit" class="xtools-workspace-button" data-action="search"></button>' +
     '</form>' +
+    '<p class="xtools-workspace-note" data-source-hint hidden></p>' +
     '<p class="xtools-workspace-note" data-status role="status" aria-live="polite"></p>' +
     '<div class="xtools-cli-layout">' +
       '<div class="xtools-cli-results" role="group" data-results></div>' +
@@ -270,6 +286,11 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   }
 
   el('form').addEventListener('submit', (event) => { event.preventDefault(); search(); });
+  field('source').addEventListener('change', () => {
+    list = [];
+    select(undefined);
+    search();
+  });
   for (const key of ['turns', 'tools', 'thinking']) field(key).addEventListener('change', () => { resetPreview(); render(); });
   for (const key of ['mode', 'standalone', 'directory', 'send']) field(key).addEventListener('change', () => {
     if (key !== 'send') { field('send').checked = false; created = undefined; }
@@ -351,6 +372,9 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       if (node.textContent !== value) node.textContent = value;
     }
     el('[data-status]').textContent = words[status] ?? '';
+    const hint = words[field('source').value + 'Hint'];
+    el('[data-source-hint]').textContent = hint ?? '';
+    el('[data-source-hint]').hidden = !hint;
     box.setAttribute('aria-label', words.results);
     root.toggleAttribute('data-xtools-cli-selected', Boolean(current));
     detail.hidden = !current;
@@ -405,7 +429,8 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
         title.textContent = entry.fullTitle || entry.title || words.untitled;
         title.title = title.textContent;
         const details = document.createElement('small');
-        details.textContent = [entry.source === 'kimi' ? words.kimi : sourceName[entry.source], words.count(entry.turns, entry.estimated),
+        details.textContent = [words[entry.source] ?? cliSources[entry.source],
+          Number.isFinite(entry.turns) ? words.count(entry.turns, entry.estimated) : '',
           entry.updatedAt ? new Date(entry.updatedAt).toLocaleString(language()) : ''].filter(Boolean).join(' · ');
         button.append(title, details);
         if (entry.cwd) {

@@ -31,11 +31,11 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
   'attention.mjs', 'session-markdown.mjs', 'request-events.mjs', 'request-page.mjs', 'quota-card.mjs', 'session-tools.mjs', 'bookmarks.mjs',
   'file-references.mjs', 'preview-tools.mjs', 'history-images.mjs', 'sidebar-tools.mjs', 'request-metrics.mjs', 'runtime-bootstrap.mjs',
   'diagnostic-insights.mjs', 'editor-flow.mjs', 'local-search.mjs', 'appearance.mjs', 'workflow-page.mjs',
-  'secret-redaction.mjs', 'prompt-snippets.mjs', 'config-repair.mjs', 'compatibility.mjs'];
+  'secret-redaction.mjs', 'cli-sources.mjs', 'prompt-snippets.mjs', 'config-repair.mjs', 'compatibility.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs',
-  'cli-import.mjs', 'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
+  'cli-import.mjs', 'cli-import-formats.mjs', 'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
 const execute = promisify(execFile);
 
 function hash(data) {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { exportSettings, featurePreset as presetForTransfer, importSettings } from '../src/feature-config.mjs';
 import { featureDefinitions } from '../src/feature-config.mjs';
 import { matchesFeature } from '../src/feature-page.mjs';
+import { cliSources } from '../src/cli-sources.mjs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
@@ -19,6 +20,10 @@ test('portable settings carry only declared feature modes and language', () => {
 });
 
 test('feature lookup follows the words used in the sidebar, README and both languages', () => {
+  const handoff = featureDefinitions.find((entry) => entry.id === 'chat.cli-import');
+  for (const [id, name] of Object.entries(cliSources)) {
+    for (const query of [id, name, name.replaceAll(' ', '')]) assert.ok(matchesFeature(handoff, query, ''), query);
+  }
   for (const [query, id] of [['TPS', 'metrics.generation'], ['生成速度', 'metrics.generation'],
     ['Git Diff', 'chat.preview-tools'], ['本机正文搜索', 'chat.full-search'], ['导入会话', 'chat.cli-import'],
     ['Codex CLI', 'chat.cli-import'], ['Ｃｌａｕｄｅ', 'chat.cli-import'], ['待处理', 'remote.attention'],

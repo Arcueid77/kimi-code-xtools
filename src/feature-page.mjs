@@ -1,5 +1,6 @@
 import { featureDefinitions, modes, profiles } from './feature-config.mjs';
 import { desktopSupport } from './compatibility.mjs';
+import { cliSources } from './cli-sources.mjs';
 
 const words = {
   zh: {
@@ -99,7 +100,8 @@ const featureKeywords = {
   'metrics.insights': '缓存骤降 上下文压缩 额度曲线 热力图 cache drops context compaction quota heatmap',
   'metrics.quota': '用量 剩余 10% usage',
   'chat.standalone': '不关联项目 no project',
-  'chat.cli-import': '导入会话 交接 Claude Code Codex CLI Gemini CLI OpenCode Kimi CLI import sessions handoff',
+  'chat.cli-import': '导入会话 交接 import sessions handoff Kimi Code ' +
+    Object.entries(cliSources).map(([id, name]) => [id, name, name.replaceAll(' ', '')].join(' ')).join(' '),
   'chat.project-handoff': '跨项目 交接 handoff',
   'chat.preview-tools': 'Git Diff 查找 搜索 Ctrl+F Command+F find search',
   'chat.history-images': '历史图片 懒加载 按需加载 远端卡顿 截图 lazy load images screenshots',

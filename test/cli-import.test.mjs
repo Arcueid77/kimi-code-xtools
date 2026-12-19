@@ -233,6 +233,451 @@ test('masks common credentials before listing, trimming, and preparing a handoff
   }
 });
 
+test('imports Copilot events without transformed prompts, duplicate deltas, tool results or agent messages', async (context) => {
+  const { home, write } = await fixtures(context);
+  const file = await write(['.copilot', 'session-state', 'chat-1', 'events.jsonl'], [
+    { type: 'session.start', data: { sessionId: 'chat-1', startTime: stamp, context: { cwd: '/repo/copilot' } } },
+    { type: 'user.message', data: { content: 'Inspect main TOKEN=fake-secret', transformedContent: 'private context' } },
+    { type: 'assistant.message_delta', data: { deltaContent: 'private delta' } },
+    { type: 'assistant.message', agentId: 'helper', data: { content: 'private agent' } },
+    { type: 'tool.execution_start', data: { toolName: 'view', arguments: { path: 'src/main.js', extra: 'private value' } } },
+    { type: 'tool.execution_complete', data: { result: { content: 'private output' } } },
+    { type: 'assistant.message', data: { content: 'Finished', reasoningText: 'Recorded thought' } },
+  ]);
+  await write(['.copilot', 'session-state', 'chat-2', 'events.jsonl'], [
+    { type: 'session.start', data: { sessionId: 'wrong-folder' } }, { type: 'user.message', data: { content: 'not a match' } },
+  ]);
+  const before = await readFile(file);
+  const api = createCliImport({ home });
+  const { sessions } = await api.list({ source: 'copilot', query: 'inspect', cwd: '/repo' });
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].turns, 1);
+  assert.equal(sessions[0].summary, 'Finished');
+  assert.doesNotMatch(JSON.stringify(sessions), /fake-secret|private/);
+  const choice = { source: 'copilot', sessionId: 'chat-1', language: 'en' };
+  const draft = await api.prepare(choice);
+  assert.match(draft.text, /GitHub Copilot CLI/);
+  assert.match(draft.text, /Read src\/main.js/);
+  assert.match(draft.text, /view × 1/);
+  assert.equal(draft.redactedCount, 1);
+  assert.doesNotMatch(draft.text, /fake-secret|private|Recorded thought/);
+  assert.match((await api.prepare({ ...choice, includeThinking: true })).text, /Recorded thought/);
+  await assert.rejects(api.prepare({ ...choice, source: ['copilot'] }), { message: 'invalid-cli-import' });
+  assert.deepEqual(await readFile(file), before);
+});
+
+test('Pi and Qwen hand off the active branch, never messages or tools from a discarded fork', async (context) => {
+  const { home, write } = await fixtures(context);
+  const pi = (id, parentId, role, content) => ({ type: 'message', id, parentId, message: { role, content } });
+  const parent = ['.pi', 'agent', 'sessions', '--repo--'];
+  await write([...parent, '2026-12-19_shared.jsonl'], [
+    { type: 'session', version: 3, id: 'shared', cwd: '/repo/pi', timestamp: stamp },
+    pi('a', null, 'user', 'First question'),
+    pi('b', 'a', 'assistant', [{ type: 'text', text: 'First answer' }]),
+    pi('c', 'b', 'user', 'Discarded turn'),
+    pi('d', 'c', 'assistant', [{ type: 'toolCall', name: 'write', arguments: { path: 'discarded.js' } }]),
+    pi('e', 'd', 'toolResult', 'big tool output'.repeat(26000)),
+    pi('f', 'b', 'user', 'Keep this turn'),
+    pi('g', 'f', 'assistant', [{ type: 'toolCall', name: 'edit', arguments: { path: 'active.js' } },
+      { type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'Latest Pi answer' }]),
+    { type: 'session_info', id: 'h', parentId: 'g', name: 'Review Pi' },
+  ]);
+  await write([...parent, 'cycle.jsonl'], [{ type: 'session', id: 'cycle' }, pi('a', 'a', 'user', 'invalid')]);
+  const qwen = (uuid, parentUuid, type, ...parts) => ({ uuid, parentUuid, sessionId: 'shared', cwd: '/repo/qwen',
+    timestamp: stamp, type, message: { role: type === 'user' ? 'user' : 'model', parts } });
+  await write(['.qwen', 'projects', 'demo', 'chats', 'shared.jsonl'], [
+    qwen('u', null, 'user', { text: 'Original question' }),
+    qwen('v', 'u', 'assistant', { text: 'Discarded answer' }),
+    { ...qwen('w', 'u', 'system'), subtype: 'rewind' },
+    qwen('x', 'w', 'assistant', { text: 'Qwen answer' }, { thought: true, text: 'hidden' },
+      { functionCall: { name: 'write_file', args: { file_path: 'active.js', content: 'hidden' } } }),
+    { ...qwen('y', 'x', 'system'), subtype: 'custom_title', systemPayload: { customTitle: 'Review Qwen' } },
+  ]);
+  const api = createCliImport({ home, xdgDataHome: '', codexHome: join(home, '.codex') });
+  const sessions = (await api.list()).sessions;
+  assert.deepEqual(sessions.map((item) => item.title).sort(), ['Review Pi', 'Review Qwen']);
+  assert.deepEqual(sessions.map((item) => item.sessionId), ['shared', 'shared']);
+  assert.equal(sessions.find((item) => item.source === 'qwen').turns, 1);
+  for (const source of ['pi', 'qwen']) {
+    const result = await api.prepare({ source, sessionId: 'shared', language: 'en' });
+    assert.equal(result.includedTurns, source === 'pi' ? 2 : 1);
+    assert.match(result.text, /Modified active.js/);
+    assert.match(result.text, source === 'pi' ? /Latest Pi answer/ : /Qwen answer/);
+    assert.doesNotMatch(result.text, /discarded|hidden|big tool output/i);
+    const thought = await api.prepare({ source, sessionId: 'shared', includeThinking: true, maxRecentTurns: 1 });
+    assert.match(thought.text, /hidden/);
+    assert.doesNotMatch(thought.text, /First question|discarded/i);
+  }
+});
+
+test('Droid, Cline and Vibe isolate user-visible history, restrict sidecars and handle missing working directories', async (context) => {
+  const { home, write } = await fixtures(context);
+  const droid = ['.factory', 'sessions', '-repo'];
+  const message = { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Droid question' }] } };
+  await write([...droid, 'droid-id.jsonl'], [
+    { type: 'session_start', id: 'droid-id', title: 'Droid demo', cwd: '/repo/droid' },
+    { type: 'message', message: { role: 'user', visibility: 'llm_only', content: 'private injection' } }, message,
+    { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Droid reply' },
+      { type: 'tool_use', name: 'Edit', input: { file_path: 'app.js', old_str: 'private value' } }] } },
+    { type: 'message', message: { role: 'user', content: [{ type: 'tool_result', content: 'private result' }] } },
+  ]);
+  await write([...droid, 'sub.jsonl'], [{ type: 'session_start', id: 'sub', callingSessionId: 'droid-id' }, message]);
+  const tasks = ['.cline', 'data'];
+  await write([...tasks, 'state', 'taskHistory.json'], [[{ id: 'task-1', cwdOnTaskInitialization: '/repo/cline' }]]);
+  const cline = [ { type: 'say', say: 'task', text: 'Cline question' },
+    { type: 'say', say: 'tool', text: 'private tool output' },
+    { type: 'say', say: 'text', partial: true, text: 'private delta' },
+    { type: 'say', say: 'user_feedback', text: 'Keep going' },
+    { type: 'say', say: 'completion_result', text: 'Cline reply' } ];
+  await write([...tasks, 'tasks', 'task-1', 'ui_messages.json'], [cline]);
+  await write([...tasks, 'tasks', 'task-2', 'ui_messages.json'], [cline]);
+  const big = await write([...tasks, 'tasks', 'huge', 'ui_messages.json'], [cline]);
+  await truncate(big, 64 * 1024 * 1024 + 1);
+  const vibe = ['.vibe', 'logs', 'session'];
+  const meta = { session_id: 'vibe-id', environment: { working_directory: '/repo/vibe' } };
+  await write([...vibe, 'session_1', 'meta.json'], [meta]);
+  const rows = [{ role: 'system', content: 'private prompt' }, { role: 'user', content: 'Vibe question' },
+    { role: 'user', injected: true, content: 'private instructions' },
+    { role: 'assistant', content: 'Vibe reply', reasoning_content: 'private thought',
+      tool_calls: [{ function: { name: 'read_file', arguments: '{"path":"file.js"}' } }] }];
+  await write([...vibe, 'session_1', 'messages.jsonl'], rows);
+  await write([...vibe, 'session_2', 'messages.jsonl'], rows);
+  const origin = await write(['outside', 'meta.json'], [{ ...meta, session_id: 'escape' }]);
+  await link(origin, join(home, ...vibe, 'session_2', 'meta.json'));
+  const api = createCliImport({ home, xdgDataHome: '', codexHome: join(home, '.codex') });
+  const sessions = (await api.list()).sessions;
+  assert.deepEqual(sessions.map((row) => row.sessionId).sort(), ['droid-id', 'task-1', 'task-2', 'vibe-id']);
+  assert.equal(sessions.find((row) => row.sessionId === 'task-2').cwd, '');
+  for (const [source, sessionId, expected] of [['droid', 'droid-id', /Modified app.js/], ['cline', 'task-1', /Keep going/],
+    ['vibe', 'vibe-id', /Read file.js/]]) {
+    const result = await api.prepare({ source, sessionId, language: 'en' });
+    assert.equal(result.cwd, '/repo/' + source);
+    assert.match(result.text, expected);
+    assert.match(result.text, /question/);
+    assert.match(result.text, /reply/);
+    assert.doesNotMatch(result.text, /private/);
+  }
+});
+
+test('Hermes and Goose query private SQLite snapshots, only import interactive history and leave the WAL untouched', async (context) => {
+  const sqlite = await import('node:sqlite').catch(() => null);
+  if (!sqlite) return context.skip('Node SQLite is unavailable');
+  const { home } = await fixtures(context);
+  const appData = join(home, 'roaming'), hermesHome = join(home, 'hermes-home');
+  const api = createCliImport({ home, appData, hermesHome, xdgDataHome: '' });
+  for (const source of ['hermes', 'goose']) {
+    const path = source === 'hermes' ? join(hermesHome, 'state.db') : join(appData, 'Block', 'goose', 'data', 'sessions', 'sessions.db');
+    await mkdir(dirname(path), { recursive: true });
+    const db = new sqlite.DatabaseSync(path);
+    try {
+      db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;');
+      if (source === 'hermes') {
+        db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY, source TEXT, cwd TEXT, title TEXT, started_at REAL, hidden INTEGER);" +
+          "CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, reasoning_content TEXT, active INTEGER);" +
+          "INSERT INTO sessions VALUES ('shared','cli','/local/hermes','Hermes sample',1750000000,0)," +
+          "('gateway','telegram','/g','private',1750000001,0),('interactive','tui','/local','TUI sample',1750000001,0)," +
+          "('filtered','cli','/g','private',1750000001,1);");
+        const insert = db.prepare('INSERT INTO messages VALUES (NULL,?,?,?,?,?,?)');
+        for (const id of ['gateway', 'filtered']) insert.run(id, 'user', 'private chat', null, null, 1);
+        insert.run('interactive', 'user', 'Terminal question', null, null, 1);
+        insert.run('shared', 'user', 'private inactive message', null, null, 0);
+        insert.run('shared', 'user', 'Question SECRET=private', null, null, 1);
+        insert.run('shared', 'assistant', 'Answer', JSON.stringify([{ function: { name: 'read_file',
+          arguments: '{"path":"notes.md"}' } }]), 'private reasoning', 1);
+        insert.run('shared', 'tool', 'private tool output', null, null, 1);
+      } else {
+        db.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY, name TEXT, session_type TEXT, working_dir TEXT, updated_at TEXT);" +
+          "CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content_json TEXT, metadata_json TEXT);" +
+          "INSERT INTO sessions VALUES ('shared','Goose sample','user','/local/goose','2026-12-10 10:00:01')," +
+          "('filtered','private','scheduled','/g','2026-12-10 10:00:02');");
+        const insert = db.prepare('INSERT INTO messages VALUES (NULL,?,?,?,?)');
+        insert.run('filtered', 'user', JSON.stringify([{ type: 'text', text: 'private chat' }]), null);
+        insert.run('shared', 'user', JSON.stringify([{ type: 'text', text: 'private internal' }]), '{"userVisible":false}');
+        insert.run('shared', 'user', JSON.stringify([{ type: 'text', text: 'Question SECRET=private' }]), null);
+        insert.run('shared', 'assistant', JSON.stringify([
+          { type: 'toolRequest', toolCall: { status: 'success', value: { name: 'read_file', arguments: { path: 'notes.md' } } } },
+          { type: 'text', text: 'Answer' }, { type: 'thinking', thinking: 'private thinking' }]), null);
+        insert.run('shared', 'user', JSON.stringify([{ type: 'toolResponse', content: 'private tool output' }]), null);
+      }
+      const bytes = () => Promise.all(['', '-wal', '-shm'].map((suffix) => readFile(path + suffix)));
+      const before = await bytes();
+      const { sessions } = await api.list({ source });
+      assert.deepEqual(sessions.map((row) => row.sessionId).sort(), source === 'hermes' ? ['interactive', 'shared'] : ['shared']);
+      assert.doesNotMatch(JSON.stringify(sessions), /private/);
+      const entry = sessions.find((row) => row.sessionId === 'shared');
+      assert.equal(entry.turns, 1);
+      assert.equal(entry.summary, 'Answer');
+      assert.equal(entry.cwd, '/local/' + source);
+      const result = await api.prepare({ source, sessionId: 'shared', language: 'en' });
+      assert.match(result.text, /Read notes.md/);
+      assert.match(result.text, /Question SECRET=\[REDACTED:assignment\]/);
+      assert.match(result.text, /Answer/);
+      assert.doesNotMatch(result.text, /private/);
+      await assert.rejects(api.prepare({ source, sessionId: 'filtered' }), { message: 'cli-session-not-found' });
+      assert.deepEqual(await bytes(), before);
+    } finally { db.close(); }
+  }
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(api.list({ source: 'hermes' }, controller.signal), { name: 'AbortError' });
+});
+
+test('missing, incompatible and linked databases cannot hide file-based sessions in all sources', async (context) => {
+  const { home, write } = await fixtures(context);
+  const paths = ['.local', 'share', 'goose', 'sessions'];
+  await write([...paths, 'sessions.db'], ['not a database']);
+  const outside = await write(['outside', 'data.db'], ['private']);
+  await mkdir(join(home, '.hermes'));
+  await link(outside, join(home, '.hermes', 'state.db'));
+  await write(['.qwen', 'tmp', 'sample', 'chats', 'one.jsonl'], [
+    { type: 'user', sessionId: 'one', message: { parts: [{ text: 'Review this' }] } },
+  ]);
+  const api = createCliImport({ home, xdgDataHome: '', codexHome: join(home, '.codex') });
+  assert.deepEqual((await api.list()).sessions.map((row) => row.sessionId), ['one']);
+  await assert.rejects(api.prepare({ source: 'qwen', sessionId: '../one' }), { message: 'invalid-cli-import' });
+});
+
+test('MiniMax imports visible display rows once across migrations and ZCode keeps fork order, filters children and deletions', async (context) => {
+  const sqlite = await import('node:sqlite').catch(() => null);
+  if (!sqlite) { context.skip('Node SQLite is unavailable'); return; }
+  const { home } = await fixtures(context);
+  const paths = [join(home, '.minimax', 'v2', 'sqlite', 'runtime-state.sqlite'), join(home, '.zcode', 'cli', 'db', 'db.sqlite')];
+  for (const path of paths) await mkdir(dirname(path), { recursive: true });
+  const [mini, z] = paths.map((path) => new sqlite.DatabaseSync(path));
+  try {
+    mini.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;" +
+      "CREATE TABLE local_runtime_sessions(session_id, title, workspace_dir, updated_at_ms, visibility, archived, parent_session_id, session_kind);" +
+      "CREATE TABLE local_runtime_message_rows(session_id, role, id, data_json);" +
+      "CREATE TABLE local_runtime_message_row_migrations(session_id);" +
+      "CREATE TABLE local_runtime_messages(session_id, display_messages_json);" +
+      "INSERT INTO local_runtime_message_row_migrations VALUES ('m-new');");
+    for (const [id, visibility, archived, parent, kind] of [
+      ['m-new', 'visible', 0, null, 'chat'], ['m-old', 'visible', 0, null, 'chat'],
+      ['hidden', 'hidden', 0, null, 'chat'], ['archive', 'visible', 1, null, 'chat'],
+      ['child', 'visible', 0, 'parent', 'chat'], ['job', 'visible', 0, null, 'cron'],
+    ]) {
+      mini.prepare('INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+        id, 'MiniMax', home, Date.parse(stamp), visibility, archived, parent, kind);
+      mini.prepare('INSERT INTO local_runtime_messages VALUES (?, ?)').run(id, JSON.stringify([
+        { role: 'user', msg_content: 'Old question' }, { role: 'assistant', msg_content: 'Old answer' },
+      ]));
+    }
+    const add = mini.prepare("INSERT INTO local_runtime_message_rows VALUES ('m-new', ?, ?, ?)");
+    add.run('user', 1, JSON.stringify({ msg_content: 'New question TOKEN=abcdefghijklmnop' }));
+    add.run('assistant', 2, JSON.stringify({ msg_content: [{ type: 'text', text: 'New answer' }], execution: 'private execution' }));
+    add.run('tool', 3, JSON.stringify({ msg_content: 'private execution' }));
+    z.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;" +
+      "CREATE TABLE session(id, title, directory, time_updated, task_type, time_deleted, parent_id);" +
+      "CREATE TABLE message(id, session_id, sequence, data);" +
+      "CREATE TABLE part(id, message_id, session_id, sequence, data);");
+    for (const [id, type, deleted, parent] of [['fork', 'fork', null, 'parent'], ['gone', 'interactive', 1, null],
+      ['agent', 'subagent', null, 'parent'], ['main', 'interactive', null, null]]) {
+      z.prepare('INSERT INTO session VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, id, home, Date.parse(stamp), type, deleted, parent);
+      for (const [index, name, role] of [[1, 'z', 'user'], [2, 'a', 'assistant']]) {
+        z.prepare("INSERT INTO message VALUES (?, ?, ?, ?)").run(name, id, index, JSON.stringify({ role }));
+        z.prepare("INSERT INTO part VALUES ('p', ?, ?, 1, ?)").run(name, id, JSON.stringify({ type: 'text', text: id + '-' + role }));
+      }
+    }
+    const capture = () => Promise.all(paths.flatMap((path) => ['', '-wal', '-shm'].map((suffix) => readFile(path + suffix))));
+    const before = await capture();
+    const importer = createCliImport({ home });
+    assert.deepEqual((await importer.list()).sessions.map((s) => s.sessionId).sort(), ['fork', 'm-new', 'm-old', 'main']);
+    const current = await importer.prepare({ source: 'mcode', sessionId: 'm-new' });
+    assert.match(current.text, /New question[\s\S]*New answer/);
+    assert.doesNotMatch(current.text, /Old|execution|abcdefghijklmnop/);
+    assert.match((await importer.prepare({ source: 'mcode', sessionId: 'm-old' })).text, /Old answer/);
+    const fork = await importer.prepare({ source: 'zcode', sessionId: 'fork' });
+    assert.match(fork.text, /fork-user[\s\S]*fork-assistant/);
+    assert.doesNotMatch(fork.text, /main-user/);
+    for (const [source, sessionId] of [['zcode', 'gone'], ['mcode', 'child']]) {
+      await assert.rejects(importer.prepare({ source, sessionId }), /cli-session-not-found/);
+    }
+    assert.deepEqual(await capture(), before);
+  } finally { mini.close(); z.close(); }
+});
+
+test('WorkBuddy and CodeBuddy keep distinct histories, extract the actual question and discard injected messages', async (context) => {
+  const { home, write } = await fixtures(context);
+  const log = (prompt) => [
+    { type: 'session-meta', sessionId: 'same-id', cwd: home },
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'private injected' }], providerData: { isMeta: true } },
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] },
+    { type: 'function_call', name: 'read_file', arguments: JSON.stringify({ path: 'file.js', extra: 'private input' }) },
+    { type: 'function_call_result', output: { text: 'private result' } },
+    { type: 'reasoning', rawContent: [{ type: 'reasoning_text', text: 'private thought' }] },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer' }] },
+    { type: 'ai-title', aiTitle: 'Real title' },
+  ];
+  await write(['.workbuddy', 'projects', 'p', 'same-id.jsonl'], log('private context<user_query>Work question</user_query>private'));
+  await write(['.workbuddy-ai', 'projects', 'p', 'same-id.jsonl'], log('private context<user_query>Work question</user_query>private'));
+  await write(['.codebuddy', 'projects', 'p', 'same-id.jsonl'], log('Code question'));
+  await write(['.workbuddy', 'projects', 'p', 'same-id', 'subagents', 'same-id.jsonl'], log('private agent'));
+  const importer = createCliImport({ home });
+  assert.equal((await importer.list({ query: 'Real title' })).sessions.length, 2);
+  for (const [source, word] of [['workbuddy', 'Work'], ['codebuddy', 'Code']]) {
+    const input = { source, sessionId: 'same-id' };
+    const preview = await importer.prepare(input);
+    assert.equal(preview.turns, 1);
+    assert.ok(preview.text.includes(word + ' question'));
+    assert.match(preview.text, /file\.js[\s\S]*Answer/);
+    assert.doesNotMatch(preview.text, /private|user_query/);
+    assert.match((await importer.prepare({ ...input, includeThinking: true })).text, /private thought/);
+  }
+});
+
+test('OpenClaw, Oh My Pi, Grok, Qoder, Cowork and Antigravity use only their own local transcripts', async (context) => {
+  const { home, write } = await fixtures(context);
+  const history = (id) => [
+    { type: 'session', id, cwd: home },
+    { type: 'message', id: 'x', parentId: null, message: { role: 'user', content: 'Visible question' } },
+    { type: 'message', id: 'y', parentId: 'x', message: { role: 'assistant', content: 'private abandoned' } },
+    { type: 'message', id: 'z', parentId: 'x', message: { role: 'assistant', content: [{ type: 'text', text: 'Visible reply' }] } },
+  ];
+  await write(['.openclaw', 'agents', 'main', 'sessions', 'claw.jsonl'], history('claw'));
+  await write(['.openclaw', 'agents', 'main', 'sessions', 'claw.jsonl.deleted.1'], history('deleted'));
+  await write(['.omp', 'agent', 'sessions', 'project', 'a.jsonl'], [{ type: 'title', title: 'OMP' }, ...history('omp')]);
+  const grok = ['.grok', 'archived_sessions', 'project', 'grok'];
+  await write([...grok, 'summary.json'], [{ info: { id: 'grok', cwd: home }, generated_title: 'Grok title' }]);
+  await write([...grok, 'chat_history.jsonl'], [{ type: 'user', content: 'Visible question' },
+    { type: 'tool', content: 'private output' }, { type: 'assistant', content: 'Visible reply' }]);
+  const records = [claude('qoder', home, 'user', 'Visible question'), claude('qoder', home, 'assistant', 'Visible reply')];
+  await write(['.qoder-cn', 'projects', 'p', 'qoder.jsonl'], records);
+  await write(['.qoder', 'projects', 'p', 'qoder', 'subagents', 'agent-a.jsonl'], records);
+  const local = ['.config', 'Claude', 'local-agent-mode-sessions', 'project', 'account'];
+  await write([...local, 'local_abc', 'audit.jsonl'], records);
+  await write([...local, 'wrong', 'audit.jsonl'], records);
+  await write([...local, 'short-folder', 'audit.jsonl'], records);
+  await write([...local, 'local_new.json'], [{ sessionId: 'local_new', processName: 'short-folder', cwd: '/sessions/guest' }]);
+  await write([...local, 'local_invalid.json'], [{ sessionId: 'local_invalid', processName: '../wrong' }]);
+  const brain = ['.gemini', 'antigravity-cli', 'brain'];
+  const transcript = await write([...brain, 'agy', '.system_generated', 'logs', 'transcript_full.jsonl'], [
+    { type: 'USER_INPUT', step_index: 0, content: '<USER_REQUEST>Visible question</USER_REQUEST>private metadata' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'private draft' },
+    { type: 'PLANNER_RESPONSE', step_index: 1, content: 'Visible reply', thinking: 'private thought' },
+    { type: 'TOOL_RESULT', source: 'MODEL', step_index: 2, content: 'private output' },
+  ]);
+  await mkdir(join(home, ...brain, 'linked'));
+  await symlink(dirname(dirname(transcript)), join(home, ...brain, 'linked', '.system_generated'), 'junction');
+  const importer = createCliImport({ home });
+  const { sessions } = await importer.list();
+  assert.deepEqual(sessions.map((s) => s.source).sort(), ['agy', 'cowork', 'cowork', 'grokbuild', 'omp', 'openclaw', 'qoder']);
+  assert.deepEqual(sessions.filter((s) => s.source === 'cowork').map((s) => s.sessionId).sort(), ['local_abc', 'local_new']);
+  for (const { source, sessionId, turns } of sessions) {
+    assert.equal(turns, 1, source);
+    const preview = await importer.prepare({ source, sessionId });
+    assert.match(preview.text, /Visible question[\s\S]*Visible reply/, source);
+    assert.doesNotMatch(preview.text, /private/, source);
+    if (source === 'cowork') assert.equal(preview.cwd, '');
+  }
+});
+
+test('modern Kimi and Gemini logs replay committed active history without stale generations', async (context) => {
+  const { home, write } = await fixtures(context);
+  const project = ['.kimi-code', 'sessions', 'workspace'];
+  const record = (role, text) => ({ type: 'agent.message.appended', message: { message: { role, content: [{ type: 'text', text }] } } });
+  for (const id of ['main', 'archived', 'child']) {
+    await write([...project, id, 'session-meta', 'state.json'], [{ cwd: home, title: 'Kimi', archived: id === 'archived',
+      custom: { session_kind: id } }]);
+    await write([...project, id, 'agents', 'main', 'wire.jsonl'], [
+      { type: 'context.append_message', message: { role: 'user', content: 'private context copy' } },
+      record('user', 'Keep this'), record('assistant', 'private abandoned'),
+      { type: 'agent.switched', branch: 'next', base: { branch: 'main', line: 2 } },
+      record('assistant', 'Correct reply'),
+    ]);
+  }
+  const gem = ['.gemini', 'tmp', 'hash', 'chats'];
+  await write([...gem, 'session-new.json'], [{ sessionId: 'old', messages: [{ type: 'user', content: 'private legacy' }] }]);
+  await write([...gem, 'session-new.jsonl'], [
+    { sessionId: 'current', projectHash: 'hash' }, { $set: { summary: 'Gemini' } },
+    { id: 'u', type: 'user', content: 'Keep this' },
+    { id: 'x', type: 'gemini', content: 'private obsolete' },
+    { id: 'y', type: 'user', content: 'private ignored' }, { $rewindTo: 'x' },
+    { id: 'a', type: 'gemini', content: 'private draft' }, { $patch: { updates: [{ id: 'a', content: 'Correct reply' }] } },
+  ]);
+  const importer = createCliImport({ home });
+  const { sessions } = await importer.list();
+  assert.deepEqual(sessions.map((s) => s.sessionId).sort(), ['current', 'main']);
+  for (const { source, sessionId } of sessions) {
+    const { text, turns } = await importer.prepare({ source, sessionId });
+    assert.equal(turns, 1);
+    assert.match(text, /Keep this[\s\S]*Correct reply/);
+    assert.doesNotMatch(text, /private/);
+  }
+});
+
+test('DeepSeek Harness selects the highest generation, limits compressed records and ignores replacements and tool output', async (context) => {
+  const { home, write } = await fixtures(context);
+  const { zstdCompressSync } = await import('node:zlib');
+  const session = ['.dsh', 'sessions', 'p', 'test'];
+  const rows = [
+    { type: 'session', id: 'test', cwd: home },
+    { type: 'user/message', data: { id: 'q', source: { kind: 'user' }, content: [{ type: 'text', text: 'Active prompt' }] } },
+    { type: 'user/message', surfaceOp: { op: 'replace' }, data: { id: 'r', content: 'private replaced' } },
+    { type: 'assistant/message', data: { message: { id: 'a', content: [
+      { type: 'text', text: 'Active answer' }, { type: 'tool-call', name: 'read', arguments: '{"path":"src/a.js"}' },
+    ] } } },
+    { type: 'tool/result', data: { message: { content: 'private result' } } },
+  ];
+  await write([...session, 'session.v2.jsonl'], [rows[0], { type: 'user/message', data: { content: 'private older' } }]);
+  await write([...session, 'session.v10.jsonl'], rows);
+  const importer = createCliImport({ home });
+  async function verify() {
+    const { sessions } = await importer.list({ source: 'dsh' });
+    assert.equal(sessions.length, 1);
+    const { text } = await importer.prepare({ source: 'dsh', sessionId: 'test' });
+    assert.match(text, /src\/a\.js[\s\S]*Active prompt[\s\S]*Active answer/);
+    assert.doesNotMatch(text, /private/);
+  }
+  await verify();
+  if (zstdCompressSync) {
+    const path = join(home, ...session, 'session.v11.jsonl.zstd');
+    await writeFile(path, Buffer.concat(rows.map((row) => zstdCompressSync(JSON.stringify(row) + '\n'))));
+    await verify();
+    await writeFile(path, Buffer.from('broken'));
+    assert.deepEqual((await importer.list({ source: 'dsh' })).sessions, []);
+    const block = zstdCompressSync(Buffer.alloc(1024 * 1024, 32));
+    await writeFile(path, Buffer.concat([zstdCompressSync(rows.map((row) => JSON.stringify(row)).join('\n') + '\n'),
+      ...Array(65).fill(block)]));
+    await assert.rejects(importer.prepare({ source: 'dsh', sessionId: 'test' }), /cli-session-not-found/);
+  }
+});
+
+test('OpenCode reads only matching legacy JSON parts, prefers the database and rejects paths supplied by records', async (context) => {
+  const { home, write } = await fixtures(context);
+  const storage = ['.local', 'share', 'opencode', 'storage'];
+  const session = (id, title) => write([...storage, 'session', 'project', id + '.json'], [{ id, title, directory: home }]);
+  await session('ses_legacy', 'Legacy export');
+  await session('ses_bad', 'Wrong message');
+  await session('ses_same', 'Obsolete JSON');
+  for (const [id, role, created] of [['msg_1', 'user', 1], ['msg_2', 'assistant', 2]]) {
+    await write([...storage, 'message', 'ses_legacy', id + '.json'], [{ id, role, time: { created } }]);
+    await write([...storage, 'part', id, 'prt_1.json'], [{ type: 'text', text: 'Visible ' + role, messageID: id }]);
+    await write([...storage, 'part', id, 'prt_2.json'], [{ type: 'text', text: 'private', sessionID: 'other' }]);
+    await write([...storage, 'part', id, 'prt_3.json'], [{ type: 'text', text: 'private', synthetic: true }]);
+  }
+  await write([...storage, 'message', 'ses_bad', 'msg_3.json'], [{ id: '../msg_1', role: 'user' }]);
+  await write([...storage, 'message', 'ses_same', 'msg_4.json'], [{ id: 'msg_4', role: 'user' }]);
+  await write([...storage, 'part', 'msg_4', 'prt_1.json'], [{ type: 'text', text: 'Obsolete JSON' }]);
+  const importer = createCliImport({ home });
+  const source = 'opencode';
+  assert.equal((await importer.list({ source, query: 'ses_legacy' })).sessions.length, 1);
+  const preview = await importer.prepare({ source, sessionId: 'ses_legacy' });
+  assert.match(preview.text, /Visible user[\s\S]+Visible assistant/);
+  assert.doesNotMatch(preview.text, /private/);
+  await assert.rejects(importer.prepare({ source, sessionId: 'ses_bad' }), /cli-session-not-found/);
+  const sqlite = await import('node:sqlite').catch(() => null);
+  if (!sqlite) return;
+  const db = new sqlite.DatabaseSync(join(home, '.local', 'share', 'opencode', 'opencode.db'));
+  try {
+    db.exec("CREATE TABLE session_v2 (id, title, directory, time_updated);" +
+      "CREATE TABLE session_message (id, session_id, type, seq, data);" +
+      "INSERT INTO session_v2 VALUES ('ses_same', 'Current', '/project', 1);");
+    db.prepare("INSERT INTO session_message VALUES ('x','ses_same','user',1,?)").run(JSON.stringify({ text: 'Database prompt' }));
+    assert.deepEqual((await importer.list({ source, query: 'Obsolete JSON' })).sessions, []);
+    assert.match((await importer.prepare({ source, sessionId: 'ses_same' })).text, /Database prompt/);
+  } finally { db.close(); }
+});
+
 test('CLI import routes are authenticated and independent of Remote Control', async (context) => {
   const { root, home, codexHome, write } = await fixtures(context);
   await write(['.claude', 'projects', 'alpha', 'alpha-session.jsonl'], [claude('alpha-session', root, 'user', 'Local fixture')]);

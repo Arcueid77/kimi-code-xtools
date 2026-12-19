@@ -4,6 +4,7 @@ import { createFeaturePage } from './feature-page.mjs';
 import { formatGenerationRate, generationRate } from './tps.mjs';
 import { timingLabel } from './request-page.mjs';
 import { snippetReplacementLabel } from './prompt-snippets.mjs';
+import { cliSourceCount } from './cli-sources.mjs';
 
 const views = ['overview', 'requests', 'attention', 'sessions', 'local-search', 'cli-import', 'remote', 'features', 'diagnostics', 'settings'];
 const viewIcons = { overview: 'histogram', requests: 'list', attention: 'bell', sessions: 'archive', 'cli-import': 'file-plus',
@@ -19,7 +20,7 @@ const labels = {
     attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
     navigation: 'XTools 导航',
     guide: '快速上手', configure: '设置', hostsOnline: '在线主机',
-    importTip: '接续 Claude Code、Codex CLI、Gemini CLI 等工具的本地对话，先预览再创建草稿。',
+    importTip: '接续 Claude Code、Codex CLI、GitHub Copilot CLI 等 ' + cliSourceCount + ' 种工具的本地对话，先预览再创建草稿。',
     searchTip: '在普通和归档会话里查找代码、消息及保留的终端输出。',
     remoteTip: '用同一账号登录另一台电脑，保持 Kimi Code 运行并开启远程控制。',
     attentionTip: '查看各台电脑上正在运行、等待回复或审批的会话。',
@@ -81,7 +82,7 @@ const labels = {
     attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
     navigation: 'XTools navigation',
     guide: 'Quick start', configure: 'Set up', hostsOnline: 'Selected hosts online',
-    importTip: 'Pick up a local Claude Code, Codex CLI or Gemini CLI chat. Preview the handoff before creating a draft.',
+    importTip: 'Continue chats from ' + cliSourceCount + ' local tools including Claude Code, Codex CLI and GitHub Copilot CLI. Preview the handoff first.',
     searchTip: 'Find code, messages and saved terminal output in active and archived chats.',
     remoteTip: 'Sign in with the same account on another computer. Keep Desktop running with Remote Control on.',
     attentionTip: 'See which computers have running chats or need a reply or approval.',

@@ -86,11 +86,27 @@ Windows 默认 Stable。Beta 通过 GitHub API 发现 `vX.Y.Z-beta.N` 预发布�
 
 ## 本机 CLI 会话交接
 
-在 **XTools → 导入会话** 选择 Claude Code、Codex CLI、Gemini CLI、OpenCode 或旧版 Kimi CLI，按标题、摘要或原目录搜索本机 CLI 会话。生成预览时会屏蔽常见凭据，预览上方显示检测数量。选择本机目录或「不关联项目」，自动模式会按长度选用草稿或 Markdown 附件。默认保留草稿。勾选「导入并立即发送让 Kimi 总结确认」可触发原生发送，客户端需要确认时保留草稿。
+在 **XTools → 导入会话** 按来源、标题、摘要或原目录查找本地记录。选择来源后自动刷新列表。预览会屏蔽常见凭据并显示检测数量，请在交接前复查。选择本机目录或「不关联项目」，自动模式会按长度选用草稿或 Markdown 附件。默认保留草稿。勾选「导入并立即发送让 Kimi 总结确认」可触发原生发送，客户端需要确认时保留草稿。
+
+| 来源 | 可读取的本地记录 |
+| --- | --- |
+| Claude Code、Qoder CLI | 项目目录下的主会话 JSONL，Qoder 支持国内版和国际版 |
+| Codex CLI、Grok Build | 当前和归档会话，Grok 需要同目录的摘要与聊天记录 |
+| Gemini CLI、Qwen Code | Gemini 的 JSON 和 JSONL 历史，Qwen 的项目对话记录 |
+| Kimi Code / Kimi CLI | 本机主会话的已提交消息和旧版上下文。跳过归档和子代理 |
+| OpenCode、ZCode | 本机 SQLite 中的消息及内容块。OpenCode 兼容旧版分文件 JSON，重复时优先数据库。ZCode 包括独立分叉，排除已删除会话和工作流子任务 |
+| MiniMax Code | 本地运行库中可见的交互会话，兼容迁移前后的展示消息 |
+| WorkBuddy、CodeBuddy CLI | 分别读取各自的项目记录。WorkBuddy 支持国内版和国际版，只保留提问部分 |
+| GitHub Copilot CLI、Factory Droid | 本地会话事件，忽略子代理和工具输出 |
+| Pi、Oh My Pi、OpenClaw | 本机 JSONL 会话树，按当前分支交接。OpenClaw 来源可能包含消息渠道的对话，请检查预览 |
+| Antigravity、Claude Desktop (Cowork) | 仅限本机导出的 transcript_full.jsonl 或可匹配本地会话 ID 的 Cowork audit.jsonl。不连接云端，需自行指定目标目录 |
+| DeepSeek Harness | 最新一代 JSONL 记录，压缩记录需要后台支持 Zstandard |
+| Cline、Mistral Vibe | 含 ui_messages.json 的本地任务，或含 meta.json 与 messages.jsonl 的旧版日志 |
+| Hermes Agent、Goose | Hermes 仅限终端会话，Goose 仅限用户会话，跳过定时任务 |
 
 可选择已接入且在线的远端主机及其已有项目。没有可用主机时，可以从「目标会话」打开「远程主机」，接入设备后再回到「导入会话」。当前窗口保留预览，离开页面时会取消勾选立即发送。选择远端「不关联项目」时会沿用远端用户目录下的 `.kimi-code-xtools-standalone`，由 Kimi 登记为隐式工作区。远端交接使用 Markdown 附件，需要开启远端附件。目标创建、上传和打开均使用所选主机。客户端无法完整填入草稿时，可从导入页复制或下载交接文本。
 
-维护后台通过本地鉴权只读扫描。JSON 单文件上限为 64 MiB，SQLite 数据库和 WAL 合计上限为 256 MiB，SQLite 只在本机临时副本中打开。格式未知或源目录缺失时会跳过。交接只提取对话文本、可选的推理、工具动作和文件路径摘要。
+维护后台通过本地鉴权只读扫描。常规 JSONL 列表只采样首尾，轮数可能是估计值。JSON 单文件、需完整回放的历史及解压结果上限为 64 MiB。SQLite 数据库和 WAL 合计上限为 256 MiB，只在本机临时副本中打开，最多交接最近 720 条消息。缺少本地历史、格式不兼容或路径校验失败时跳过。只提取对话文本、可选的推理、工具动作和文件路径摘要。原进程、执行权限和文件不随会话迁移。
 
 ## 跨项目复制
 
