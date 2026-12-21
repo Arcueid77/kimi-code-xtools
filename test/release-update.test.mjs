@@ -28,6 +28,9 @@ const desktopModule = new URL('../scripts/desktop.mjs', import.meta.url).href;
 const updateModule = new URL('../scripts/release-updater.mjs', import.meta.url).href;
 const manifestUrl = `https://github.com/${origin.repository}/releases/latest/download/update.json`;
 const legacyUrl = `https://api.github.com/repos/${origin.repository}/releases/latest`;
+// fixture() installs this checkout. Keep simulated upgrades newer than that build.
+const [major, minor] = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version.split('.');
+const nextStableTag = `v${major}.${Number(minor) + 1}.0`;
 
 function withoutManifest(fetcher) {
   return (url, options) => url === manifestUrl ? new Response(null, { status: 404 }) : fetcher(url, options);
@@ -306,7 +309,7 @@ test('retains the installed version and resumes scheduled discovery when GitHub 
   assert.equal((await checkForRelease(base, { mode: 'check', lookup: duringQuota })).retryAt, limited.retryAt);
   assert.equal((await checkForRelease(base, { mode: 'install', lookup: duringQuota })).phase, 'rate-limited');
 
-  const tag = 'v1.2.0';
+  const tag = nextStableTag;
   const worker = join(directory, 'quota-reset-worker.mjs');
   const observed = join(directory, 'worker-started');
   await writeFile(worker, `import { writeFile } from 'node:fs/promises';
@@ -337,7 +340,7 @@ await checkForRelease(process.argv[2], { lookup: (config, options) => latestRele
 test('scheduled discovery uses the static manifest during the REST cooldown', async (context) => {
   const { directory, app, base, updates } = await fixture(context);
   const retryAt = Date.now() + checkInterval * 2;
-  const tag = 'v1.2.0';
+  const tag = nextStableTag;
   const manifest = updateManifest(tag, 'b'.repeat(40), Buffer.from('fixture installer'));
   await writeJson(join(updates, 'config.json'), { ...origin, app, enabled: true, autoInstall: false });
   await writeJson(join(updates, 'status.json'), { phase: 'rate-limited', checkedAt: Date.now() - checkInterval - 1, retryAt });
@@ -472,7 +475,7 @@ test('manual discovery installs a checked package with scheduled checks off and 
   const { directory, app, base, updates } = await fixture(context);
   const config = { ...origin, app, enabled: false, autoInstall: true };
   await writeJson(join(updates, 'config.json'), config);
-  const tag = 'v1.2.0';
+  const tag = nextStableTag;
   const bytes = Buffer.from('fixture installer bytes');
   const commit = 'b'.repeat(40);
   const url = `https://github.com/${origin.repository}/releases/download/${tag}/kimi-code-xtools-${tag}-windows-x64.zip`;
@@ -497,7 +500,7 @@ test('manual discovery installs a checked package with scheduled checks off and 
     extracted = true;
     await mkdir(join(options.cwd, 'payload', 'node_modules', 'ws'), { recursive: true });
     await writeJson(join(options.cwd, 'release.json'), { repository: origin.repository, commit, release: { id: release.id, tag } });
-    await writeJson(join(options.cwd, 'payload', 'package.json'), { name: 'kimi-code-xtools', version: '1.2.0', xtoolsReleaseProtocol: 1 });
+    await writeJson(join(options.cwd, 'payload', 'package.json'), { name: 'kimi-code-xtools', version: tag.slice(1), xtoolsReleaseProtocol: 1 });
     await writeJson(join(options.cwd, 'payload', 'node_modules', 'ws', 'package.json'), { name: 'ws' });
   };
   assert.equal((await checkForRelease(base, { lookup: assert.fail })).phase, 'disabled');
@@ -531,7 +534,7 @@ test('manual discovery installs a checked package with scheduled checks off and 
 
 test('a static update is discovered, verified, installed, and reloaded with REST returning 403', async (context) => {
   const { app, base, updates } = await fixture(context);
-  const tag = 'v1.2.0';
+  const tag = nextStableTag;
   const commit = 'b'.repeat(40);
   const bytes = Buffer.from('fixture installer bytes');
   const manifest = updateManifest(tag, commit, bytes);
@@ -598,7 +601,7 @@ test('a static update is discovered, verified, installed, and reloaded with REST
 
 test('a static update with a wrong digest or package commit is rejected before installation', async (context) => {
   const { app, base } = await fixture(context);
-  const tag = 'v1.2.0';
+  const tag = nextStableTag;
   const commit = 'b'.repeat(40);
   const bytes = Buffer.from('fixture installer bytes');
   const manifest = updateManifest(tag, commit, bytes);
