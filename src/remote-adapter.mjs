@@ -1,5 +1,6 @@
 import { originalBody, originalPath, promptSubmission, remoteHost, remoteHostOrigin, remoteIdOrigin, tagRemote } from './remote-identity.mjs';
 import { searchAcrossDevices } from './cross-device-search.mjs';
+import { projectFailure, projectFolder, projectKey, projectPath } from './remote-project.mjs';
 import { installRemoteSessionUrls, sessionIdAtPath, sessionPath } from './remote-session-url.mjs';
 import { createScope } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
@@ -292,7 +293,13 @@ export function createRemoteAdapter(window, {
           : 'Not sent. Update Kimi Code on the remote host to use this delivery mode.', 409);
         return failure(envelope.error, response.status === 403 ? 403 : 503);
       }
-      const data = tagRemote(envelope.data, host, requestHint(path), Boolean(attachments));
+      // This device's own SSH workspaces are outside the scope of the RC host.
+      if (path === '/workspaces') {
+        if (envelope.data?.host_id) return failure('cross-device-id', 403);
+        if (Array.isArray(envelope.data?.items)) envelope.data.items = envelope.data.items.filter((item) => !item.host_id);
+      }
+      const hint = path === '/workspaces' && method === 'POST' ? 'workspace' : requestHint(path);
+      const data = tagRemote(envelope.data, host, hint, Boolean(attachments));
       return result(data, response.status === 401 ? 503 : response.status, envelope.code, envelope.msg);
     } catch (error) {
       if (request.signal.aborted) throw error;
@@ -334,6 +341,81 @@ export function createRemoteAdapter(window, {
   }
 
   function eligible() { return remoteKinds().filter((host) => host.status === 'ready'); }
+
+  // A picker never follows the active chat or the default SSH host. Bind it
+  // to one selection and one feature lifetime, including after awaited reads.
+  function projectBrowser(host) {
+    const scope = sessions;
+    let directory;
+    let attempt;
+    function check(signal) {
+      signal?.throwIfAborted();
+      if (!scope || scope !== sessions || scope.signal.aborted) throw new Error('feature-disabled');
+      if (remoteHostOrigin(host)?.account !== inventory?.account) throw new Error('account-changed');
+      const device = deviceViews().find((item) => item.hostId === host && item.selected);
+      if (!device) throw new Error('permission-denied');
+      if (device.status !== 'online') throw new Error(device.status === 'offline' ? 'device-offline' : 'remote-unavailable');
+    }
+
+    async function request(path, body, signal) {
+      check(signal);
+      const response = await proxy(host, path, new Request(kapOrigin() + api + path, {
+        signal, method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+        headers: body ? { 'content-type': 'application/json' } : undefined,
+      }));
+      const envelope = await response.json().catch(() => null);
+      check(signal);
+      if (!response.ok || envelope?.code !== 0 || !envelope.data) {
+        throw new Error(projectFailure(envelope?.code, response.status, envelope?.msg));
+      }
+      return envelope.data;
+    }
+
+    return {
+      async browse(path, signal) {
+        directory = undefined;
+        const root = projectPath(path);
+        if (path !== undefined && !root) throw new Error('invalid-directory');
+        const data = await request(root ? '/fs:browse?' + new URLSearchParams({ path: root }) : '/fs:browse', null, signal);
+        const current = projectPath(data.path);
+        if (!current || (root && projectKey(current) !== projectKey(root)) || !Array.isArray(data.entries)) {
+          throw new Error('invalid-directory');
+        }
+        directory = current;
+        return {
+          path: current, parent: projectPath(data.parent),
+          entries: data.entries.filter((entry) => entry.is_dir && projectPath(entry.path)),
+        };
+      },
+      async mkdir(parent, name, signal) {
+        const child = projectFolder(parent, name);
+        if (!child || parent !== directory) throw new Error('invalid-directory');
+        const data = await request('/fs:mkdir?xtools=project', { parent, name }, signal);
+        if (projectKey(data.path) !== projectKey(child)) throw new Error('invalid-directory');
+        return child;
+      },
+      async add(root, signal) {
+        if (!root || root !== directory) throw new Error('invalid-directory');
+        if (attempt?.root !== root) attempt = { root, idempotency_key: crypto.randomUUID() };
+        const project = await request('/workspaces', attempt, signal);
+        if (remoteIdOrigin(project.id)?.host !== host || project.host_id !== host || projectKey(project.root) !== projectKey(root)) {
+          throw new Error('invalid-project');
+        }
+        // Invalidate a pre-write load before publishing the scoped result.
+        // The native feed re-lists projects, preserving normal session paging.
+        refreshed.delete(host);
+        const prior = snapshots.get(host);
+        snapshots.set(host, {
+          chats: [], ...prior, updatedAt: Date.now(),
+          projects: [project, ...(prior?.projects ?? []).filter((item) => item.id !== project.id)],
+        });
+        catalogRevision++;
+        onChange();
+        if (!prior || failedLoads.has(host)) void load(host).catch(() => {});
+        return project.id;
+      },
+    };
+  }
 
   function importTargets() {
     if (!sessions || sessions.signal.aborted) return [];
@@ -568,10 +650,16 @@ export function createRemoteAdapter(window, {
       if (!Array.isArray(envelope?.data?.items)) return response;
       const extra = await Promise.all(remoteKinds().map(async (host) => {
         if (host.status !== 'ready') return [host.id, snapshots.get(host.id)?.projects ?? []];
+        const before = snapshots.get(host.id);
         try {
           const request = new Request(remoteRequest('/workspaces'), { signal: AbortSignal.timeout(1_700) });
           const payload = await (await proxy(host.id, '/workspaces', request)).json();
-          if (Array.isArray(payload.data?.items)) return [host.id, payload.data.items];
+          if (payload.code === 0 && Array.isArray(payload.data?.items)) {
+            const current = snapshots.get(host.id);
+            if (current && current !== before) return [host.id, current.projects];
+            if (current) current.projects = payload.data.items;
+            return [host.id, payload.data.items];
+          }
         } catch {}
         return [host.id, snapshots.get(host.id)?.projects ?? []];
       }));
@@ -740,6 +828,7 @@ export function createRemoteAdapter(window, {
     attentionSessions,
     readTurnPage,
     listConversations,
+    projectBrowser,
     importTargets,
     requestImport,
     readQuota: (signal) => readSessionData('/oauth/usage', AbortSignal.any([signal, AbortSignal.timeout(6000)])),

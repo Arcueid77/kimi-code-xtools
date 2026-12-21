@@ -1,9 +1,10 @@
 import { remoteIdOrigin } from './remote-identity.mjs';
-import { icon } from './native-ui.mjs';
+import { icon, nativeInstances } from './native-ui.mjs';
+import { remoteProjectDialog } from './remote-project-dialog.mjs';
 
 const messages = {
   zh: {
-    title: '远程主机', manage: '管理', refresh: '刷新', connect: '选择要接入的远程主机',
+    title: '远程主机', manage: '管理', refresh: '刷新', connect: '选择要接入的远程主机', newProject: '新建项目',
     offline: '离线', online: '在线', disconnected: '未连接', unknown: '状态未知',
     lastOnline: '上次在线', lastOffline: '上次离线', loading: '正在加载…', noDevices: '暂无可接入的设备',
     connecting: '正在获取设备…', failure: '远控后台未连接', terminal: '终端', ssh: 'SSH 地址', save: '保存', cancel: '取消',
@@ -15,7 +16,7 @@ const messages = {
     login: '请登录有效的 Kimi 账号',
   },
   en: {
-    title: 'Remote hosts', manage: 'Manage', refresh: 'Refresh', connect: 'Select remote hosts to connect',
+    title: 'Remote hosts', manage: 'Manage', refresh: 'Refresh', connect: 'Select remote hosts to connect', newProject: 'New project',
     offline: 'Offline', online: 'Online', disconnected: 'Disconnected', unknown: 'Status unknown',
     lastOnline: 'Last seen online', lastOffline: 'Last seen offline', loading: 'Loading…', noDevices: 'No devices to connect',
     connecting: 'Finding devices…', failure: 'Remote Control is disconnected', terminal: 'Terminal', ssh: 'SSH address', save: 'Save', cancel: 'Cancel',
@@ -38,6 +39,8 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
   let headerView;
   let managing = false;
   let account;
+  let picker;
+  let reveal;
 
   const labels = () => messages[language()] ?? messages.en;
   function element(tag, className, text) {
@@ -72,6 +75,38 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
   }
 
   function loadDevice(host) { void adapter.load(host).catch(() => {}); }
+
+  function newProject(device) {
+    if (picker) return;
+    reveal = undefined;
+    picker = remoteProjectDialog({
+      adapter, device, language, nativeUi,
+      onClose() { picker = undefined; },
+      onAdded(id) {
+        collapsed.delete(device.hostId);
+        reveal = { id, host: device.hostId, until: Date.now() + 15_000 };
+        schedule();
+      },
+    });
+  }
+
+  function locateProject(app, groups) {
+    if (!reveal) return;
+    const { host, id, until } = reveal;
+    if (!groups.has(host) || Date.now() > until || collapsed.has(host)) { reveal = undefined; return; }
+    if (!store('kimi.workspaces')?.workspaces?.some((item) => item.id === id && item.hostId === host)) return;
+    const panel = nativeInstances(app, 'SessionListPanel', list).next().value;
+    if (typeof panel?.exposed?.locateWorkspace === 'function') {
+      reveal = undefined;
+      panel.exposed.locateWorkspace(id);
+      return;
+    }
+    const row = groups.get(host).rows.find((item) => item.dataset.wsId === id);
+    if (!row) return;
+    reveal = undefined;
+    row.scrollIntoView({ block: 'nearest' });
+    row.querySelector('.gh')?.focus({ preventScroll: true });
+  }
 
   function createManager({ close } = {}) {
     const root = element('div', 'xtools-rc-manager-mount');
@@ -292,6 +327,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
 
   function render(app) {
     const state = adapter.describe();
+    picker?.sync(state.devices);
     renderScope(state, app);
     const target = app.querySelector('.session-list-panel .sessions');
     if (target !== list) {
@@ -382,6 +418,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
         row.toggleAttribute('data-xtools-rc-host-collapsed', !open);
       }
     }
+    locateProject(app, groups);
   }
 
   function renderHost(api, { device, cache }) {
@@ -390,9 +427,9 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
     const { hostId, status, load } = device;
     const open = !collapsed.has(hostId);
     const cached = cache && status !== 'online' ? label.cached(new Date(cache.updatedAt).toLocaleTimeString(language() === 'zh' ? 'zh-CN' : 'en')) : '';
-    const controls = [h(api.MenuItem ?? api.Button, {
-      class: 'xtools-rc-host-heading', role: 'button', variant: 'ghost', 'data-xtools-host': hostId,
-      title: cached || device.name, expanded: open, 'aria-expanded': open,
+    const tooltip = label.newProject + ' · ' + device.name;
+    const controls = [h('div', {
+      class: 'xtools-rc-host-line',
       onClick() {
         if (open) collapsed.add(hostId);
         else {
@@ -401,8 +438,19 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
         }
         schedule();
       },
-    }, { default: () => [icon(api, open ? 'chevron-down' : 'chevron-right'),
-      h('span', { class: 'xtools-rc-device-name' }, device.name), statusBadge(api, device, label)] })];
+    }, [
+      h(api.MenuItem ?? api.Button, {
+        class: 'xtools-rc-host-heading', role: 'button', variant: 'ghost', 'data-xtools-host': hostId,
+        title: cached || device.name, expanded: open, 'aria-expanded': open,
+      }, { default: () => [icon(api, open ? 'chevron-down' : 'chevron-right'),
+        h('span', { class: 'xtools-rc-device-name' }, device.name)] }),
+      h(api.IconButton ?? api.Button, {
+        class: 'side-section-toggle xtools-rc-new-project', size: 'sm', type: 'button', label: tooltip,
+        tooltip, 'aria-label': tooltip, 'aria-haspopup': 'dialog', title: api.IconButton ? undefined : tooltip,
+        onClick(event) { event.stopPropagation(); newProject(device); },
+      }, { default: () => icon(api, 'folder-plus', 'md') ?? '+' }),
+      statusBadge(api, device, label),
+    ])];
     if (open && status !== 'online') {
       controls.push(h('p', { class: 'xtools-rc-cache-note' }, cached || label.noCache));
     } else if (open && (load === 'loading' || load === 'idle')) {
@@ -414,6 +462,8 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
   }
 
   return { render, createManager, dispose(app) {
+    picker?.dispose();
+    reveal = undefined;
     clearList();
     list = undefined;
     managing = false;

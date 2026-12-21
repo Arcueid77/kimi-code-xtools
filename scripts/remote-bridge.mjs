@@ -11,6 +11,7 @@ import { acquireProcessLock, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 import { standaloneRoot } from '../src/workspace.mjs';
 import { promptSubmission } from '../src/remote-identity.mjs';
+import { projectFolder, projectKey, projectPath, windowsPath } from '../src/remote-project.mjs';
 
 export const bridgeVersion = 1;
 const rendererOrigin = 'app://renderer';
@@ -48,7 +49,7 @@ function isAllowed(pathname, verb) {
   if (/^\/sessions(?:[/:]|$)/.test(pathname)) return ['GET', 'POST', 'DELETE', 'PATCH'].includes(verb);
   if (verb === 'GET' && (harmlessReads.has(pathname) || /^\/workspaces\/[^/]+\/(?:git-branches|trust|skills)$/.test(pathname))) return true;
   if (verb === 'GET' && /^\/files\/[^/]+$/.test(pathname)) return true;
-  if (verb === 'POST' && ['/files', '/search', '/fs:suggest', '/fs:mkdir'].includes(pathname)) return true;
+  if (verb === 'POST' && ['/files', '/search', '/fs:suggest', '/fs:mkdir', '/workspaces'].includes(pathname)) return true;
   if (verb === 'POST' && /^\/workspaces\/[^/]+\/trust$/.test(pathname)) return true;
   return verb === 'POST' && /^\/fs(?::|%3A)(?:list|stat|search|grep|git_status|pull_request|diff)(?:[:%]|$)/.test(pathname);
 }
@@ -146,6 +147,7 @@ export async function startRemoteBridge({
   const secret = randomBytes(32).toString('base64url');
   const endpointFile = join(stateDir, 'endpoint.json');
   const browserSockets = new Set();
+  const projectWrites = new Set();
   const socketServer = new WebSocketServer({ noServer: true, maxPayload: requestLimit });
   let cached;
   let inflight;
@@ -209,7 +211,50 @@ export async function startRemoteBridge({
     const found = current.inventory.devices.find((entry) => entry.id === target.device);
     if (!found) throw new RemoteError('permission-denied', 403);
     if (!found.online) throw new RemoteError('device-offline');
-    return { account: current.account, version: found.version };
+    return { account: current.account, version: found.version, platform: found.platform };
+  }
+
+  // Registration is not unique by root in KAP. Serialize the check and the
+  // write across renderer windows, and never include the device's SSH hosts.
+  async function writeProject(target, account, platform, body, signal) {
+    const mkdir = target.pathname === '/fs:mkdir';
+    let input;
+    try { input = JSON.parse(body); } catch {}
+    const root = mkdir ? projectFolder(input?.parent, input?.name) : projectPath(input?.root);
+    if (!root || (/^win/i.test(platform) && !windowsPath(root)) ||
+        (/^(linux|darwin|mac)/i.test(platform) && windowsPath(root)) ||
+        Object.keys(input).length !== 2 || (!mkdir && (target.search ||
+        typeof input.idempotency_key !== 'string' || !/^[\w-]{1,128}$/.test(input.idempotency_key)))) {
+      throw new RemoteError('invalid-directory', 400);
+    }
+    const key = JSON.stringify([target.account, target.device, projectKey(root)]);
+    if (projectWrites.has(key)) throw new RemoteError('project-busy', 409);
+    projectWrites.add(key);
+    try {
+      const route = (path) => relayPath(target.device, path);
+      const check = mkdir ? '/fs:browse?' + new URLSearchParams({ path: input.parent }) : '/workspaces';
+      const response = await relay.request(account, route(check), { method: 'GET', signal });
+      if (!response.ok) return response;
+      const envelope = await response.json();
+      if (lastAccount !== account.account) throw new RemoteError('account-changed', 401);
+      if (!allowed('remote.core') || !allowed('remote.sessions') || !allowed('remote.sidebar')) {
+        throw new RemoteError('feature-disabled', 403);
+      }
+      if (envelope.code !== 0) return Response.json(envelope);
+      if (mkdir) {
+        if (projectKey(envelope.data?.path) !== projectKey(input.parent)) throw new RemoteError('invalid-directory', 400);
+      } else {
+        const projects = envelope.data?.items;
+        if (!Array.isArray(projects)) throw new RemoteError('remote-list-unavailable');
+        const existing = projects.find((item) => !item.host_id && projectKey(item.root) === projectKey(root));
+        if (existing) return Response.json({ code: 0, data: existing });
+      }
+      signal.throwIfAborted();
+      return await relay.request(account, route(target.pathname), {
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+        body: JSON.stringify(mkdir ? { path: root } : { root, idempotency_key: input.idempotency_key }),
+      });
+    } finally { projectWrites.delete(key); }
   }
 
   function allowPut(path) {
@@ -239,14 +284,17 @@ export async function startRemoteBridge({
       }
       const target = parseRemote(req.url);
       if (!isAllowed(target.pathname, req.method)) throw new RemoteError('operation-unsupported', 405);
-      const standalone = target.pathname === '/fs:mkdir';
+      const project = req.method === 'POST' && (target.pathname === '/workspaces' ||
+        (target.pathname === '/fs:mkdir' && target.search === '?xtools=project'));
+      const standalone = target.pathname === '/fs:mkdir' && !project;
       if (!allowed('remote.sessions') ||
+          (project && !allowed('remote.sidebar')) ||
           (standalone && (!allowed('chat.cli-import') || !allowed('remote.attachments'))) ||
           (/^\/files(?:\/|$)|\/media\//.test(target.pathname) && !allowed('remote.attachments')) ||
           ((target.pathname === '/search' || new URLSearchParams(target.search).has('query')) && !allowed('remote.search'))) {
         throw new RemoteError('feature-disabled', 403);
       }
-      const { account, version } = await authorizedDevice(target, req.method !== 'GET' && target.pathname !== '/search');
+      const { account, version, platform } = await authorizedDevice(target, req.method !== 'GET' && target.pathname !== '/search');
       const headers = {};
       for (const key of ['content-type', 'accept', 'range']) if (req.headers[key]) headers[key] = req.headers[key];
       const upload = target.pathname === '/files' && req.method === 'POST';
@@ -256,7 +304,7 @@ export async function startRemoteBridge({
       if (size !== undefined) headers['content-length'] = size;
       const signal = AbortSignal.any([lifetime.signal, disconnect.signal, AbortSignal.timeout(upload ? 30_000 : 25_000)]);
       const request = size !== undefined ? { body: req, duplex: 'half' } :
-        { body: await bodyOf(req, standalone ? 8192 : upload ? uploadLimit : requestLimit) };
+        { body: await bodyOf(req, project ? 16384 : standalone ? 8192 : upload ? uploadLimit : requestLimit) };
       if (standalone) {
         let input;
         try { input = JSON.parse(request.body); } catch { throw new RemoteError('remote-import-directory', 400); }
@@ -274,9 +322,10 @@ export async function startRemoteBridge({
         headers['content-type'] = 'application/json';
       }
       const wire = promptRoute(version, req.method, target.pathname, request.body);
-      const upstream = await relay.request(account, relayPath(target.device, wire.pathname + target.search), {
-        ...request, method: wire.method, body: wire.body, headers, signal,
-      });
+      const upstream = project ? await writeProject(target, account, platform, request.body, signal) : await relay.request(
+        account, relayPath(target.device, wire.pathname + target.search), {
+          ...request, method: wire.method, body: wire.body, headers, signal,
+        });
       const responseHeaders = { 'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
         'cache-control': 'no-store', 'access-control-expose-headers': 'content-disposition,content-range,accept-ranges' };
       for (const name of ['content-disposition', 'content-range', 'accept-ranges']) {

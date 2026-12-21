@@ -24,7 +24,8 @@ const end = `<!-- ${extension}:end -->`;
 const hostScript = /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'](\/assets\/main-[\w.-]+\.js)["'][^>]*>\s*<\/script>/i;
 const originalEntry = /<!-- kimi-code-xtools:entry ([A-Za-z0-9+/=]+) -->/;
 const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
-  'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs', 'cross-device-search.mjs', 'remote-terminal.mjs',
+  'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs', 'remote-project.mjs', 'remote-project-dialog.mjs',
+  'cross-device-search.mjs', 'remote-terminal.mjs',
   'desktop-update.mjs', 'remote-session-url.mjs', 'project-groups.mjs', 'native-workspace-hosts.mjs',
   'remote-workspace-order.mjs', 'workspace-page.mjs', 'cli-import-page.mjs', 'cli-import-session.mjs', 'project-handoff.mjs',
   'feature-config.mjs', 'feature-manager.mjs', 'patch-manager.mjs', 'local-control.mjs', 'feature-runtime.mjs', 'feature-page.mjs', 'native-ui.mjs',

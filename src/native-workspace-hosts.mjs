@@ -65,7 +65,7 @@ export function installNativeWorkspaceHosts(window, app, { scope, getWorkspaces 
     workspaces = next;
     const original = next?.defaultCreateHostId;
     if (typeof original !== 'function') return;
-    // Keep the merged host inventory for remote sessions, while limiting project creation to writable hosts.
+    // The native project dialog owns local/SSH targets. RC uses a picker pinned to one sidebar host.
     function defaultCreateHostId(...args) {
       const id = original.apply(this, args);
       return remoteHostOrigin(id) ? undefined : id;

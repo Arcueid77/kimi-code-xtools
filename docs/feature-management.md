@@ -31,7 +31,7 @@
 | `sidebar.session-order` | 原生会话行 | 自动 | 热切换 | 移除排序操作并恢复默认显示顺序 |
 | `remote.core` | 无 | 自动 | 热切换，重新开启时启动远控代理 | 停止发现设备和轮询，关闭远控代理 |
 | `remote.sessions` | `remote.core` | 自动 | 热切换 | 取消原生列表聚合和会话路由，关闭拥有的 WebSocket，移除当前窗口的作用域记录 |
-| `remote.sidebar` | `remote.sessions` | 自动 | 热切换 | 移除主机标题和管理组件，恢复原生行的排序与显示，移除设备提示 |
+| `remote.sidebar` | `remote.sessions` | 自动 | 热切换 | 关闭远程项目选择器，停止目录请求，移除主机标题和管理组件，恢复原生行的排序与显示 |
 | `remote.attention` | `remote.sessions` | 自动 | 热切换 | 停止待处理页与提醒的读取需求，项目计数可继续读取 |
 | `remote.attachments` | `remote.sessions` | 自动 | 热切换 | 注销文件请求处理及 XHR，取消本功能持有的上传 |
 | `remote.search` | `remote.sessions` | 自动 | 热切换 | 取消搜索输入事件、观察器、定时器和在途查询 |

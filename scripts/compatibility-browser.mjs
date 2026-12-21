@@ -14,6 +14,7 @@ async function exercise(manifest) {
     const { featurePreset } = await import('/src/feature-config.mjs');
     const { workspaceLoader } = await import('/src/workspace.mjs');
     const { remoteHost, remoteId } = await import('/src/remote-identity.mjs');
+    const { createRemoteSidebar } = await import('/src/remote-sidebar.mjs');
     const native = await import('/assets/' + manifest.MenuItem.file);
     const app = document.querySelector('#app');
     const ws = native.testWorkspaces();
@@ -52,6 +53,59 @@ async function exercise(manifest) {
           app.querySelector('.xtools-standalone-label')?.textContent !== label ||
           view.activeId !== local.id || view.ordered?.length !== 2) throw new Error('Project selection failed for ' + lang);
     }
+    // Exercise the native button/field components against a collapsed host.
+    // Keep the picker independent from the native SSH and local defaults.
+    app.__vue_app__._context = { provides: {} };
+    const panel = document.createElement('div');
+    panel.className = 'session-list-panel';
+    const list = document.createElement('div');
+    list.className = 'sessions';
+    panel.append(list);
+    app.append(panel);
+    const devices = [{ id: 'device', name: 'Demo', hostId, selected: true, status: 'online' }];
+    let added;
+    let located;
+    const adapter = {
+      describe: () => ({ devices, snapshots: new Map(), inventory: { account: 'account' } }),
+      projectBrowser: (host) => ({
+        browse: async (path = '/home') => ({ path, entries: path === '/home' ? [{ name: 'Demo', path: '/home/Demo' }] : [] }),
+        async add(path) { added = [host, path]; return remote.id; },
+      }),
+    };
+    app._vnode = { component: { type: { __name: 'SessionListPanel' }, exposed: { locateWorkspace(id) { located = id; } } } };
+    const sidebar = createRemoteSidebar(adapter, {
+      nativeUi: runtime.nativeUi, language: () => document.documentElement.lang, activeSession: () => undefined,
+      schedule: () => sidebar.render(app), store: (id) => id === 'kimi.workspaces' ? ws : undefined,
+    });
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 16));
+    sidebar.render(app);
+    await tick();
+    const heading = list.querySelector('[data-xtools-host]');
+    heading.click();
+    await tick();
+    for (const lang of ['zh', 'en']) {
+      document.documentElement.lang = lang;
+      sidebar.render(app);
+      await tick();
+      const button = list.querySelector('.xtools-rc-new-project');
+      if (!button.getAttribute('aria-label')?.includes(lang === 'zh' ? '新建项目' : 'New project')) throw new Error('Missing project label');
+      button.click();
+      await tick();
+      const dialog = document.querySelector('.xtools-rc-project-dialog[open]');
+      if (!dialog?.querySelector('h2').textContent.includes('Demo') || heading.getAttribute('aria-expanded') !== 'false') {
+        throw new Error('Remote project picker changed the wrong state');
+      }
+      dialog.querySelector('.xtools-rc-folders button').click();
+      await tick();
+      if (dialog.querySelector('input').value !== '/home/Demo') throw new Error('Remote directory navigation failed');
+      dialog.querySelector(lang === 'zh' ? 'footer button:first-child' : 'footer button:last-child').click();
+      await tick();
+      if (dialog.isConnected || (lang === 'zh' && added)) throw new Error('Remote picker did not close cleanly');
+    }
+    if (added?.[0] !== hostId || added[1] !== '/home/Demo' || located !== remote.id || heading.getAttribute('aria-expanded') !== 'true') {
+      throw new Error('Remote project was not revealed on its host');
+    }
+    sidebar.dispose(app);
     result.textContent = 'passed';
   } catch (error) { result.textContent = error.message; }
 }

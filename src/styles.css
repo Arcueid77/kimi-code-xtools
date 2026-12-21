@@ -445,7 +445,7 @@
   cursor: pointer;
 }
 .xtools-prompt-trigger:hover, .xtools-prompt-trigger:focus-visible { background: var(--color-hover); color: var(--color-text); }
-.xtools-prompt-dialog {
+.xtools-prompt-dialog, .xtools-rc-project-dialog {
   box-sizing: border-box;
   inline-size: min(27rem, calc(100% - 2rem));
   max-block-size: min(75vh, 36rem);
@@ -457,7 +457,7 @@
   font: var(--text-sm)/var(--leading-normal) var(--font-ui);
   box-shadow: var(--shadow-menu);
 }
-.xtools-prompt-dialog::backdrop { background: rgb(0 0 0 / .36); }
+.xtools-prompt-dialog::backdrop, .xtools-rc-project-dialog::backdrop { background: rgb(0 0 0 / .36); }
 .xtools-prompt-dialog header, .xtools-prompt-dialog li { display: flex; justify-content: space-between; gap: var(--space-2); align-items: center; }
 .xtools-prompt-dialog h2 { font-size: var(--text-base); margin: 0; }
 .xtools-prompt-dialog [hidden], .xtools-prompt-dialog [data-notice]:empty { display: none; }
@@ -861,7 +861,73 @@
   border-radius: var(--radius-sm);
   color: var(--color-text-muted);
 }
-.xtools-rc-host-heading.ui-menu-item:hover:not(:disabled) { background: var(--sb-hover, var(--color-hover)); }
+.xtools-rc-host-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-end: var(--menu-item-padding-inline, var(--space-2));
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.xtools-rc-host-line:hover { background: var(--sb-hover, var(--color-hover)); }
+.xtools-rc-host-line .xtools-rc-host-heading { flex: 1; min-width: 0; padding-inline-end: 0; }
+.xtools-rc-host-line .xtools-rc-host-heading.ui-menu-item:hover:not(:disabled):not(.is-active) { background: transparent; }
+.xtools-rc-host-line .xtools-rc-new-project {
+  flex: none;
+  color: var(--color-text-quaternary);
+  opacity: 0;
+  pointer-events: none;
+}
+.xtools-rc-host-line .xtools-rc-new-project svg { width: 13px; height: 13px; }
+.xtools-rc-host-line .xtools-rc-new-project:hover { color: var(--color-text-muted); }
+.xtools-rc-host-line:is(:hover, :has(:focus-visible)) .xtools-rc-new-project {
+  opacity: 1;
+  pointer-events: auto;
+}
+.xtools-rc-host-line .xtools-rc-status { flex: none; }
+.xtools-rc-project-dialog {
+  inline-size: min(37rem, calc(100% - 2rem));
+  max-block-size: calc(100% - 2rem);
+  margin: auto;
+  background: var(--color-bg);
+  box-shadow: var(--shadow-xl);
+}
+.xtools-rc-project-dialog[open] { display: flex; flex-direction: column; gap: var(--space-3); }
+.xtools-rc-project-dialog :is(header, footer, .xtools-rc-browse, .xtools-rc-project-error) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.xtools-rc-project-dialog header { justify-content: space-between; }
+.xtools-rc-project-dialog h2 {
+  margin: 0;
+  font-size: var(--text-base);
+  overflow-wrap: anywhere;
+}
+.xtools-rc-browse { flex-wrap: wrap; }
+.xtools-rc-browse input.ui-input { min-width: 0; flex: 1 1 9rem; }
+.xtools-rc-browse select {
+  font: inherit;
+  padding: var(--space-1);
+  border: var(--p-hairline) solid var(--color-line);
+  border-radius: var(--radius-sm);
+  color: inherit;
+  background: var(--color-well);
+}
+.xtools-rc-browse select:focus-visible { outline: none; box-shadow: var(--p-focus-ring); }
+.xtools-rc-project-error { color: var(--color-danger); justify-content: space-between; }
+.xtools-rc-folders {
+  height: min(38vh, 19rem);
+  min-height: 5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: var(--space-1);
+  border-block: var(--p-hairline) solid var(--color-line);
+}
+.xtools-rc-folders p { text-align: center; color: var(--color-text-muted); margin-block: var(--space-5); }
+.xtools-rc-folders button { width: 100%; justify-content: flex-start; }
+.xtools-rc-folders button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xtools-rc-project-dialog footer { justify-content: flex-end; }
 .xtools-rc-project-group-button.xtools-project-menu-item::before { content: '›'; }
 .xtools-rc-project-group-button.xtools-project-menu-item[aria-expanded="true"]::before { transform: rotate(90deg); }
 [data-xtools-rc-keyboard-row]:focus-visible {

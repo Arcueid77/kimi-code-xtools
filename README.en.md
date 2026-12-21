@@ -70,6 +70,7 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
 | --- | --- |
 | XTools workspace | Open **XTools** below **Search** to view metrics, adjust settings, manage features, and export diagnostics. |
 | Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
+| Remote projects | Hover over a host and click **New project**. Open or create a folder, then click **Add project**. If the folder already belongs to a project, XTools takes you to it. |
 | Cross-device attention | Open **XTools → Attention** for running chats, requests for input, new completions, and recent failures. Disconnected devices show their last observed state. |
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
