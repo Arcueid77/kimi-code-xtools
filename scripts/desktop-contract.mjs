@@ -16,11 +16,12 @@ function application(bytes) {
   };
   const controllers = Object.entries(files.out.files).filter(([name]) => /^controller-[\w-]+\.cjs$/.test(name));
   if (controllers.length !== 1) throw new Error('Unrecognized KAP controller');
-  return { version: JSON.parse(read(files['package.json'])).version, controller: read(controllers[0][1]) };
+  return { version: JSON.parse(read(files['package.json'])).version, controller: read(controllers[0][1]),
+    preload: files.out.files['preload.cjs'] ? read(files.out.files['preload.cjs']) : '' };
 }
 
 export function inspectResources(resources) {
-  const { version, controller } = application(readFileSync(join(resources, 'app.asar')));
+  const { version, controller, preload } = application(readFileSync(join(resources, 'app.asar')));
   const assets = join(resources, 'desktop-dist', 'assets');
   const mains = readdirSync(assets).filter(name => /^main-[\w-]+\.js$/.test(name));
   if (mains.length !== 1) throw new Error('Unrecognized renderer entry');
@@ -36,7 +37,25 @@ export function inspectResources(resources) {
     .map(row => row[1]))].sort();
   const refresh = controls?.deviceApi && shared?.includes('applyWorkspaceList') && shared.includes('removalCheckpoint')
     ? 'api' : shared?.includes('loadWorkspaces') ? 'store' : null;
+  // A file path bridge alone doesn't imply that Sidebar handles directory drops.
+  const folderDrop = preload.includes('getPathForFile') && ['getPathForFile', 'webkitGetAsEntry()?.isDirectory',
+    'folderPaths', '"addWorkspacePaths",', 'onAddWorkspacePaths:', 'addWorkspaceByPath(', '"workspace_drop"']
+    .every(token => main.includes(token)) && shared?.includes('.addWorkspace(') === true;
+  const undo = ['conversation.undoTooltip', 'conversation.undoConfirm', 'undoTurnId', ':undo`,{turn_id:',
+    'removed_turn_ids', 'loadComposerForEdit'].every(token => main.includes(token)) &&
+    ['mainUndoTarget', '.undoSession(', '"turns.removed"', 'turn_ids'].every(token => shared?.includes(token)) &&
+    /\.undo\([\w$]+\.turn_id\)/.test(controller) && controller.includes('removed_turn_ids:');
+  const components = ['WorkspaceGroup', 'SessionRow', 'WorkspaceEditDialog', 'SessionListPanel', 'ConversationPane', 'ChatPane'];
+  const stores = ['hosts', 'workspaces', 'sessions', 'sessionList', 'files', 'approvals', 'uiPreferences'];
   return { version, hash, method, accepted, refresh,
+    sessionUi: components.every(name => main.includes(`__name:"${name}"`)) &&
+      stores.every(name => shared?.includes(`"kimi.${name}"`)) && main.includes('turn_index'),
+    transport: ['connectEvents(', 'applyHostRecords(', '/proxy', 'abortPrompt('].every(key => main.includes(key)) &&
+      ['/api/v1/ws', 'new XMLHttpRequest', 'applySnapshot:'].every(key => shared?.includes(key)) && controller.includes('/healthz'),
+    metrics: ['toolbar-right', 'ctx-group', 'model-pill'].every(key => main.includes(key)) &&
+      shared?.includes('turn.ended') === true && controller.includes('step.end') && controller.includes('llmStreamDurationMs'),
+    preview: ['dv-lines-wrap', 'td-body', 'fp-body'].every(key => main.includes(key)) && shared?.includes('__name:"Markdown"') === true,
+    folderDrop, undo, cancel: main.includes('cancelSession(') && main.includes('}:cancel`') && controller.includes('include_background'),
     steer: controller.includes('method:`POST`,path:`/sessions/{session_id}/steer`'),
     terminal: Boolean(patchTerminalEntry(main)), workspace: controls?.workspaceViews ? 'accessor' :
       shared?.includes('workspacesView') ? 'store' : null, controls: Boolean(controls),

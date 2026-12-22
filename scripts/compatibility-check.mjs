@@ -55,7 +55,10 @@ export function verifyRoutes(rows) {
 }
 
 export function verifyContract(row) {
-  for (const key of ['workspace', 'refresh', 'terminal', 'controls', 'composer', 'steer']) assert.ok(row[key], row.version + ' missing ' + key);
+  for (const key of ['workspace', 'refresh', 'terminal', 'controls', 'composer', 'steer', 'folderDrop', 'undo', 'cancel',
+    'sessionUi', 'transport', 'metrics', 'preview']) {
+    assert.ok(row[key], row.version + ' missing ' + key);
+  }
   assert.ok(['PUT', 'POST'].includes(row.method) && row.accepted.includes(row.method), 'Unexpected prompt route');
 }
 
@@ -66,12 +69,15 @@ function generate(rows) {
     '由官方 Windows x64 资源生成。精确版本和主模块摘要同时匹配才会自动安装。Canary 只用于预警。',
     'Generated from Windows x64 resources. Automatic installation requires a matching version and renderer digest. Canary is for early warning.',
     '',
-    '| Desktop | 入口摘要 / SHA-256 | 项目列表 / Projects | 刷新 / Refresh | 发送 / Send | 接收 / Accept | 终端接入 / Hook | 自动安装 / Auto |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- |',
-    ...rows.map(r => `| ${r.version} | ${r.hash.slice(0, 12)} | ${r.workspace} | ${r.refresh} | ${r.method} | ${r.accepted.join(', ')} | ${r.terminal ? '✓' : '—'} | ${r.version.includes('canary') ? '—' : '✓'} |`),
+    '| Desktop | 入口摘要 / SHA-256 | 项目列表 / Projects | 刷新 / Refresh | 发送 / Send | 接收 / Accept | 原生拖入 / Drop | 撤回 / Undo | 取消 / Cancel | 终端接入 / Hook | 自动安装 / Auto |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...rows.map(r => `| ${r.version} | ${r.hash.slice(0, 12)} | ${r.workspace} | ${r.refresh} | ${r.method} | ${r.accepted.join(', ')} | ${[r.folderDrop, r.undo, r.cancel, r.terminal].map(ok => ok ? '✓' : '—').join(' | ')} | ${r.version.includes('canary') ? '—' : '✓'} |`),
     '',
     `验证 ${rows.length ** 2} 组发送路由，每组覆盖排队和插队。终端接入仅指安装版匹配到唯一入口。便携版不改入口。`,
     `The ${rows.length ** 2} simulated pairs cover queue and steer. The terminal column denotes a unique installer hook. Launchers leave the app untouched.`,
+    '',
+    '检查同时覆盖原生组件与 Store、消息路由、事件订阅、指标字段、文件与 Diff 预览入口。隔离浏览器使用模拟请求验证目录拖入解析、撤回历史、主机状态变化和重复挂载。',
+    'The checks include native components and stores, message routing, subscriptions, metrics, and file and diff preview hooks. Browser fixtures exercise drop parsing, undo, host transitions, and remounting with simulated I/O.',
     '',
     '这些结果覆盖静态接口和隔离测试。真实设备投递、SSH 登录、跨平台桌面操作及性能验收范围见[支持说明](support.md)。',
     'These results cover interface checks and isolated tests. See [support](support.md) for live device, SSH, platform and performance limits.',
@@ -98,8 +104,9 @@ export async function inspectInstaller(bytes, file, browser = false) {
     const resources = join(dir, 'resources');
     const contract = inspectResources(resources);
     if (browser) {
+      assert.equal(contract.version, file.version);
       assert.equal(contract.hash, file.hash);
-      await verifyBrowser(dir, resources);
+      await verifyBrowser(dir, resources, contract);
     }
     return contract;
   } finally { await rm(dir, { recursive: true, force: true, maxRetries: 6 }); }
@@ -120,7 +127,7 @@ async function verifyInstallers(rows) {
       const input = await installerBytes(relative, size);
       const observed = await inspectInstaller(input, record, true);
       assert.deepEqual(observed, { version, ...expected });
-      await summary(`✓ ${version} · official package, renderer, native stores and bilingual selection`);
+      await summary(`✓ ${version} · official package, native stores, drop, undo, reconnect, bilingual selection and remount`);
     } catch (error) {
       if (!canary) throw error;
       console.warn('::warning::Canary probe: ' + error.message.split('\n')[0]);

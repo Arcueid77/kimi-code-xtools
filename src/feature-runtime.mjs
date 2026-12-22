@@ -1,5 +1,5 @@
 import { createTpsMeter, formatGenerationRate, generationRate, observeKapSocket } from './tps.mjs';
-import { openStandaloneSession, syncStandaloneNames, workspaceLoader, workspacePresentation } from './workspace.mjs';
+import { openStandaloneSession, syncStandaloneNames, workspaceActionProbe, workspaceLoader, workspacePresentation } from './workspace.mjs';
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
 import { installCrossDeviceSearch } from './cross-device-search.mjs';
@@ -55,7 +55,6 @@ const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 
   'appearance.user-css', 'appearance.user-scripts', 'attention.webhook', 'settings.webdav'];
 const languageKey = 'kimi-code-xtools.language.v1';
 const languageModes = ['follow', 'zh', 'en'];
-const verifiedWorkspaceVersion = /^(?:1\.6\.[01]|1\.7\.0)$/;
 const copy = {
   zh: {
     noProject: '不关联项目', chooseProject: '选择项目', addProject: '添加项目',
@@ -948,8 +947,11 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   function nativeRemoteFeed(scope) {
     let signature;
     let ready = new Set();
-    const signatureOf = ({ hosts, snapshots, catalogRevision }) =>
-      JSON.stringify([catalogRevision, ...hosts.map((host) => [host.id, host.status, snapshots.has(host.id)])]);
+    // A cached project list is still visible while reconnecting. Wait for
+    // the fresh snapshot before marking a host's first pages synchronized.
+    const loaded = (view, host) => view.devices.some(d => d.hostId === host.id && d.load === 'loaded');
+    const signatureOf = view => JSON.stringify([view.catalogRevision,
+      ...view.hosts.map(host => [host.id, host.status, loaded(view, host)])]);
     return scope.guard(async () => {
       const hostStore = store('kimi.hosts');
       const workspaces = store('kimi.workspaces');
@@ -958,13 +960,13 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       const loadProjects = workspaceLoader(workspaces, nativeUi);
       if (!loadProjects) return;
       const view = remote.describe();
-      const { hosts, snapshots } = view;
+      const { hosts } = view;
       const next = signatureOf(view);
       if (next === signature || (signature === undefined && hosts.length === 0)) return;
       signature = next;
       nativeFeedPending = true;
       try {
-        const current = new Set(hosts.filter((host) => host.status === 'ready' && snapshots.has(host.id)).map((host) => host.id));
+        const current = new Set(hosts.filter(host => host.status === 'ready' && loaded(view, host)).map(host => host.id));
         const existing = new Set(workspaces.workspaces?.map(item => item.id));
         const stillCurrent = () => !scope.signal.aborted && store('kimi.workspaces') === workspaces &&
           signatureOf(remote.describe()) === next;
@@ -1021,6 +1023,11 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     const value = store(id);
     if (!value || methods.some((name) => typeof value[name] !== 'function')) return { state: 'unsupported', reason: 'missing-native-store' };
     return { state: 'supported', reason: 'capabilities-available', evidence };
+  }
+
+  function workspaceProbe(action) {
+    return workspaceActionProbe(action, boot, { desktop: window.kimiDesktop, origin: kapOrigin(window),
+      workspaces: store('kimi.workspaces'), sessions: store('kimi.sessions'), api: nativeUi.deviceApi });
   }
 
   function networkProbe(kind) {
@@ -1235,8 +1242,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
     },
     'chat.rewind': {
-      probe: () => kapOrigin(window) && verifiedWorkspaceVersion.test(boot.desktopVersion ?? '')
-        ? storeProbe('kimi.sessions', [], 'native-turn-undo') : { state: 'unsupported', reason: 'undo-unverified' },
+      probe: () => workspaceProbe('chat.rewind'),
       start({ scope }) {
         draw(scope, 'rewind', installRewind(app, { scope, language, activeSession, isLocal, kap,
           readTurns: remote.readTurnPage,
@@ -1256,10 +1262,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
     },
     'chat.folder-drop': {
-      probe: () => typeof window.kimiDesktop?.getPathForFile === 'function' && verifiedWorkspaceVersion.test(boot.desktopVersion ?? '')
-        ? { state: 'superseded', reason: 'native-folder-drop', evidence: 'native-folder-drop' }
-        : { state: 'unsupported', reason: typeof window.kimiDesktop?.getPathForFile === 'function'
-          ? 'unverified-folder-drop' : 'missing-native-folder-drop' },
+      probe: () => workspaceProbe('chat.folder-drop'),
       start() {},
     },
     'chat.editor-actions': {

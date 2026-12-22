@@ -175,10 +175,11 @@ test('the bridge permits Desktop 1.7.1 PUT preflight and writes only on the auth
   body.delivery = 'queue';
   assert.equal((await put(path)).status, 200);
   assert.deepEqual(submitted[1], ['POST', '/devices/office/api/v1/sessions/same/prompts', { content: [], prompt_id: 'p_01-A' }]);
-  version = 'kimi-code-desktop/1.7.1';
-  assert.equal((await put(path)).status, 200);
-  assert.equal(submitted[2][0], 'PUT');
-  assert.equal(submitted.length, 3);
+  for (version of ['kimi-code-desktop/1.7.1', 'kimi-code-desktop/1.7.2']) {
+    assert.equal((await put(path)).status, 200);
+    assert.equal(submitted.at(-1)[0], 'PUT');
+  }
+  assert.equal(submitted.length, 4);
 });
 
 function fixtureWindow() {
@@ -247,6 +248,7 @@ function fixtureWindow() {
   };
   return {
     window, calls, disconnectOffice() { officeOnline = false; },
+    reconnectOffice() { officeOnline = true; },
     setBridge(online) { bridgeOnline = online; },
     setOfficeProjects(available) { officeProjectsAvailable = available; },
   };
@@ -349,6 +351,44 @@ test('URL prompt IDs survive scoped requests and uncertain delivery only queries
   assert.deepEqual(writes.map(([url]) => url), ['p_01', 'p_02', 'p_03', 'p_04'].map((id) => list + '/' + id));
 });
 
+test('1.7.2 forwards a first prompt, queue controls, cancellation and thinking blocks without rewriting prompt data', async t => {
+  const { window } = fixtureWindow();
+  const fetch = window.fetch;
+  const writes = [];
+  const blocks = [
+    { type: 'thinking', thinking: 'fixture', signature: 'fixture-signature' },
+    { type: 'redacted_thinking', data: 'fixture-opaque' },
+  ];
+  window.fetch = async (input, init) => {
+    const url = new URL(input.url ?? input);
+    if (!url.pathname.startsWith('/rc/account/office/sessions/same')) return fetch(input, init);
+    writes.push([init.method, url.pathname, JSON.parse(init.body)]);
+    return Response.json({ code: 0, data: { prompt_id: 'msg_1', status: 'running' } });
+  };
+  const adapter = installRemoteAdapter(window);
+  t.after(() => adapter.dispose());
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  const same = remoteId(remoteA, 'same');
+  const url = 'http://127.0.0.1:4000/api/v1/hosts/' + remoteA + '/proxy/api/v1/sessions/' + same;
+  const prompt = { content: [{ type: 'text', text: 'fixture' }], delivery: 'auto',
+    metadata: { 'kimiWeb.promptId': 'msg_1', 'kimiWeb.composerSnapshot': { text: 'fixture' } } };
+  const actions = [
+    ['PUT', '/prompts/msg_1', prompt], ['PUT', '/prompts/msg_2', { ...prompt, delivery: 'queue', metadata: {} }],
+    ['POST', '/prompts:steer', { prompt_ids: ['msg_2'] }],
+    ['POST', '/agents/main/queue/msg_2:move', { before_prompt_id: 'msg_3' }],
+    ['POST', '/agents/main/queue/msg_2:abort', {}], ['POST', ':cancel', { include_background: false }],
+  ];
+  for (const [method, path, body] of actions) {
+    const response = await window.fetch(url + path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal(response.status, 200);
+  }
+  assert.deepEqual(writes, actions.map(([method, path, body]) => [method, '/rc/account/office/sessions/same' + path, body]));
+  const frame = tagRemote({ session_id: 'same', item: { content: blocks } }, remoteA);
+  assert.equal(frame.session_id, same);
+  assert.deepEqual(JSON.parse(JSON.stringify(frame.item.content)), blocks);
+});
+
 test('delivery diagnostics record the PUT prompt ID from the URL, leaving other operations alone', async () => {
   const origin = 'http://127.0.0.1:4000';
   const window = { fetch: async () => Response.json({ code: 50301, msg: 'Remote send result is uncertain.' }, { status: 503 }) };
@@ -411,6 +451,201 @@ test('backend outages keep previous device status separate from current connecti
   await adapter.refresh(true);
   assert.equal(device().status, 'offline');
   assert.equal(device().lastStatus, undefined);
+});
+
+test('unchanged polls do not trigger host probes, offline devices never forward, reconnect replaces only their subscriptions', async t => {
+  const { window, calls, disconnectOffice, reconnectOffice } = fixtureWindow();
+  const opened = [];
+  class Socket extends EventTarget {
+    constructor(url) { super(); this.url = String(url); this.sent = []; this.readyState = 1; opened.push(this); }
+    send(value) { this.sent.push(JSON.parse(value)); }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+  }
+  window.WebSocket = Socket;
+  window.MessageEvent = MessageEvent;
+  const prefix = 'http://127.0.0.1:4000/api/v1';
+  const url = host => prefix + '/hosts/' + host + '/proxy/api/v1';
+  const subscribe = host => new window.WebSocket(url(host).replace('http:', 'ws:') + '/ws');
+  const original = window.fetch;
+  const adapter = installRemoteAdapter(window);
+  t.after(() => adapter.dispose());
+  const local = new window.WebSocket(prefix.replace('http:', 'ws:') + '/ws');
+  const events = [];
+  local.addEventListener('message', event => events.push(JSON.parse(event.data)));
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  adapter.select('studio', true);
+  await adapter.load(remoteA);
+  const snapshot = adapter.describe().snapshots.get(remoteA);
+  const office = subscribe(remoteA);
+  const studio = subscribe(remoteB);
+  const ssh = subscribe('ssh-id');
+  const frame = { type: 'subscribe', session_id: remoteId(remoteA, 'same') };
+  office.send(JSON.stringify(frame));
+  office.send(JSON.stringify({ ...frame, session_id: remoteId(remoteB, 'same') }));
+  local.send(JSON.stringify(frame));
+  assert.deepEqual(office.sent, [{ type: 'subscribe', session_id: 'same' }]);
+  assert.deepEqual(local.sent, []);
+  assert.match(office.url, /\/rc\/account\/office\/ws$/);
+  assert.match(ssh.url, /\/hosts\/ssh-id\/proxy\/api\/v1\/ws$/);
+  events.length = 0;
+  await adapter.refresh(true);
+  assert.equal(events.length, 0);
+  disconnectOffice();
+  await adapter.refresh(true);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].hosts.find(h => h.id === remoteA).status, 'disconnected');
+  assert.deepEqual([office.readyState, studio.readyState, ssh.readyState], [3, 1, 1]);
+  calls.length = 0;
+  for (const path of ['/auth', '/meta', '/sessions/same', '/workspaces']) {
+    assert.equal((await (await window.fetch(url(remoteA) + path)).json()).msg, 'device-offline');
+  }
+  assert.equal((await window.fetch(url(remoteA) + '/sessions/same/prompts/p', { method: 'PUT', body: '{}' })).status, 503);
+  assert.throws(() => subscribe(remoteA), { name: 'NetworkError' });
+  assert.throws(() => new window.XMLHttpRequest().open('POST', url(remoteA) + '/files'), { name: 'NetworkError' });
+  assert.equal(opened.length, 4);
+  assert.deepEqual(calls, []);
+  await window.fetch(url('ssh-id') + '/auth');
+  await window.fetch(prefix + '/meta');
+  assert.deepEqual(calls.map(row => row[1]), ['/api/v1/hosts/ssh-id/proxy/api/v1/auth', '/api/v1/meta']);
+  reconnectOffice();
+  await adapter.refresh(true);
+  await adapter.load(remoteA);
+  assert.notEqual(adapter.describe().snapshots.get(remoteA), snapshot);
+  assert.equal(events.length, 2);
+  const replacement = subscribe(remoteA);
+  const messages = [];
+  replacement.addEventListener('message', e => messages.push(JSON.parse(e.data)));
+  replacement.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'event.session.work', session_id: 'same' }) }));
+  assert.deepEqual(messages, [{ type: 'event.session.work', session_id: frame.session_id }]);
+  assert.deepEqual(replacement.sent, []);
+  assert.equal(calls.some(([verb]) => verb !== 'GET'), false);
+  adapter.select('office', false);
+  assert.equal(replacement.readyState, 3);
+  await adapter.dispose();
+  assert.equal(studio.readyState, 3);
+  assert.equal(ssh.readyState, 1);
+  assert.equal(window.WebSocket, Socket);
+  assert.equal(window.fetch, original);
+});
+
+test('device probe failure is isolated, backed off and recovers through read-only checks', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { window, disconnectOffice, reconnectOffice } = fixtureWindow();
+  const fetch = window.fetch;
+  let mode = 'auth-only';
+  const probes = [];
+  window.fetch = async (input, init) => {
+    const path = new URL(input.url ?? input).pathname;
+    if (!/^\/rc\/account\/office\/(auth|meta|healthz)$/.test(path)) return fetch(input, init);
+    probes.push([init.method ?? 'GET', path]);
+    if (mode === 'auth-only' && path.endsWith('/auth')) return Response.json({}, { status: 503 });
+    if (mode === 'timeout') throw new DOMException('timed out', 'TimeoutError');
+    if (mode === '503') return Response.json({ error: 'connection-lost' }, { status: 503 });
+    return Response.json({ code: 0, data: { ok: true } });
+  };
+  const adapter = installRemoteAdapter(window);
+  t.after(() => adapter.dispose());
+  const device = () => adapter.describe().devices.find(d => d.id === 'office');
+  const prefix = 'http://127.0.0.1:4000/api/v1/hosts/' + remoteA + '/proxy/api/v1';
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  adapter.select('studio', true);
+  await window.fetch(prefix + '/auth');
+  assert.equal(device().status, 'online');
+  assert.deepEqual(probes.splice(0).map(entry => entry[1]), ['/rc/account/office/auth', '/rc/account/office/healthz']);
+  mode = 'timeout';
+  assert.equal((await window.fetch(prefix + '/meta')).status, 503);
+  assert.equal(device().status, 'disconnected');
+  assert.equal(device().lastStatus, 'online');
+  assert.equal(adapter.describe().hosts.find(h => h.id === remoteB).status, 'ready');
+  await window.fetch(prefix + '/meta');
+  await window.fetch(prefix + '/auth');
+  t.mock.timers.tick(9_000);
+  await adapter.refresh();
+  assert.equal(probes.length, 2);
+  mode = '503';
+  t.mock.timers.tick(9_000);
+  await adapter.refresh();
+  assert.equal(device().status, 'disconnected');
+  t.mock.timers.tick(13_000);
+  await adapter.refresh();
+  assert.equal(probes.length, 3);
+  disconnectOffice();
+  await adapter.refresh(true);
+  assert.equal(device().status, 'offline');
+  assert.equal(probes.length, 3);
+  reconnectOffice();
+  await adapter.refresh(true);
+  await adapter.load(remoteA);
+  await window.fetch(prefix + '/auth');
+  assert.equal(device().status, 'disconnected');
+  mode = 'ok';
+  await adapter.refresh(true);
+  await adapter.load(remoteA);
+  assert.equal(device().status, 'online');
+  assert.equal(device().load, 'loaded');
+  assert.deepEqual(probes.map(([method, path]) => method + path.slice(path.lastIndexOf('/'))),
+    ['GET/meta', 'GET/healthz', 'GET/healthz', 'GET/auth', 'GET/healthz', 'GET/healthz']);
+});
+
+test('an explicit offline rejection before the next inventory poll stops probes and does not replay the prompt', async t => {
+  const { window, calls } = fixtureWindow();
+  const fetch = window.fetch;
+  let submissions = 0;
+  window.fetch = async (input, init) => {
+    if (new URL(input.url ?? input).pathname === '/rc/account/office/sessions/same/prompts/msg_1') {
+      submissions++;
+      return Response.json({ error: 'device-offline' }, { status: 503 });
+    }
+    return fetch(input, init);
+  };
+  const adapter = installRemoteAdapter(window);
+  t.after(() => adapter.dispose());
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  calls.length = 0;
+  const base = 'http://127.0.0.1:4000/api/v1/hosts/' + remoteA + '/proxy/api/v1';
+  const send = await window.fetch(base + '/sessions/same/prompts/msg_1', { method: 'PUT', body: '{}' });
+  assert.equal((await send.json()).msg, 'device-offline');
+  assert.equal((await (await window.fetch(base + '/meta')).json()).msg, 'device-offline');
+  assert.equal(adapter.describe().devices.find(d => d.id === 'office').status, 'offline');
+  assert.deepEqual(calls, []);
+  await adapter.refresh(true);
+  await adapter.load(remoteA);
+  assert.equal(submissions, 1);
+  assert.equal(calls.some(([, path]) => path.endsWith('/prompts')), false);
+});
+
+test('a disconnected request cannot replace the new catalog after the same device comes back', async t => {
+  const { window, disconnectOffice, reconnectOffice } = fixtureWindow();
+  const fetch = window.fetch;
+  let release;
+  let started;
+  const pending = new Promise(resolve => { started = resolve; });
+  window.fetch = async (input, init) => {
+    const { pathname } = new URL(input.url ?? input);
+    if (!release && pathname === '/rc/account/office/workspaces') {
+      started();
+      await new Promise(resolve => { release = resolve; });
+      return Response.json({ code: 0, data: { items: [] } });
+    }
+    return fetch(input, init);
+  };
+  const adapter = installRemoteAdapter(window);
+  t.after(() => adapter.dispose());
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  const slow = adapter.load(remoteA);
+  await pending;
+  disconnectOffice();
+  await adapter.refresh(true);
+  reconnectOffice();
+  await adapter.refresh(true);
+  await adapter.load(remoteA);
+  release();
+  await slow;
+  assert.equal(adapter.describe().snapshots.get(remoteA).projects[0].id, remoteId(remoteA, 'proj'));
 });
 
 test('native remote workspace paging preserves the owning device and its before_id cursor', async () => {

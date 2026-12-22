@@ -165,7 +165,12 @@ test('the manifest stops unknown or blocked automatic updates before checkout, t
   })).reason, 'desktop-changed');
   build = { ...build, bundleHash: desktopPolicy.tested.find(item => item.version === '1.7.1').hash };
   assert.equal((await checkForRelease(base, { ...options, checkout: replaceBuild })).reason, 'desktop-changed');
-  assert.equal(downloads, 2);
+  build = { desktopVersion: '1.7.2', bundleHash: desktopPolicy.tested.find(item => item.version === '1.7.2').hash };
+  manifest.compatibility = { ...desktopPolicy, tested: desktopPolicy.tested.filter(item => item.version !== '1.7.2') };
+  assert.equal((await checkForRelease(base, options)).phase, 'unverified');
+  manifest.compatibility = desktopPolicy;
+  assert.equal((await checkForRelease(base, { ...options, checkout: replaceBuild })).reason, 'desktop-changed');
+  assert.equal(downloads, 3);
 });
 
 test('rollback needs an observed healthy release, matching Desktop, exact consent and verified historical manifest', async (t) => {
@@ -200,6 +205,8 @@ test('rollback needs an observed healthy release, matching Desktop, exact consen
     lookup: assert.fail, checkout: assert.fail, install: assert.fail };
   assert.equal((await checkForRelease(base, { ...options, approvedTag: 'v0.7.6' })).reason, 'rollback-unavailable');
   assert.equal((await checkForRelease(base, { ...options, identify: async () => ({}) })).reason, 'rollback-unavailable');
+  const upgraded = { desktopVersion: '1.7.2', bundleHash: desktopPolicy.tested.find(item => item.version === '1.7.2').hash };
+  assert.equal((await checkForRelease(base, { ...options, identify: async () => upgraded })).reason, 'rollback-unavailable');
   const result = await checkForRelease(base, { ...options, checkout: async () => ({ commit: old.commit }),
     install: async (_, config, target, candidate, flags) => {
       assert.equal(flags.manual, true);

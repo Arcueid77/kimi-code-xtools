@@ -77,7 +77,10 @@ export function createRemoteAdapter(window, {
   const transport = createLocalClient(window, nativeFetch, 'endpoint.json', portable);
   const control = createControlClient(window, nativeFetch, () => core && transport, portable);
   const localSockets = new Set();
-  const connections = new Set();
+  const connections = new Map();
+  const unavailable = new Map();
+  const healthChecks = new Map();
+  let publishedHosts;
   const pages = new Map();
   const snapshots = new Map();
   const refreshed = new Map();
@@ -116,10 +119,11 @@ export function createRemoteAdapter(window, {
       const device = devices.get(id);
       const hostId = remoteHost(inventory.account, id);
       const lastStatus = device ? (device.online ? 'online' : 'offline') : 'unknown';
+      const disconnected = status !== 'ready' || unavailable.has(hostId);
       return {
         id, hostId, name: device?.name ?? id, listed: Boolean(device), selected: selected.has(id),
-        status: status === 'ready' ? lastStatus : 'disconnected',
-        lastStatus: status !== 'ready' && device ? lastStatus : undefined,
+        status: disconnected ? 'disconnected' : lastStatus,
+        lastStatus: disconnected && device ? lastStatus : undefined,
         version: device?.version, platform: device?.platform,
         load: refreshed.has(hostId) ? 'loading' : failedLoads.has(hostId) ? 'failed' : snapshots.has(hostId) ? 'loaded' : 'idle',
       };
@@ -141,8 +145,22 @@ export function createRemoteAdapter(window, {
   }
 
   function report() {
-    const hosts = sessions ? [...localHosts, ...remoteKinds()] : localHosts;
-    for (const socket of localSockets) if (socket.readyState === 1) emit(socket, { type: 'event.host.changed', hosts });
+    const remote = sessions ? remoteKinds() : [];
+    const ready = new Set(remote.filter(host => host.status === 'ready').map(host => host.id));
+    // An old list response must not win a race with a reconnect.
+    for (const host of refreshed.keys()) if (!ready.has(host)) refreshed.delete(host);
+    // Desktop synchronizes event streams on every snapshot. Only publish
+    // changes here. Native SSH changes arrive on their own socket.
+    const signature = JSON.stringify(remote);
+    if (signature !== publishedHosts) {
+      publishedHosts = signature;
+      const hosts = [...localHosts, ...remote];
+      for (const socket of localSockets) if (socket.readyState === 1) emit(socket, { type: 'event.host.changed', hosts });
+    }
+    for (const [socket, host] of connections) if (!ready.has(host)) {
+      connections.delete(socket);
+      if (socket.readyState < 2) socket.close();
+    }
     onChange();
   }
 
@@ -156,7 +174,10 @@ export function createRemoteAdapter(window, {
   }
 
   function clearRemote(leave = false) {
-    for (const socket of connections) socket.close();
+    for (const socket of connections.keys()) socket.close();
+    connections.clear();
+    unavailable.clear();
+    healthChecks.clear();
     snapshots.clear();
     refreshed.clear();
     failedLoads.clear();
@@ -185,6 +206,51 @@ export function createRemoteAdapter(window, {
     if (!core || capability === 'superseded') throw new Error('bridge-unavailable');
     const signal = init.signal ? AbortSignal.any([core.signal, init.signal]) : core.signal;
     return transport.request(path, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+  }
+
+  function hostFailure(host) {
+    const device = deviceViews().find(item => item.hostId === host && item.selected);
+    if (!device) return 'device-not-selected';
+    if (device.status === 'online') return;
+    return device.status === 'offline' ? 'device-offline' : 'remote-connection-lost';
+  }
+
+  // A failure of SSH-style metadata or account lookup alone doesn't mean
+  // that the RC session stream is down. Check liveness before closing it.
+  function reachable(host) {
+    if (healthChecks.has(host)) return healthChecks.get(host);
+    const signal = AbortSignal.any([sessions.signal, AbortSignal.timeout(4_000)]);
+    const check = bridge(brokerPath(host, '/healthz'), { signal }).then(async response => {
+      const health = await response.json();
+      return response.ok && health.code === 0 && health.data?.ok === true;
+    }).catch(() => false).finally(() => {
+      if (healthChecks.get(host) === check) healthChecks.delete(host);
+    });
+    healthChecks.set(host, check);
+    return check;
+  }
+
+  async function lostProbe(host) {
+    const owner = sessions;
+    const devices = inventory;
+    if (!owner || hostFailure(host) || await reachable(host)) return;
+    if (sessions !== owner || devices !== inventory || hostFailure(host)) return;
+    unavailable.set(host, { delay: 12_000, next: Date.now() + 12_000 });
+    report();
+  }
+
+  async function recoverDevices(force) {
+    await Promise.all([...unavailable].map(async ([host, retry]) => {
+      const device = deviceViews().find(item => item.hostId === host && item.selected);
+      if (device?.lastStatus !== 'online') { unavailable.delete(host); return; }
+      if (!force && Date.now() < retry.next) return;
+      if (await reachable(host)) {
+        if (unavailable.get(host) === retry) unavailable.delete(host);
+        return;
+      }
+      retry.delay = Math.min(retry.delay * 2, 120_000);
+      retry.next = Date.now() + retry.delay;
+    }));
   }
 
   async function refresh(force = false) {
@@ -220,7 +286,11 @@ export function createRemoteAdapter(window, {
         window.localStorage.setItem(`${selectionKey}.active-account`, payload.account);
         setStatus('ready');
         if (sessions) {
-          for (const host of eligible()) if (!priorOnline.has(host.id)) void load(host.id).catch(() => {});
+          if (unavailable.size) await recoverDevices(force);
+          if (core !== scope || !sessions) return;
+          for (const host of eligible()) {
+            if (!priorOnline.has(host.id) || (force && failedLoads.has(host.id))) void load(host.id).catch(() => {});
+          }
         }
       } catch (error) {
         if (core !== scope) return;
@@ -251,12 +321,17 @@ export function createRemoteAdapter(window, {
 
   async function proxy(host, path, request) {
     let operation;
+    let deviceList;
     const scope = sessions;
+    const probe = request.method === 'GET' && (path === '/auth' || path === '/meta');
     if (!scope || capability === 'superseded' || (fileRequest(path) && !attachments)) return failure('feature-disabled', 403);
     const signal = AbortSignal.any([request.signal, scope.signal,
       ...(fileRequest(path) && attachments ? [attachments.signal] : [])]);
     try {
       if (!inventory) await refresh(true);
+      const blocked = hostFailure(host);
+      if (blocked) return failure(blocked);
+      deviceList = inventory;
       const target = brokerPath(host, path);
       const method = request.method;
       const type = request.headers.get('content-type');
@@ -267,6 +342,7 @@ export function createRemoteAdapter(window, {
       if (body?.byteLength && type?.includes('application/json')) {
         body = JSON.stringify(originalBody(JSON.parse(new TextDecoder().decode(body)), host, Boolean(attachments)));
       }
+      if (signal.aborted || scope !== sessions || hostFailure(host)) return failure('remote-connection-lost');
       operation = operationKey(host, path, method, body);
       if (operation && operations.has(operation.key)) return confirmPrompt(host, operation);
       if (operation) {
@@ -275,17 +351,26 @@ export function createRemoteAdapter(window, {
       }
       const response = await bridge(target, { method, headers, body, signal });
       if (scope !== sessions) return failure('feature-disabled', 403);
-      if (operation && response.status >= 500) return confirmPrompt(host, operation);
       if (remoteHostOrigin(host)?.account !== inventory?.account) return failure('account-changed');
       if (response.ok && fileContent(path, method)) return response;
       const contentType = response.headers.get('content-type') ?? '';
       if (!contentType.includes('json')) {
-        if (operation && response.ok) return confirmPrompt(host, operation);
+        if (probe && response.status >= 500 && !signal.aborted && deviceList === inventory) await lostProbe(host);
+        if (operation && (response.ok || response.status >= 500)) return confirmPrompt(host, operation);
         if (operation) operations.delete(operation.key);
         return response.status === 401 ? failure('Remote Control sign-in expired.') : response;
       }
       const envelope = await response.json();
+      // The bridge rejects an offline device before forwarding a write. Only
+      // an ambiguous failure warrants a read of the owning device's queue.
+      if (operation && response.status >= 500 && envelope.error !== 'device-offline') return confirmPrompt(host, operation);
       if (operation) operations.delete(operation.key);
+      if (scope === sessions && deviceList === inventory && envelope.error === 'device-offline') {
+        const id = remoteHostOrigin(host).device;
+        inventory = { ...inventory, devices: inventory.devices.map(d => d.id === id ? { ...d, online: false } : d) };
+        unavailable.delete(host);
+        report();
+      } else if (probe && response.status >= 500 && !signal.aborted && deviceList === inventory) await lostProbe(host);
       if (!response.ok && envelope.error) {
         if (response.status === 401) void refresh(true);
         if (envelope.error === 'prompt-delivery-unsupported') return failure(language() === 'zh'
@@ -302,7 +387,9 @@ export function createRemoteAdapter(window, {
       const data = tagRemote(envelope.data, host, hint, Boolean(attachments));
       return result(data, response.status === 401 ? 503 : response.status, envelope.code, envelope.msg);
     } catch (error) {
-      if (request.signal.aborted) throw error;
+      // Throwing out of a fetch hook would forward the scoped URL to local KAP.
+      if (signal.aborted) return failure('remote-request-cancelled', 499);
+      if (probe && scope === sessions && deviceList === inventory) await lostProbe(host);
       if (operation && !signal.aborted) return confirmPrompt(host, operation);
       return failure(error.message === 'cross-device-id' ? 'cross-device-id' : 'remote-connection-lost');
     }
@@ -319,6 +406,7 @@ export function createRemoteAdapter(window, {
 
   async function confirmPrompt(host, operation) {
     try {
+      if (hostFailure(host)) throw new Error('remote-connection-lost');
       const response = await bridge(brokerPath(host, operation.path));
       const { data, code } = await response.json();
       const active = data?.active?.prompt_id === operation.id;
@@ -583,7 +671,7 @@ export function createRemoteAdapter(window, {
     };
     try {
       await Promise.all(sources.map(fill));
-      if (owner !== sessions || owner.signal.aborted) return nativeFetch(request);
+      if (owner !== sessions || owner.signal.aborted) return remoteKeys.length ? failure('feature-disabled', 403) : nativeFetch(request);
       const items = [];
       while (items.length < limit) {
         sources.sort((left, right) => dateOf(right.buffer[0] ?? {}) - dateOf(left.buffer[0] ?? {}));
@@ -592,7 +680,7 @@ export function createRemoteAdapter(window, {
         items.push(source.buffer.shift());
         if (items.length < limit) await fill(source);
       }
-      if (owner !== sessions || owner.signal.aborted) return nativeFetch(request);
+      if (owner !== sessions || owner.signal.aborted) return remoteKeys.length ? failure('feature-disabled', 403) : nativeFetch(request);
       const more = sources.some((source) => !source.done || source.buffer.length);
       const next = more ? `xtools-page-${++sequence}` : null;
       if (next) pages.set(next, { signature, sources });
@@ -691,8 +779,8 @@ export function createRemoteAdapter(window, {
     match(method, input) { return attachments && !attachments.signal.aborted && method === 'POST' && httpTarget(input)?.remote?.path === '/files'; },
     route(_method, input) {
       const connection = transport.current();
-      if (!connection) return null;
       const { host } = httpTarget(input).remote;
+      if (!connection || hostFailure(host)) return { blocked: true };
       return {
         url: connection.url + brokerPath(host, '/files'),
         headers: { authorization: `Bearer ${connection.secret}` },
@@ -733,20 +821,26 @@ export function createRemoteAdapter(window, {
       const url = new URL(target, window.location.href);
       const remote = remoteRoute(url.pathname.slice(api.length));
       const connection = transport.current();
-      if (!remote || !connection) return null;
+      if (!remote) return null;
+      if (!connection || hostFailure(remote.host)) return { blocked: true };
       const destination = new URL(brokerPath(remote.host, remote.path + url.search), connection.url);
       destination.protocol = 'ws:';
       return { args: [destination.href, protocol + connection.secret], context: remote };
     },
     observe(socket, { scope, sent, owned, route }) {
       if (owned) {
-        sent((data) => typeof data === 'string' ? JSON.stringify(originalBody(JSON.parse(data), route.host, Boolean(attachments))) : data);
-        connections.add(socket);
+        sent((data) => {
+          if (!connections.has(socket)) return;
+          try { return typeof data === 'string' ? JSON.stringify(originalBody(JSON.parse(data), route.host, Boolean(attachments))) : data; }
+          catch { return undefined; }
+        });
+        connections.set(socket, route.host);
         scope.own(() => connections.delete(socket));
         scope.listen(socket, 'message', (event) => {
           if (synthetic.has(event) || typeof event.data !== 'string') return;
-          const data = tagRemote(JSON.parse(event.data), route.host, '', Boolean(attachments));
           event.stopImmediatePropagation();
+          if (!connections.has(socket)) return;
+          const data = tagRemote(JSON.parse(event.data), route.host, '', Boolean(attachments));
           if (data.type === 'event.host.changed') return;
           updateSnapshot(route.host, data);
           observeFrame(JSON.stringify(data));
@@ -862,6 +956,8 @@ export function createRemoteAdapter(window, {
       scope.own(() => {
         if (sessions !== scope) return;
         sessions = undefined;
+        unavailable.clear();
+        healthChecks.clear();
         closeRemoteView();
         report();
         snapshots.clear();
@@ -896,6 +992,8 @@ export function createRemoteAdapter(window, {
       else {
         selected.delete(device);
         const host = remoteHost(inventory.account, device);
+        unavailable.delete(host);
+        healthChecks.delete(host);
         snapshots.delete(host);
         refreshed.delete(host);
         failedLoads.delete(host);

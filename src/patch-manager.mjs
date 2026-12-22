@@ -105,6 +105,7 @@ export function createPatchManager(window, { onError = () => {}, onHealthy = () 
           if (!entry.route) continue;
           route = invoke(entry, () => entry.route(...args));
           if (!route) continue;
+          if (route.blocked) throw new DOMException('Remote device unavailable', 'NetworkError');
           socket = invoke(entry, () => Reflect.construct(target, route.args, type));
           if (socket) { owner = entry; break; }
         }
@@ -135,6 +136,7 @@ export function createPatchManager(window, { onError = () => {}, onHealthy = () 
         for (const entry of matching(slot, [method, input, ...args])) {
           const route = invoke(entry, () => entry.route(method, input, ...args));
           if (!route) continue;
+          if (route.blocked) throw new DOMException('Remote device unavailable', 'NetworkError');
           try {
             super.open(method, route.url, ...args);
             for (const [name, value] of Object.entries(route.headers ?? {})) super.setRequestHeader(name, value);

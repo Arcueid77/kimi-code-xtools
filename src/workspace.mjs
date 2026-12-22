@@ -1,9 +1,38 @@
 import { remoteIdOrigin } from './remote-identity.mjs';
 import { localKap } from './local-control.mjs';
+import { desktopSupport } from './compatibility.mjs';
 
 const directoryName = '.kimi-code-xtools-standalone';
 const preparedRoots = new WeakMap();
 const pathNotFound = 40409;
+
+// Keep the previously tested 1.6.0 actions without adding it to the automatic
+// installer policy. New builds inherit the same checks as the release matrix.
+export function workspaceActionProbe(action, boot, { desktop, workspaces, sessions, api, origin }) {
+  const legacy = boot.desktopVersion === '1.6.0' &&
+    boot.bundleHash === 'ec10c7dc9e9383a92b270c6de7621cd07a0cf8728c8f52419d6dcf8a79980e7a';
+  const verified = legacy || desktopSupport(boot) === 'matched';
+  if (action === 'chat.folder-drop') {
+    if (typeof desktop?.getPathForFile !== 'function') return { state: 'unsupported', reason: 'missing-native-folder-drop' };
+    if (!verified) return { state: 'unsupported', reason: 'unverified-folder-drop' };
+    if (typeof workspaces?.takeAddWorkspaceCancelled !== 'function' ||
+        (typeof workspaces.addWorkspaceByPath !== 'function' && typeof api?.addWorkspace !== 'function')) {
+      return { state: 'unsupported', reason: 'missing-native-folder-drop' };
+    }
+    return { state: 'superseded', reason: 'native-folder-drop', evidence: 'native-folder-drop' };
+  }
+  if (action !== 'chat.rewind' || !verified || !origin) return { state: 'unsupported', reason: 'undo-unverified' };
+  if (!Array.isArray(sessions?.sessions) || typeof sessions.setActiveSessionId !== 'function') {
+    return { state: 'unsupported', reason: 'missing-native-store' };
+  }
+  if (legacy) return { state: 'supported', reason: 'capabilities-available', evidence: 'native-turn-undo' };
+  if (typeof workspaces?.loadWorkspaces !== 'function' &&
+      (typeof api?.undoSession !== 'function' || typeof api.getSession !== 'function')) {
+    return { state: 'unsupported', reason: 'undo-unverified' };
+  }
+  // ChatPane owns the confirmation, compaction boundary, turn removal and draft.
+  return { state: 'superseded', reason: 'native-turn-undo', evidence: 'native-turn-undo' };
+}
 
 export function workspaceLoader(store, nativeUi) {
   if (typeof store?.loadWorkspaces === 'function') return () => store.loadWorkspaces();

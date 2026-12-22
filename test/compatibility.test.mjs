@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { desktopPolicy, desktopSupport, validDesktopPolicy } from '../src/compatibility.mjs';
-import { workspaceLoader } from '../src/workspace.mjs';
+import { workspaceActionProbe, workspaceLoader } from '../src/workspace.mjs';
 import { checkDesktopSupport } from '../scripts/desktop.mjs';
 import { inspectInstaller, parseFeed, verifyContract, verifyRoutes } from '../scripts/compatibility-check.mjs';
 import { promptRoute } from '../scripts/remote-bridge.mjs';
@@ -35,6 +35,38 @@ test('native terminal accepts legacy, computed and extended factories, rejects a
     assert.equal(patchTerminalEntry(input.replace('ViewToggles', 'Unrelated')), null);
     assert.equal(patchTerminalEntry(output), null);
   }
+});
+
+test('verified native folder drops and turn undo require the actual Desktop capabilities', async () => {
+  const context = { origin: 'http://localhost', desktop: { getPathForFile() {} },
+    workspaces: { takeAddWorkspaceCancelled() {} }, sessions: { sessions: [], setActiveSessionId() {} },
+    api: { addWorkspace() {}, getSession() {}, undoSession() {} } };
+  const rows = JSON.parse(await readFile(new URL('../scripts/desktop-builds.json', import.meta.url)));
+  const actions = ['chat.folder-drop', 'chat.rewind'];
+  for (const row of rows) {
+    const build = { desktopVersion: row.version, bundleHash: row.hash };
+    for (const action of actions) {
+      const state = workspaceActionProbe(action, build, context).state;
+      assert.equal(state, row.version.includes('canary') ? 'unsupported' : 'superseded');
+      for (const unknown of [{ ...build, bundleHash: '1'.repeat(64) }, { ...build, desktopVersion: '1.7.9' }]) {
+        assert.equal(workspaceActionProbe(action, unknown, context).state, 'unsupported');
+      }
+    }
+    for (const capability of ['folderDrop', 'undo', 'cancel', 'sessionUi', 'transport', 'metrics', 'preview']) {
+      assert.throws(() => verifyContract({ ...row, [capability]: false }), /missing/);
+    }
+  }
+  const build = { desktopVersion: '1.7.2', bundleHash: 'd050413e9f6ff0d2a265c2dff662a13ddfd45ffd998a2cf81ae3beea149a1040' };
+  assert.equal(desktopSupport(build), 'matched');
+  for (const missing of [{ desktop: {} }, { workspaces: {} }, { api: {} }]) {
+    assert.equal(workspaceActionProbe(actions[0], build, { ...context, ...missing }).state, 'unsupported');
+  }
+  for (const missing of [{ origin: null }, { sessions: {} }, { api: {} }, { api: { undoSession() {} } }]) {
+    assert.equal(workspaceActionProbe(actions[1], build, { ...context, ...missing }).state, 'unsupported');
+  }
+  const legacy = { desktopVersion: '1.6.0', bundleHash: 'ec10c7dc9e9383a92b270c6de7621cd07a0cf8728c8f52419d6dcf8a79980e7a' };
+  assert.equal(workspaceActionProbe(actions[1], legacy, context).state, 'supported');
+  assert.equal(desktopSupport(legacy), 'unverified');
 });
 
 test('project refresh uses the native checkpoint, ignores stale results and preserves the older store', async () => {
