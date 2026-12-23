@@ -832,6 +832,33 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
     background: var(--color-accent-soft);
   }
   :is(.xtools-workspace, .xtools-prompt-dialog, .xtools-rc-browse) select option:disabled { color: var(--color-text-muted); cursor: not-allowed; }
+  .xtools-advisor-dialog .xtools-advisor-model::picker(select) {
+    min-inline-size: min(20rem, calc(100vw - 1rem));
+  }
+  .xtools-advisor-model option, .xtools-advisor-model selectedcontent {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+  .xtools-advisor-model option .xtools-advisor-separator { display: none; }
+  .xtools-advisor-model option .xtools-advisor-provider { margin-inline-start: auto; text-align: end; }
+  .xtools-advisor-model .xtools-advisor-provider {
+    flex: none;
+    max-inline-size: 46%;
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    font-weight: normal;
+  }
+  .xtools-advisor-model > button { min-width: 0; padding: 0; }
+  .xtools-advisor-row .xtools-advisor-model selectedcontent { justify-content: flex-end; }
+  .xtools-advisor-model selectedcontent { gap: var(--space-1); }
+  .xtools-advisor-model selectedcontent .xtools-advisor-separator { color: var(--color-text-muted); }
+  .xtools-advisor-model selectedcontent :is(.xtools-advisor-model-name, .xtools-advisor-provider) {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
 }
 .xtools-advisor-dialog form .xtools-advisor-options .xtools-advisor-hint {
   padding: 0 var(--advisor-gutter) var(--space-1) calc(var(--advisor-gutter) + 16px + var(--space-2));

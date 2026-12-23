@@ -91,19 +91,23 @@ function ui(document, tag, label, css) {
   return node;
 }
 
+// Keep native keyboard handling and let the browser mirror the chosen option.
+function pickerFace(select) {
+  const doc = select.ownerDocument;
+  if (!doc.defaultView?.HTMLSelectedContentElement) return;
+  const face = ui(doc, 'button');
+  face.type = 'button';
+  face.append(ui(doc, 'selectedcontent'));
+  select.prepend(face);
+}
+
 function pickerRow(select, icon) {
   const row = select.parentElement;
   const doc = row.ownerDocument;
   row.className = 'xtools-advisor-row';
   row.prepend(glyph(doc, icon));
   row.append(glyph(doc, 'down'));
-  // Let the browser keep the elided label in sync with the selected option.
-  if (doc.defaultView?.HTMLSelectedContentElement) {
-    const face = ui(doc, 'button');
-    face.type = 'button';
-    face.append(ui(doc, 'selectedcontent'));
-    select.prepend(face);
-  }
+  pickerFace(select);
   row.addEventListener('click', event => {
     if (event.target !== row || !select.showPicker) return;
     try { select.showPicker(); event.preventDefault(); } catch { /* Retain native label focus. */ }
@@ -138,24 +142,39 @@ function check(box, label, value) {
   return input;
 }
 
-// Prefer the display name. Only expand ambiguous names in the picker.
-function modelChoices(models) {
+export function advisorModelChoices(models, store, host) {
+  // Provider IDs are host-local. Never label a remote model using the local registry.
+  const registry = !host ? store?.providers : store?.activeHostId === host ? store.activeProviders : undefined;
+  const aliases = new Map();
+  for (const item of Array.isArray(registry) ? registry : []) {
+    if (typeof item?.displayName === 'string' && item.displayName.trim()) aliases.set(item.id, item.displayName.trim());
+  }
+  const sources = new Map();
+  for (const { provider } of models) {
+    sources.set(provider, aliases.get(provider) ?? (provider === 'managed:kimi-code' ? 'Kimi Code' : provider));
+  }
+  // Reserve raw IDs as well, so a display name cannot mask another provider's fallback ID.
+  const owners = new Map();
+  for (const [id, name] of sources) owners.set(name, owners.has(name) ? null : id);
+  for (const id of sources.keys()) owners.set(id, id);
   const counts = new Map();
-  for (const { label, provider } of models) {
+  for (const { id, label = id, provider } of models) {
     if (!counts.has(label)) counts.set(label, new Map());
     const providers = counts.get(label);
     providers.set(provider, (providers.get(provider) ?? 0) + 1);
   }
-  return models.map(({ id, label, provider }) => {
-    const providers = counts.get(label);
-    const detail = providers.get(provider) > 1 ? id : providers.size > 1 ? provider : '';
-    return [id, detail && detail !== label ? label + ' · ' + detail : label];
-  });
+  return new Map(models.map(({ id, label = id, provider }) => {
+    const alias = sources.get(provider);
+    const source = owners.get(alias) === provider ? alias : provider;
+    const name = counts.get(label).get(provider) > 1 && label !== id ? label + ' · ' + id : label;
+    const title = [...new Set([label, alias, provider, id])].join(' · ');
+    return [id, { name, source, provider, text: name + ' · ' + source, title }];
+  }));
 }
 
 function renderForm(window, box, context, data, t, apply) {
   const { document } = window;
-  const { settings, models } = data;
+  const { settings, models, choices } = data;
   const form = ui(document, 'form');
   const group = parent => {
     const grid = ui(document, 'div', '', 'xtools-advisor-grid');
@@ -163,13 +182,20 @@ function renderForm(window, box, context, data, t, apply) {
     return grid;
   };
   const options = list => list.map(id => [id, t[id]]);
-  const choices = modelChoices(models);
   function modelPicker(parent, name, value, controls = parent) {
     const label = name === 'model' ? t.off : t.none;
-    const select = addSelect(parent, t[name], [['', label], ...choices],
+    const select = addSelect(parent, t[name], [['', label], ...models.map(m => [m.id, choices.get(m.id).text])],
       models.some(m => m.id === value?.id && m.provider === value.provider) ? value.id : '');
+    select.className = 'xtools-advisor-model';
     for (const [index, model] of models.entries()) {
-      select.options[index + 1].title = [...new Set([model.label, model.provider, model.id])].join(' · ');
+      const option = select.options[index + 1];
+      const choice = choices.get(model.id);
+      option.title = choice.title;
+      if (window.HTMLSelectedContentElement) {
+        option.setAttribute('aria-label', choice.text);
+        option.replaceChildren(ui(document, 'span', choice.name, 'xtools-advisor-model-name'),
+          ui(document, 'span', ' · ', 'xtools-advisor-separator'), ui(document, 'span', choice.source, 'xtools-advisor-provider'));
+      }
     }
     const grid = group(controls);
     const role = addSelect(grid, t.role, options(roles), value?.role);
@@ -206,6 +232,7 @@ function renderForm(window, box, context, data, t, apply) {
   const help = ui(document, 'p', '', 'xtools-advisor-hint');
   fields.append(help, advanced);
   const second = modelPicker(advanced, 'extra', settings.second);
+  pickerFace(second.select);
   const strategy = addSelect(advanced, t.strategy, options(['both', 'fallback']), settings.parallel ? 'both' : 'fallback');
   const grid = group(advanced);
   const inputs = {};
@@ -268,10 +295,13 @@ function renderForm(window, box, context, data, t, apply) {
     scheduleHint();
     active.textContent = [second.select.value && t.two, !auto.parentElement.hidden && auto.checked && t.forwarding,
       remember?.checked && t.hostDefault].filter(Boolean).join(' · ');
-    const providers = [...new Set([primary.read()?.provider, second.read()?.provider].filter(Boolean))];
-    const names = providers.map(id => id === 'managed:kimi-code' ? 'Kimi Code' : id);
-    sharing.title = providers.join(', ');
-    sharing.textContent = t.consent(new Set(names).size === providers.length ? names.join(', ') : sharing.title);
+    const providers = new Map();
+    for (const picker of [primary, second]) {
+      const choice = choices.get(picker.select.value);
+      if (choice) providers.set(choice.provider, choice.source);
+    }
+    sharing.title = [...providers.keys()].join(', ');
+    sharing.textContent = t.consent([...providers.values()].join(', '));
   }
   form.addEventListener('input', e => {
     if (e.target !== permission) permission.checked = false;
@@ -302,7 +332,7 @@ function renderForm(window, box, context, data, t, apply) {
 
 // The prompt bar belongs to the main chat only. Side chat composers have a
 // separate model and must never start another review of their parent.
-export function mountAdvisors(window, app, { scope, language, context, hostTarget, patches, origin, portable, local, remote, schedule, onTracking }) {
+export function mountAdvisors(window, app, { scope, language, context, hostTarget, modelStore, patches, origin, portable, local, remote, schedule, onTracking }) {
   const doc = window.document;
   const settings = advisorSettings(window.localStorage, portable);
   const guides = createAdvisorInstructions({ storage: window.sessionStorage, key: settings.key + '.instructions',
@@ -498,9 +528,10 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       if (!current.valid() || seq !== formId) return;
       content.replaceChildren();
       if (models.length) {
-        current.names = new Map(modelChoices(models));
+        const choices = advisorModelChoices(models, modelStore?.(), target.host);
+        current.choices = choices;
         const canInsert = fromComposer && Boolean(mainEditor());
-        const model = renderForm(window, content, target, { settings: options, models, canInsert }, t, save);
+        const model = renderForm(window, content, target, { settings: options, models, choices, canInsert }, t, save);
         if (doc.activeElement === dismiss || doc.activeElement === dialog) model.focus({ preventScroll: true });
       } else content.append(ui(doc, 'p', t.catalog));
     } catch (error) {
@@ -555,7 +586,11 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     if (panel === 'config') void configure();
     else {
       const names = [values.primary, values.second].filter(Boolean);
-      const label = ui(doc, 'span', names.map(model => bound.names?.get(model.id) ?? model.id).join(' + '));
+      const choices = bound.choices ?? advisorModelChoices(names, modelStore?.(), target.host);
+      const label = ui(doc, 'span', names.map(model => {
+        const choice = choices.get(model.id);
+        return choice?.provider === model.provider ? choice.text : model.id + ' · ' + model.provider;
+      }).join(' + '));
       label.title = names.map(model => model.provider + ' · ' + model.id).join('\n');
       subtitle.replaceChildren(glyph(doc, 'model'), label, glyph(doc, 'time'), t[values.mode]);
       ask.placeholder = t.question;

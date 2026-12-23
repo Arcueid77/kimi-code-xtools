@@ -7,6 +7,7 @@ import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 import { createAdvisorKap, modelCatalog, reviewAnswer, reviewerUsage } from '../src/advisor-kap.mjs';
 import { advisorSettings, checkpoint, preferences, reviewTargets, trigger, trackAdvisorPrompts } from '../src/advisor.mjs';
 import { createAdvisorEngine } from '../src/advisor-engine.mjs';
+import { advisorModelChoices } from '../src/advisor-panel.mjs';
 
 const model = { id: 'review', provider: 'p', effort: 'high', role: 'quality' };
 const second = { id: 'extra', provider: 'q', role: 'security' };
@@ -24,6 +25,42 @@ const receipt = (id = 'p1') => Response.json({ code: 0, data: { prompt_id: id, s
 const answer = { verdict: 'revise', text: 'check tests', usage: { total: 22 } };
 const error = reviewCode => ({ reviewCode });
 const signal = new AbortController().signal;
+
+test('advisor picker always shows the provider and distinguishes duplicate model and provider labels', () => {
+  const models = [
+    { id: 'unique', label: 'Only model', provider: 'managed:kimi-code' },
+    { id: 'a', label: 'Twin', provider: 'team-a' },
+    { id: 'b', label: 'Twin', provider: 'team-b' },
+    { id: 'c', label: 'Twin', provider: 'team-b' },
+    { id: 'd', label: 'Other', provider: 'direct' },
+    { id: 'e', label: 'Twin', provider: 'team-c' },
+  ];
+  const choices = advisorModelChoices(models, { providers: [
+    { id: 'team-a', displayName: 'Gateway' }, { id: 'team-b', displayName: 'Gateway' },
+    { id: 'team-c', displayName: 'team-a' },
+    { id: 'direct', displayName: ' Studio ', get baseUrl() { throw new Error('Unexpected config lookup'); } },
+  ] });
+  assert.equal(choices.get('unique').text, 'Only model · Kimi Code');
+  assert.equal(choices.get('a').source, 'team-a');
+  assert.equal(choices.get('b').text, 'Twin · b · team-b');
+  assert.equal(choices.get('c').text, 'Twin · c · team-b');
+  assert.equal(choices.get('d').text, 'Other · Studio');
+  assert.equal(choices.get('d').title, 'Other · Studio · direct · d');
+  assert.equal(choices.get('d').provider, 'direct');
+  assert.equal(choices.get('e').source, 'team-c');
+});
+
+test('advisor provider labels are scoped to the model host and fall back to the KAP ID', () => {
+  const models = [{ id: 'review', provider: 'p' }];
+  const store = { providers: [{ id: 'p', displayName: 'Local' }], activeHostId: 'host-a',
+    activeProviders: [{ id: 'p', displayName: 'Remote' }] };
+  const label = (registry, host) => advisorModelChoices(models, registry, host).get('review').text;
+  assert.equal(label(store), 'review · Local');
+  assert.equal(label(store, 'host-a'), 'review · Remote');
+  assert.equal(label(store, 'host-b'), 'review · p');
+  assert.equal(label(undefined), 'review · p');
+  assert.equal(label({ providers: [{ id: 'p', displayName: ' ' }] }), 'review · p');
+});
 
 test('advisor picker is visible by default on install and upgrade, preserving explicit opt-outs', () => {
   for (const profile of ['full', 'compatible', 'standard', 'custom']) {

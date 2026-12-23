@@ -1244,6 +1244,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       },
       start({ scope }) {
         const panel = mountAdvisors(window, app, { scope, language, context: advisorContext, hostTarget: advisorTarget,
+          modelStore: () => store('kimi.models'),
           onTracking: enabled => enabled ? observeLocalMetrics() : releaseLocalMetrics(),
           patches, origin: () => kapOrigin(window), portable: boot.portable, local: kap, remote: remote.requestAdvisor, schedule });
         advisors = panel;

@@ -298,6 +298,7 @@ async function exercise(manifest, boot) {
         { model: 'a', display_name: 'Twin', provider: 'alpha' },
         { model: 'b', display_name: 'Twin', provider: 'beta' },
         { model: 'c', display_name: 'Twin', provider: 'beta' },
+        { model: 'long', display_name: 'Long model label that will not fit in a compact picker', provider: 'alpha' },
       ] };
       if (path.endsWith(':btw')) return { agent_id: 'agent-1' };
       if (path.endsWith('/agent-1:close')) { closed++; return { closed: true }; }
@@ -317,6 +318,7 @@ async function exercise(manifest, boot) {
       ? { session, key: session || 'local', defaults: 'local', version: boot.desktopVersion } : undefined;
     const advisors = mountAdvisors(window, app, {
       scope, patches: createPatchManager(transport), language: () => document.documentElement.lang,
+      modelStore: () => ({ providers: [{ id: 'alpha', displayName: 'Studio A' }] }),
       onTracking: enabled => tracking.push(enabled),
       hostTarget, context: () => hostTarget(undefined, advisorSession),
       local: fixtureKap, origin: () => location.origin, schedule: () => queueMicrotask(advisors.paint),
@@ -339,6 +341,14 @@ async function exercise(manifest, boot) {
       const menu = form.querySelector('option[value="' + value + '"]').parentElement;
       menu.value = value;
       menu.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    function checkProvider(menu, source) {
+      if (!menu.selectedOptions[0].text.endsWith(' · ' + source)) throw new Error('Missing advisor provider in option');
+      if (!window.HTMLSelectedContentElement) return;
+      const label = menu.querySelector('selectedcontent .xtools-advisor-provider');
+      if (label?.textContent !== source || !label.clientWidth || label.getBoundingClientRect().right > menu.getBoundingClientRect().right + 1) {
+        throw new Error('Missing or clipped advisor provider after selection');
+      }
     }
     function checkOnDemand(form, language) {
       chooseAdvisorOption(form, 'smart');
@@ -364,6 +374,11 @@ async function exercise(manifest, boot) {
           (trigger.getBoundingClientRect().top >= 300 && form.closest('dialog').dataset.side !== 'above')) {
         throw new Error('Unexpected initial advisor selection for ' + language);
       }
+      chooseAdvisorOption(form, 'long');
+      checkProvider(model, 'Studio A');
+      if (!model.title.includes('alpha') || !form.querySelector('.xtools-advisor-consent').textContent.includes('Studio A')) {
+        throw new Error('Advisor provider display name and ID do not match');
+      }
       if (language === 'zh') {
         chooseAdvisorOption(form, 'review');
         checkOnDemand(form, language);
@@ -376,7 +391,8 @@ async function exercise(manifest, boot) {
     const choose = value => chooseAdvisorOption(config, value);
     choose('review');
     const picker = config.querySelector('select');
-    if (picker.selectedOptions[0].text !== 'Reviewer' || !picker.title.includes('managed:kimi-code') ||
+    checkProvider(picker, 'Kimi Code');
+    if (picker.selectedOptions[0].text !== 'Reviewer · Kimi Code' || !picker.title.includes('managed:kimi-code') ||
         !permission.parentElement.textContent.includes('Kimi Code') || !permission.parentElement.querySelector('small') ||
         config.querySelectorAll('label.xtools-advisor-row').length !== 2 ||
         new Set([...picker.options].map(o => o.text)).size !== picker.options.length ||
@@ -396,6 +412,7 @@ async function exercise(manifest, boot) {
     const extra = advanced.querySelector('option[value="b"]').parentElement;
     extra.value = 'b';
     extra.dispatchEvent(new Event('change', { bubbles: true }));
+    checkProvider(extra, 'beta');
     if (!permission.parentElement.textContent.includes('beta') || !advanced.querySelector('summary').textContent.includes('Two advisors')) {
       throw new Error('Hidden second provider');
     }
@@ -421,7 +438,7 @@ async function exercise(manifest, boot) {
     const advice = document.querySelector('.xtools-advisor-text');
     const input = document.querySelector('.xtools-advisor-dialog[open] .xtools-advisor-input');
     if (!input?.querySelector('textarea') || !input.querySelector('button[hidden]') ||
-        !hiddenControls(input) || !document.querySelector('.xtools-advisor-models').textContent.includes('Reviewer')) {
+        !hiddenControls(input) || !document.querySelector('.xtools-advisor-models').textContent.includes('Reviewer · Kimi Code')) {
       throw new Error('Unexpected idle advisor controls or model label');
     }
     if (closed !== 1 || advice?.textContent !== 'Check <b>text</b>' || advice.childElementCount) {
@@ -432,6 +449,7 @@ async function exercise(manifest, boot) {
     input.closest('dialog').querySelector('header .xtools-workflow-actions button').click();
     await tick();
     const onDemand = document.querySelector('.xtools-advisor-dialog[open] form');
+    checkProvider(onDemand.querySelector('select'), 'Kimi Code');
     checkOnDemand(onDemand, 'en');
     const beforeInsert = kapCalls;
     onDemand.querySelector('.xtools-advisor-consent input').click();
