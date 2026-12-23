@@ -1,9 +1,9 @@
 # 更新记录
 
-## v1.4.0-beta.1
+## v1.4.0-beta.2
 
 - 远程主机行新增「展开全部项目会话」和「折叠全部项目会话」。操作只影响这台主机，本机和其他主机的展开状态保持不变。
-- Windows 安装版的 Stable 和 Beta 频道分别从同一 Pages 站点读取更新清单。API 限流期间仍可检查更新，安装包继续从 Release 下载并校验。[版本说明](docs/releases/v1.4.0-beta.1.md)
+- Windows 安装版的 Stable 和 Beta 频道分别从同一 Pages 站点读取更新清单。API 限流期间仍可检查更新，安装包继续从 Release 下载并校验。[版本说明](docs/releases/v1.4.0-beta.2.md)
 
 ## v1.3.2
 

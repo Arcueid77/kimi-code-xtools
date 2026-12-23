@@ -77,6 +77,16 @@ const windowsLauncher = [
   '',
 ].join('\r\n');
 
+export function launcherVersion(version) {
+  const parts = typeof version === 'string' && /^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$/.exec(version);
+  if (!parts) throw new Error('Invalid project version.');
+  // Keep the full release version in payload/package.json. Only the macOS
+  // bundle uses the numeric marketing version and Apple's short beta suffix.
+  const short = parts[1];
+  const beta = Number(parts[2]);
+  return { short, build: beta >= 1 && beta <= 255 ? short + 'b' + beta : short };
+}
+
 function plist(version, arch) {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -87,8 +97,8 @@ function plist(version, arch) {
     '<key>CFBundleExecutable</key><string>Kimi XTools</string>',
     '<key>CFBundleIdentifier</key><string>io.github.arcueid77.kimi-code-xtools</string>',
     '<key>CFBundlePackageType</key><string>APPL</string>',
-    '<key>CFBundleShortVersionString</key><string>' + version + '</string>',
-    '<key>CFBundleVersion</key><string>' + version + '</string>',
+    '<key>CFBundleShortVersionString</key><string>' + version.short + '</string>',
+    '<key>CFBundleVersion</key><string>' + version.build + '</string>',
     '<key>LSArchitecturePriority</key><array><string>' + (arch === 'x64' ? 'x86_64' : 'arm64') + '</string></array>',
     '<key>LSMinimumSystemVersion</key><string>13.0</string>',
     '<key>LSUIElement</key><true/>',
@@ -112,8 +122,7 @@ export async function packageRuntime({ archive, output, platform = process.platf
   const destination = resolve(output);
   await mkdir(destination, { recursive: true });
   const work = await mkdtemp(join(destination, 'runtime-build-'));
-  const version = JSON.parse(await readFile(join(project, 'package.json'), 'utf8')).version;
-  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid project version.');
+  const version = launcherVersion(JSON.parse(await readFile(join(project, 'package.json'), 'utf8')).version);
   const mac = platform === 'darwin';
   const app = join(work, mac ? 'Kimi XTools.app' : 'Kimi XTools');
   const content = mac ? join(app, 'Contents', 'Resources') : app;

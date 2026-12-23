@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { WebSocketServer } from 'ws';
 import { buildRuntime } from '../scripts/build-runtime.mjs';
+import { launcherVersion } from '../scripts/package-runtime.mjs';
 import { connectCdp, createRuntimeAttachment, isRendererTarget, localDebuggerAddress } from '../scripts/runtime-cdp.mjs';
 import { desktopEntry, launchRuntime } from '../scripts/runtime-launcher.mjs';
 import { discoverKimi, linuxDebugSockets, verifyPortableEntry, windowsListenerIdentity } from '../scripts/runtime-platform.mjs';
@@ -14,6 +15,16 @@ import { startControlHost } from '../scripts/control-host.mjs';
 import { setSafeMode, isSafeMode } from '../scripts/feature-settings.mjs';
 import { createLocalClient, readSafetyMarker } from '../src/local-control.mjs';
 import { installRuntime } from '../src/runtime-bootstrap.mjs';
+
+test('launcher packaging accepts Stable and Beta project versions and formats macOS bundle metadata', () => {
+  assert.deepEqual(launcherVersion('1.3.2'), { short: '1.3.2', build: '1.3.2' });
+  assert.deepEqual(launcherVersion('1.4.0-beta.2'), { short: '1.4.0', build: '1.4.0b2' });
+  assert.equal(launcherVersion('1.4.0-beta.255').build, '1.4.0b255');
+  assert.equal(launcherVersion('1.4.0-beta.256').build, '1.4.0');
+  for (const tag of [undefined, 'v1.4.0', '1.4', '1.4.0-rc.1', '1.4.0-beta', '1.4.0-beta.2x']) {
+    assert.throws(() => launcherVersion(tag), /Invalid project version/);
+  }
+});
 
 async function fixture(t) {
   const parent = await realpath(tmpdir());
