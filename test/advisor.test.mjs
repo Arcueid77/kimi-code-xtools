@@ -438,6 +438,52 @@ test('a request for advice returns even an OK answer only with automatic feedbac
   }
 });
 
+test('a failed submission can retry the same prompt ID, concurrent receipts start one review at most', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { engine, reviews, calls, setTurn } = setup(t, { mode: 'smart', forward: false });
+  setTurn(turn('p1', '[[XT_ADVISOR]] Review the proposed check?'));
+  for (const bad of [null, Response.json({}, { status: 400 }), receipt('other')]) {
+    await engine.submitted('p1', bad);
+    assert.equal(engine.watching, false);
+  }
+  await Promise.all([engine.submitted('p1', receipt()), engine.submitted('p1', receipt())]);
+  assert.equal(engine.watching, true);
+  t.mock.timers.tick(321);
+  await setImmediate();
+  assert.equal(reviews.length, 1);
+  await engine.submitted('p1', receipt());
+  t.mock.timers.tick(500);
+  await setImmediate();
+  assert.equal(reviews.length, 1);
+  assert.equal(calls.length, 0);
+});
+
+test('an inactive or compacted guide cannot authorize a model question, manual review remains available', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let effective = false;
+  let reviews = 0;
+  const settings = preferences({ primary: model, mode: 'smart', autoInstructions: true });
+  const kap = {
+    latest: async () => turn('p2', '[[XT_ADVISOR]] Can you verify?'),
+    catalog: async () => catalog, review: async () => { reviews++; return answer; },
+  };
+  const engine = createAdvisorEngine({ kap, active: () => true, preferences: () => settings, language: () => 'en',
+    changed() {}, instructionsActive: () => effective });
+  t.after(() => engine.dispose());
+  await engine.submitted('p1', receipt('p1'));
+  assert.equal(engine.watching, false);
+  effective = true;
+  await engine.submitted('p2', receipt('p2'));
+  assert.equal(engine.watching, true);
+  effective = false;
+  t.mock.timers.tick(321);
+  await setImmediate();
+  assert.equal(reviews, 0);
+  assert.equal(engine.watching, false);
+  await engine.consult();
+  assert.equal(reviews, 1);
+});
+
 test('automatic finish consumes a confirmed local submission once, never a replay or a late receipt after cancellation', async t => {
   const { engine, calls, reviews } = setup(t, { second, calls: 2 });
   const ended = JSON.stringify({ session_id: 's', agent_id: 'main', payload: { type: 'turn.ended', turn: turn() } });

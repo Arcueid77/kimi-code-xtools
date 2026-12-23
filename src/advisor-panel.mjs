@@ -20,9 +20,12 @@ const copy = {
     tokens: '每轮 Token 软上限', timeout: '单次超时（秒）', running: '正在咨询顾问', cancel: '停止审阅',
     bounds: '每位顾问单独计次。Token 上限为 0 时不限量，超限或缺少用量后停止后续咨询，已发出的请求仍可能产生费用。',
     smartHelp: '仅在执行模型主动提问时咨询。发送说明后，上下文压缩时会随下一条消息补充一次。',
-    hostHelp: '仅在执行模型主动提问时咨询。新会话首条消息和压缩后的下一条消息会附带说明，发送前可取消。',
+    hostHelp: '仅在执行模型主动提问时咨询。新会话和已有会话缺少说明时，随下一条消息附带一次。压缩后会补充，发送前可取消。',
     first: '首条消息将附带顾问说明', next: '下一条消息将附带顾问说明', restoreGuide: '上下文已压缩，下条消息将补充顾问说明',
     omit: '取消附带顾问说明', preview: '查看顾问说明',
+    pending: '顾问说明待发送', checking: '正在核对顾问说明', active: '按需顾问已生效', sendingGuide: '正在发送顾问说明',
+    missing: '顾问说明尚未发送', omitted: '已取消自动附带，可手动插入说明', uncertain: '顾问说明送达未确认',
+    retryGuide: '说明发送失败，下条消息将重试', resend: '下条消息补发', queued: '顾问说明已排队',
     saveInsert: '保存并插入说明', waiting: '等待执行模型提问',
     timerHelp: n => '每 ' + n + ' 秒审阅一次。', stepsHelp: n => '每 ' + n + ' 步审阅一次。',
     auto: '自动回传建议，可能额外开启一轮付费执行',
@@ -57,10 +60,14 @@ const copy = {
     tokens: 'Soft token limit per turn', timeout: 'Timeout in seconds', running: 'Consulting advisor', cancel: 'Stop review',
     bounds: 'Each advisor counts separately. Zero disables the token limit. Reaching the limit or missing usage blocks further calls. In-flight requests may still cost tokens.',
     smartHelp: 'Only the execution model can request a review. Once sent, instructions are restored with your next message after compaction.',
-    hostHelp: 'Only the execution model can request a review. Instructions accompany the first message of new chats and the next one after compaction. You can cancel before sending.',
+    hostHelp: 'Only the execution model can request a review. New and existing chats include missing instructions once with your next message, including after compaction. You can cancel before sending.',
     first: 'Advisor instructions will accompany your first message', next: 'Advisor instructions will accompany your next message',
     restoreGuide: 'Context compacted. Your next message will restore advisor instructions.',
     omit: 'Cancel advisor instructions', preview: 'Preview advisor instructions',
+    pending: 'Advisor instructions pending', checking: 'Checking advisor instructions', active: 'On-demand advisor active',
+    sendingGuide: 'Sending advisor instructions', missing: 'Advisor instructions not yet sent',
+    omitted: 'Automatic instructions cancelled. You can insert them manually.', uncertain: 'Advisor instruction delivery unconfirmed',
+    retryGuide: 'Instructions were not sent. Your next message will retry.', resend: 'Include with next message', queued: 'Advisor instructions queued',
     saveInsert: 'Save and insert instructions', waiting: 'Waiting for the model to ask',
     timerHelp: n => 'Review every ' + n + ' seconds.', stepsHelp: n => 'Review every ' + n + ' steps.',
     auto: 'Send advice back automatically. This may start another billable turn.',
@@ -335,10 +342,10 @@ function renderForm(window, box, context, data, t, apply) {
 export function mountAdvisors(window, app, { scope, language, context, hostTarget, modelStore, patches, origin, portable, local, remote, schedule, onTracking }) {
   const doc = window.document;
   const settings = advisorSettings(window.localStorage, portable);
-  const guides = createAdvisorInstructions({ storage: window.sessionStorage, key: settings.key + '.instructions',
+  const guides = createAdvisorInstructions({ storage: window.localStorage, legacyStorage: window.sessionStorage, key: settings.instructionsKey,
     copy, language, changed: schedule, resolve(session) {
       const target = hostTarget(remoteIdOrigin(session)?.host, session);
-      if (target && settings.read(target.key, target.defaults).autoInstructions) return target;
+      if (target && settings.read(target.key, target.defaults).mode === 'smart') return target;
     } });
   const dialog = ui(doc, 'dialog', '', 'xtools-prompt-dialog xtools-advisor-dialog');
   dialog.id = 'xtools-advisor-dialog';
@@ -439,27 +446,31 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
           settings.read(target.key, target.defaults).autoInstructions) guides.arm(target);
     };
   }
-  function current(session) {
+  function current(session, activate = false) {
     if (scope.signal.aborted) return;
     const target = context();
     if (!target || target.session !== session) return;
     const options = settings.read(target.key, target.defaults);
-    if (options.primary) return { target, options };
+    if (activate && options.autoInstructions && bound?.target.key !== target.key) bind(target);
+    if (options.primary) return { target, options, checking: bound?.target.key === target.key && bound.checking };
   }
   // A visible picker alone must not inspect the user's outgoing prompts.
   function updateTracking() {
     const enabled = !scope.signal.aborted && (Boolean(bound?.settings.primary) || settings.hasInstructions());
     if (enabled === Boolean(stopTracking)) return;
     if (enabled) {
-      stopTracking = trackAdvisorPrompts(patches, origin, (session, prompt, response) => {
+      stopTracking = trackAdvisorPrompts(patches, origin, (session, prompt, response, owner) => {
         const target = current(session)?.target;
-        if (!target) return;
+        if (!target || target.key !== owner?.target.key) return;
         if (bound?.target.key !== target.key) bind(target);
         if (bound?.settings.primary) void bound.engine.submitted(prompt, response);
       }, {
-        beginCreation, active: current,
+        beginCreation, active: session => current(session, true),
         prepare({ target, options }, prompt, body) {
-          if (options.autoInstructions) return guides.prepare(target, prompt, body);
+          if (options.mode !== 'smart') return;
+          // A prompt can precede the next paint, especially when changing chats.
+          if (options.autoInstructions) guides.arm(target, 'next');
+          return guides.prepare(target, prompt, body, options.autoInstructions);
         },
       });
     } else {
@@ -470,6 +481,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   }
   function detach() {
     close();
+    bound?.read?.abort();
     if (bound) void bound.engine.dispose();
     bound = undefined;
     updateTracking();
@@ -490,8 +502,27 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     bySession.set(key, state);
     if (bySession.size > 10) bySession.delete(bySession.keys().next().value);
     const engine = createAdvisorEngine({ kap, active: valid, language, changed: schedule, ...state,
+      instructionsActive(turn) {
+        if (turn && guides.status(target) === 'queued') guides.reconcile(target, [turn]);
+        return guides.status(target) === 'active';
+      },
       preferences: () => bound.settings });
     bound = { target, valid, settings: options, engine, kap };
+    if (options.autoInstructions) {
+      guides.arm(target, 'next');
+      if (session && guides.pending(target) !== 'first' && ['active', 'pending', 'queued', 'uncertain'].includes(guides.status(target))) {
+        const current = bound;
+        current.read = new AbortController();
+        const signal = AbortSignal.any([current.read.signal, AbortSignal.timeout(1500)]);
+        current.checking = guides.check(target, async () => {
+          const turns = await kap.recent(signal);
+          if (!signal.aborted && valid()) return turns;
+        }).finally(() => {
+          current.checking = undefined;
+          if (valid()) schedule();
+        });
+      }
+    }
     updateTracking();
   }
   function save(value, remember, withInstructions = false) {
@@ -500,11 +531,11 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     try {
       settings.write(target.key, value, remember ? target.defaults : undefined);
       engine.cancel();
-      if (target.session && !value?.autoInstructions) guides.cancel(target);
-      if (target.session && value?.autoInstructions && remember && bound.settings.mode !== 'smart') guides.arm(target, 'next');
+      bound.read?.abort();
+      if (value?.autoInstructions) guides.arm(target, 'next', true);
       bound.settings = settings.read(target.key, target.defaults);
       updateTracking();
-      if (withInstructions) insert();
+      if (withInstructions && guides.status(target) !== 'active') insert();
       else {
         const editor = fromComposer && mainEditor();
         close();
@@ -557,7 +588,11 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       range.selectNodeContents(editor); range.collapse(false);
       const selection = doc.getSelection();
       selection.removeAllRanges(); selection.addRange(range);
-      if (insertPlainText(editor, (editor.textContent.trim() ? '\n' : '') + text)) return;
+      if (insertPlainText(editor, (editor.textContent.trim() ? '\n' : '') + text)) {
+        // A user may edit or remove the visible instructions before sending.
+        if (guides.status(bound.target) !== 'active') guides.manual(bound.target);
+        return;
+      }
     }
     show('results');
     notice.after(ui(doc, 'p', text, 'xtools-advisor-text'));
@@ -670,12 +705,28 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       records.append(item);
     }
   }
+  function advisorState() {
+    if (!bound) return 'unavailable';
+    if (!bound.settings.primary) return 'off';
+    if (bound.engine.busy) return 'consulting';
+    if (bound.settings.mode !== 'smart') return 'configured';
+    if (bound.checking) return 'checking';
+    return guides.status(bound.target);
+  }
+  function stateLabel(state, t) {
+    if (state === 'configured') return t[bound.settings.mode];
+    if (state === 'consulting') return t.running;
+    if (state === 'skipped') return t.omitted;
+    if (state === 'sending') return t.sendingGuide;
+    return t[state];
+  }
   function renderStatus(engine) {
     const t = tr();
     const time = engine.busy ? ' · ' + Math.floor((Date.now() - engine.started) / 1000) + ' ' + t.elapsed : '';
     const status = engine.busy ? 'running' : note ?? engine.notice;
     const spent = engine.spent;
-    const message = [status ? errorLabel(status) + time : engine.watching && waiting(), panel === 'results' && spent &&
+    const smart = panel === 'results' && bound.settings.mode === 'smart';
+    const message = [status ? errorLabel(status) + time : smart ? stateLabel(advisorState(), t) : engine.watching && waiting(), panel === 'results' && spent &&
       t.used + ' ' + spent.calls + '/' + bound.settings.calls + ' · ' + (spent.unknown ? t.usage : spent.tokens.toLocaleString() + ' Token')].filter(Boolean).join('   /   ');
     if (notice.textContent !== message) notice.textContent = message;
     if (panel === 'results') {
@@ -693,13 +744,16 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   let observed;
   scope.own(() => resize?.disconnect());
   scope.listen(window, 'storage', event => {
+    if (event.key === settings.instructionsKey) guides.sync();
     if (event.key === null || event.key === settings.key) { detach(); schedule(); }
   });
   scope.interval(window, () => { if (bound?.engine.busy && dialog.open) renderStatus(bound.engine); }, 1000);
   scope.own(() => { detach(); bySession.clear(); });
 
   function paintGuide(composer, target, config, t) {
-    const pending = config?.autoInstructions && composer && guides.pending(target);
+    const state = advisorState();
+    const pending = config?.autoInstructions && composer &&
+      (guides.pending(target) || (state === 'uncertain' && 'uncertain'));
     if (!pending) {
       guideKey = undefined;
       guide.remove();
@@ -709,7 +763,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     if (guideKey !== key) {
       guideKey = key;
       const details = ui(doc, 'details');
-      const summary = ui(doc, 'summary', pending === 'restore' ? t.restoreGuide : t[pending]);
+      const summary = ui(doc, 'summary', pending === 'restore' ? t.restoreGuide : pending === 'retry' ? t.retryGuide : t[pending]);
       summary.title = t.preview;
       details.append(summary, ui(doc, 'p', t.ask));
       const omit = button(doc, '', () => {
@@ -723,6 +777,12 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       omit.title = t.omit;
       omit.setAttribute('aria-label', t.omit);
       guide.replaceChildren(details, omit);
+      if (pending === 'uncertain') {
+        const retry = button(doc, t.resend, () => {
+          if (bound?.valid() && bound.target.key === target.key) guides.arm(target, 'retry');
+        });
+        guide.insertBefore(retry, omit);
+      }
     }
     if (guide.parentNode !== composer) composer.prepend(guide);
   }
@@ -741,11 +801,14 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     else if (picker) {
       if (slot.nextElementSibling !== entry) slot.after(entry);
     } else if (slot.previousElementSibling !== entry) slot.before(entry);
-    const status = config?.primary ? config.primary.id + ' · ' + t[config.mode] : t.off;
+    const state = advisorState();
+    const status = [config?.primary?.id, config?.mode === 'smart' && t.smart, stateLabel(state, t)];
     entry.disabled = !bound;
-    entry.title = [t.title, bound ? status : t.host, engine?.watching && waiting()].filter(Boolean).join(' · ');
+    entry.title = [t.title, ...(bound ? status : [t.host]), engine?.watching && state === 'active' && waiting()].filter(Boolean).join(' · ');
     entry.setAttribute('aria-label', entry.title);
-    entry.dataset.enabled = String(Boolean(config?.primary));
+    entry.dataset.state = state;
+    entry.dataset.enabled = String(Boolean(config?.primary && (config.mode !== 'smart' ||
+      (!bound.checking && guides.status(target) === 'active'))));
     entry.dataset.busy = String(Boolean(engine?.busy));
     const name = entry.lastElementChild;
     if (name.textContent !== t.title) name.textContent = t.title;
@@ -788,13 +851,14 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     }
   }
   return {
-    paint, beginCreation, reset() { detach(); bySession.clear(); guides.reset(); }, get busy() { return bound?.engine.busy; },
+    paint, beginCreation, reset() { detach(); bySession.clear(); guides.disconnect(); }, get busy() { return bound?.engine.busy; },
     open() { paint(); if (!bound) return false; show('config', false); return true; },
     get pickerReady() { return entry.isConnected && !entry.disabled; },
     get pickerEvidence() {
       if (!entry.isConnected) return 'awaiting-composer';
       if (entry.disabled) return 'advisor-host-unavailable';
-      return bound?.settings.primary ? 'advisor-selected' : 'picker-no-advisor';
+      if (!bound?.settings.primary) return 'picker-no-advisor';
+      return bound.settings.mode === 'smart' ? 'advisor-' + advisorState() : 'advisor-selected';
     },
     get tracking() { return Boolean(stopTracking); },
     observe(raw) {

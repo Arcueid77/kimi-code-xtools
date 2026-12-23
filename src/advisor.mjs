@@ -42,7 +42,7 @@ export function advisorSettings(storage, portable) {
     } catch { return []; }
   }
   return {
-    key,
+    key, instructionsKey: key + '.instructions',
     hasInstructions() { return list().some(x => preferences(x.settings).autoInstructions); },
     read(id, defaults) {
       const entries = list();
@@ -217,20 +217,40 @@ export function trackAdvisorPrompts(patches, origin, onPrompt, { beginCreation, 
       const json = typeof init?.body === 'string';
       const submitted = json ? submission(init.body) : input?.clone?.().text().then(submission);
       if (!submitted) return next();
-      const change = json && !target.steer && submitted.body.delivery !== 'steer' &&
-        prepare?.(owner, submitted.prompt, submitted.body);
-      const response = change?.body ? next(input, { ...init, body: JSON.stringify(change.body) }) : next();
-      // Take the clone before the caller consumes the native response.
-      const receipt = Promise.resolve(response).then(result => result.clone()).catch(() => null);
-      if (change?.accepted) void receipt.then(async result => {
-        if (!result?.ok) return;
-        const { code, data } = await result.clone().json();
-        if (code === 0 && data?.prompt_id === change.prompt && ['running', 'queued'].includes(data.status)) change.accepted();
-      }).catch(() => {});
-      void Promise.resolve(submitted).then(value => {
-        if (value) onPrompt(target.session, value.prompt, receipt);
-      }).catch(() => {});
-      return response;
+      const eligible = json && !target.steer && submitted.body.delivery !== 'steer';
+      function send(current) {
+        const change = eligible && prepare?.(current, submitted.prompt, submitted.body);
+        let response;
+        try { response = change?.body ? next(input, { ...init, body: JSON.stringify(change.body) }) : next(); }
+        catch (error) { change?.failed?.(false); throw error; }
+        if (change?.replay) return response;
+        // Clone before the native caller consumes the response. Commit the guide
+        // before the engine decides whether this prompt can be watched.
+        const receipt = Promise.resolve(response).then(result => result.clone()).catch(() => null).then(async result => {
+          if (!change?.accepted) return result;
+          try {
+            if (!result?.ok) {
+              change.failed?.(result?.status >= 400 && result.status < 500 && ![408, 499].includes(result.status));
+            } else {
+              const { code, data } = await result.clone().json();
+              if (code === 0 && data?.prompt_id === change.prompt && ['running', 'queued'].includes(data.status)) change.accepted(data.status);
+              else change.failed?.((typeof code === 'number' && code !== 0) || (data?.prompt_id === change.prompt &&
+                ['failed', 'rejected', 'cancelled'].includes(data.status)));
+            }
+          } catch { change.failed?.(false); }
+          return result;
+        });
+        void Promise.resolve(submitted).then(value => {
+          if (value) return onPrompt(target.session, value.prompt, receipt, current);
+        }).catch(() => {});
+        return response;
+      }
+      if (!eligible || !owner?.checking) return send(owner);
+      return owner.checking.then(() => {
+        const current = active(target.session);
+        if (!current || current.target.key !== owner.target.key || init.signal?.aborted) return next();
+        return send(current);
+      });
     },
   });
 }

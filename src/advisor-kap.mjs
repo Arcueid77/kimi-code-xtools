@@ -96,6 +96,11 @@ export function createAdvisorKap({ session, host, local, remote, version, uuid =
       if (!Array.isArray(data?.turns)) throw reviewError('unsupported');
       return data.turns.at(-1);
     },
+    async recent(signal) {
+      // One bounded main-chat page when resuming, never traverse older pages or side agents.
+      const data = await request(prefix + '/agents/main/turns?page_size=12', { signal });
+      return data?.turns;
+    },
     async review(target, prompt, signal) {
       signal.throwIfAborted();
       // Let a short, bounded create finish even if cancelled so a late agent ID

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { createPatchManager } from '../src/patch-manager.mjs';
 import { remoteHost, remoteId, tagRemote } from '../src/remote-identity.mjs';
-import { preferences, trackAdvisorPrompts } from '../src/advisor.mjs';
+import { advisorSettings, preferences, trackAdvisorPrompts } from '../src/advisor.mjs';
 import { createAdvisorInstructions } from '../src/advisor-instructions.mjs';
 
 const origin = 'http://127.0.0.1:3141';
@@ -38,7 +38,7 @@ function fixture(t) {
   } };
   const patches = createPatchManager(win);
   const dispose = trackAdvisorPrompts(patches, () => origin, async (session, prompt, receipt) => {
-    state.seen.push([session, prompt, (await (await receipt).json()).code]);
+    state.seen.push([session, prompt, (await (await receipt)?.json())?.code]);
   }, {
     beginCreation(host) {
       const defaults = state.target.defaults;
@@ -76,12 +76,13 @@ test('guide attachment requires a newly authorized smart preference', () => {
   }
 });
 
-test('only an actual creation unlocks the first message, preserving metadata and attachments over retries', async t => {
+test('the new-chat path waits for creation and preserves metadata and attachments over retries', async t => {
   const s = fixture(t);
   assert.deepEqual(await s.prompt('old'), body);
   await s.create();
   assert.equal(s.guide.pending(first), 'first');
   const sent = await s.prompt('p1');
+  await setImmediate();
   assert.deepEqual(sent, { ...body, content: [...body.content, { type: 'text', text: '\n\n' + copy.en.ask }] });
   s.language = 'zh';
   assert.deepEqual(await s.prompt('p1'), sent);
@@ -89,7 +90,7 @@ test('only an actual creation unlocks the first message, preserving metadata and
   assert.deepEqual(await s.prompt('p3'), body);
   await setImmediate();
   assert.equal(s.calls.length, 6);
-  assert.equal(s.seen.length, 5);
+  assert.equal(s.seen.length, 4); // A confirmed duplicate PUT must not re-arm the engine.
   assert.equal(s.guide.pending(first), undefined);
   assert.doesNotMatch(s.snapshot(), /private|executor|file-1|XT_ADVISOR/);
 });
@@ -217,4 +218,211 @@ test('compaction racing a background chat receipt waits for confirmation and bel
   s.target = first;
   s.result = undefined;
   assert.equal((await s.prompt('p2')).content.length, 3);
+});
+
+test('existing chats inherit the guide independently, with scoped receipts and persistent cancellation', async t => {
+  const s = fixture(t);
+  const saved = new Map();
+  const settings = advisorSettings({ getItem: k => saved.get(k), setItem: (k,v) => saved.set(k,v) });
+  const host = first.defaults;
+  const smart = { primary: { id: 'model', provider: 'provider' }, mode: 'smart', autoInstructions: true };
+  settings.write(host, smart);
+  settings.write('excluded', null);
+  const open = session => {
+    s.target = { ...first, session };
+    if (settings.read(session, host).autoInstructions) s.guide.arm(s.target, 'next');
+    return s.guide.status(s.target);
+  };
+  assert.equal(open('s'), 'pending');
+  assert.equal((await s.prompt('continue')).content.length, 3);
+  await setImmediate();
+  assert.equal(open('s'), 'active');
+  assert.equal(open('excluded'), 'missing');
+  assert.equal(open('other'), 'pending');
+  s.guide.cancel(s.target);
+  s.guide.disconnect();
+  s.reload();
+  assert.equal(open('other'), 'skipped');
+  assert.deepEqual(await s.send('/sessions/other/prompts/not-now'), body);
+  assert.equal(open('s'), 'active');
+  assert.deepEqual(await s.prompt('again'), body);
+  assert.equal(s.guide.status({ ...first, defaults: 'other-account/space/local' }), 'missing');
+  assert.equal(s.guide.status({ ...first, defaults: 'account/other-space/local' }), 'missing');
+  assert.equal(s.guide.status({ ...first, defaults: 'account/space/remote' }), 'missing');
+  assert.equal(s.calls.length, 3);
+});
+
+test('ineligible main messages do not consume an existing-chat guide, even before a duplicate PUT', async t => {
+  const s = fixture(t);
+  s.guide.arm(first, 'next');
+  for (const data of [{ goal_control: 'pause' }, { goal_objective: 'stop' },
+    { content: [body.content[1]] }, { content: [{ type: 'text', text: 'Explain [[XT_ADVISOR]]' }] },
+    { agent_id: 'sub' }, { delivery: 'steer' }, { metadata: { 'xtools.advisor': true } }]) {
+    const request = { ...body, ...data };
+    assert.deepEqual(await s.prompt('skip', request), request);
+    assert.equal(s.guide.pending(first), 'next');
+  }
+  const explicit = { ...body, content: [{ type: 'text', text: copy.zh.ask }] };
+  assert.deepEqual(await s.prompt('manual', explicit), explicit);
+  await setImmediate();
+  assert.equal(s.guide.status(first), 'active');
+  assert.deepEqual(await s.prompt('later'), body);
+});
+
+test('a rejected guide is retried once on the same or a new ID and is not active until acknowledged', async t => {
+  for (const next of ['rejected', 'different', 'failed']) {
+    const s = fixture(t);
+    s.guide.arm(first, 'next');
+    s.result = () => next === 'different' ? Response.json({ code: 40401 }) : next === 'failed' ?
+      Response.json({ code: 0, data: { prompt_id: 'rejected', status: 'failed' } }) : Response.json({}, { status: 400 });
+    const sent = await s.prompt('rejected');
+    await setImmediate();
+    assert.equal(s.guide.status(first), 'pending');
+    assert.equal(s.guide.pending(first), 'retry');
+    s.reload();
+    s.language = 'zh';
+    s.result = undefined;
+    const retried = await s.prompt(next);
+    if (next === 'rejected') assert.deepEqual(retried, sent);
+    else assert.ok(retried.content.at(-1).text.includes(copy.zh.ask));
+    await setImmediate();
+    assert.equal(s.guide.status(first), 'active');
+    assert.deepEqual(await s.prompt('later'), body);
+  }
+});
+
+test('lost delivery stays uncertain across reload until a matching retry or explicit re-arm', async t => {
+  const s = fixture(t);
+  s.guide.arm(first, 'next');
+  s.result = () => Promise.reject(new Error('connection lost'));
+  await assert.rejects(s.prompt('unknown'), /connection lost/);
+  await setImmediate();
+  assert.equal(s.calls.length, 1);
+  assert.equal(s.guide.status(first), 'uncertain');
+  s.reload();
+  s.guide.arm(first, 'next');
+  s.result = undefined;
+  assert.deepEqual(await s.prompt('unrelated'), body);
+  assert.equal(s.guide.status(first), 'uncertain');
+  assert.deepEqual(await s.prompt('unknown'), s.calls[0].request);
+  await setImmediate();
+  assert.equal(s.guide.status(first), 'active');
+  s.guide.observe(frame());
+  s.result = () => Response.json({ code: 0, data: { status: 'running', prompt_id: 'wrong' } });
+  await s.prompt('restore');
+  await setImmediate();
+  assert.equal(s.guide.status(first), 'uncertain');
+  s.guide.arm(first, 'retry');
+  assert.equal(s.guide.pending(first), 'next');
+  s.result = undefined;
+  assert.equal((await s.prompt('resend')).content.length, 3);
+  await setImmediate();
+  assert.equal(s.guide.status(first), 'active');
+});
+
+test('queued guide waits for the main prompt and is not appended to later messages in the queue', async t => {
+  const s = fixture(t);
+  s.guide.arm(first, 'next');
+  s.result = () => Response.json({ code: 0, data: { prompt_id: 'q', status: 'queued' } });
+  await s.prompt('q');
+  await setImmediate();
+  assert.equal(s.guide.status(first), 'queued');
+  s.reload();
+  assert.deepEqual(await s.prompt('q2'), body);
+  const user = { type: 'user_message', prompt_ids: ['q'], text: 'private draft' };
+  s.guide.observe(frame(user, { agent_id: 'side' }));
+  assert.equal(s.guide.status(first), 'queued');
+  s.guide.observe(frame(user, { type: 'item.started' }));
+  assert.equal(s.guide.status(first), 'active');
+  s.guide.observe(frame({}, { type: 'turns.removed', turn_ids: ['turn-1'] }));
+  assert.equal(s.guide.status(first), 'pending');
+});
+
+test('latest main history restores missed receipts and compaction in order without retaining text', async t => {
+  const s = fixture(t);
+  const user = { type: 'user_message', prompt_ids: ['one'], text: 'private draft\n' + copy.zh.ask };
+  const compact = JSON.parse(frame()).payload.item;
+  const history = (...items) => [{ turn_id: 'turn-1', items }];
+  s.guide.arm(first, 'next');
+  s.guide.reconcile(first, history({ type: 'assistant_message', text: copy.en.ask }));
+  assert.equal(s.guide.status(first), 'pending');
+  s.guide.observe(frame({}, { type: 'turns', turns: history(user, compact) }));
+  assert.equal(s.guide.pending(first), 'restore');
+  assert.equal((await s.prompt('restore')).content.length, 3);
+  await setImmediate();
+  s.reload();
+  const restored = { ...user, prompt_ids: ['restore'], text: 'private display text only' };
+  s.guide.reconcile(first, history(user, compact, restored));
+  assert.equal(s.guide.status(first), 'active');
+  s.guide.observe(frame());
+  assert.deepEqual(await s.prompt('ordinary'), body);
+  await s.guide.check(first, async () => history(restored, { ...compact, item_id: 'new' }));
+  assert.equal(s.guide.pending(first), 'restore');
+  assert.doesNotMatch(s.snapshot(), /private|XT_ADVISOR|summary/);
+  assert.equal(s.calls.length, 2);
+});
+
+test('an old history read cannot replace a new receipt or a cancellation', async t => {
+  const s = fixture(t);
+  s.guide.arm(first, 'next');
+  const reading = Promise.withResolvers();
+  const check = s.guide.check(first, () => reading.promise);
+  s.guide.cancel(first);
+  reading.resolve([{ turn_id: 't', items: [{ type: 'user_message', text: copy.en.ask }] }]);
+  await check;
+  assert.equal(s.guide.status(first), 'skipped');
+  s.guide.arm(first, 'next', true);
+  const later = Promise.withResolvers();
+  const checkAgain = s.guide.check(first, () => later.promise);
+  await s.prompt('new');
+  await setImmediate();
+  later.resolve([{ turn_id: 'old', items: [JSON.parse(frame()).payload.item] }]);
+  await checkAgain;
+  assert.equal(s.guide.status(first), 'active');
+});
+
+test('old window receipts migrate once, survive identity initialization and synchronize between windows', () => {
+  const kv = () => {
+    const data = new Map();
+    return { getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v), removeItem: k => data.delete(k) };
+  };
+  const storage = kv(), legacyStorage = kv();
+  const key = 'test.instructions';
+  legacyStorage.setItem(key, JSON.stringify([[JSON.stringify([first.defaults, first.session]),
+    { prompt: 'old', confirmed: true, locale: 'zh', events: [] }]]));
+  const create = () => createAdvisorInstructions({ storage, legacyStorage, key, copy, changed() {},
+    language: () => 'en', resolve: () => first });
+  const a = create();
+  assert.equal(legacyStorage.getItem(key), null);
+  a.disconnect();
+  a.arm(first, 'next');
+  assert.equal(a.status(first), 'active');
+  assert.equal(a.prepare(first, 'again', body), undefined);
+  const b = create();
+  b.observe(frame());
+  a.sync();
+  assert.equal(a.pending(first), 'restore');
+  a.cancel(first);
+  b.sync();
+  assert.equal(b.status(first), 'skipped');
+  b.observe(frame({ item_id: 'later' }));
+  assert.equal(create().status(first), 'skipped');
+  assert.doesNotMatch(storage.getItem(key), /private|XT_ADVISOR|file-1/);
+});
+
+test('a matching main history can resolve an uncertain write; stale snapshots cannot drop newer compaction', async t => {
+  const s = fixture(t);
+  s.guide.arm(first, 'next');
+  s.result = () => Response.json({}, { status: 504 });
+  await s.prompt('uncertain');
+  await setImmediate();
+  assert.equal(s.guide.status(first), 'uncertain');
+  const turn = { turn_id: 'turn-1', items: [{ type: 'user_message', prompt_ids: ['uncertain'], text: 'private display text' }] };
+  s.guide.reconcile(first, [turn]);
+  assert.equal(s.guide.status(first), 'active');
+  s.guide.observe(frame());
+  s.guide.reconcile(first, [turn]);
+  assert.equal(s.guide.pending(first), 'restore');
+  s.guide.reconcile(first, [turn, { turn_id: 'turn-2', items: [{ type: 'user_message', prompt_ids: ['manual'], text: copy.en.ask }] }]);
+  assert.equal(s.guide.status(first), 'active');
 });

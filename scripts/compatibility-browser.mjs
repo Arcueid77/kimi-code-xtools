@@ -281,17 +281,25 @@ async function exercise(manifest, boot) {
     await promptScope.dispose();
     if (openPrompts.isConnected || document.querySelector('.xtools-snippets')) throw new Error('Residual snippet UI');
     const submissions = [];
+    const recent = new Map();
     let newChat = 'new-chat';
     const transport = { fetch: async (url, init) => {
       if (url.endsWith('/sessions')) return Response.json({ code: 0, data: { id: newChat } });
       submissions.push(JSON.parse(init.body));
+      if (url.endsWith('/reject-once') && submissions.at(-1).content.length === 2 && !transport.rejected) {
+        transport.rejected = true;
+        return Response.json({ code: 40001 }, { status: 400 });
+      }
+      if (url.endsWith('/uncertain')) return Response.json({ code: 0, data: { prompt_id: 'different', status: 'running' } });
       return Response.json({ code: 0, data: { prompt_id: url.split('/').at(-1), status: 'running' } });
     } };
     const savedFetch = transport.fetch;
     let advisorPrompt, closed = 0, kapCalls = 0;
+    let asking;
     const tracking = [];
     const fixtureKap = async (path, options) => {
       kapCalls++;
+      if (path.endsWith('/agents/main/turns?page_size=12')) return { turns: recent.get(path.split('/')[2]) ?? [] };
       if (path === '/meta') return { capabilities: { agent_close: true } };
       if (path === '/models') return { items: [
         { model: 'review', display_name: 'Reviewer', provider: 'managed:kimi-code', support_efforts: ['high'] },
@@ -304,13 +312,15 @@ async function exercise(manifest, boot) {
       if (path.endsWith('/agent-1:close')) { closed++; return { closed: true }; }
       if (options.body?.agent_id === 'agent-1' && options.body.model === 'review') {
         advisorPrompt = options.body.prompt_id ?? path.split('/').at(-1);
+        if (asking) await asking.promise;
         return { prompt_id: advisorPrompt, status: 'running' };
       }
       if (!path.includes('/turns?')) throw new Error('Unexpected advisor write');
       const side = path.includes('/agent-1/');
       return { turns: [{ turn_id: 'one', status: 'ended', outcome: 'completed', items: [
-        { type: 'user_message', prompt_ids: [side ? advisorPrompt : 'primary'] },
-        { type: 'assistant_message', text: side ? 'XTOOLS_REVISE\nCheck <b>text</b>' : 'done' },
+        { type: 'user_message', prompt_ids: [side ? advisorPrompt : asking ? 'ask-only' : 'primary'] },
+        { type: 'assistant_message', item_id: 'answer', text: side ? 'XTOOLS_REVISE\nCheck <b>text</b>' :
+          asking ? '[[XT_ADVISOR]] Is there a missing case?' : 'done' },
       ] }] };
     };
     let hostReady = false, advisorSession = 'fixture';
@@ -512,8 +522,62 @@ async function exercise(manifest, boot) {
       return submitted.content.length;
     };
     composer.style.width = '298px';
-    landing();
     const guide = () => composer.querySelector('.xtools-advisor-guide');
+    const resume = async session => { advisorSession = session; advisors.paint(); await tick(); };
+    const checkState = (expected, enabled = false) => {
+      if (trigger.dataset.state !== expected || trigger.dataset.enabled !== String(enabled) ||
+          trigger.getAttribute('aria-label') !== trigger.title) {
+        throw new Error('Expected advisor ' + expected + ', found ' + trigger.dataset.state + ' / ' + trigger.dataset.enabled);
+      }
+    };
+    for (const [language, label] of [['zh', '顾问说明待发送'], ['en', 'instructions pending']]) {
+      document.documentElement.lang = language;
+      await resume('existing-a');
+      checkState('pending');
+      if (!trigger.title.includes(label) || !guide() || guide().scrollWidth > guide().clientWidth) throw new Error('Missing inherited state');
+    }
+    if (await send('continue') !== 2 || guide()) throw new Error('Missing inherited advisor instructions');
+    checkState('active', true);
+    if (!trigger.title.includes('On-demand advisor active') || await send('continue-again') !== 1) throw new Error('Repeated guide');
+    await resume('existing-b');
+    checkState('pending');
+    guide().querySelector('button').click();
+    await tick();
+    checkState('skipped');
+    await resume('existing-a');
+    checkState('active', true);
+    advisors.reset();
+    await resume('existing-a');
+    if (await send('after-reset') !== 1) throw new Error('Identity refresh discarded the delivery receipt');
+    await resume('existing-b');
+    checkState('skipped');
+    if (guide() || await send('cancelled') !== 1) throw new Error('Rearmed a cancelled guide');
+    await resume('existing-c');
+    if (await send('reject-once') !== 2) throw new Error('Missing initial attempt');
+    checkState('pending');
+    if (await send('reject-once') !== 2 || await send('after-retry') !== 1) throw new Error('Invalid advisor retry');
+    checkState('active', true);
+    await resume('existing-d');
+    await send('uncertain');
+    checkState('uncertain');
+    guide().querySelector('.xtools-workspace-button').click();
+    await tick();
+    checkState('pending');
+    if (await send('user-retry') !== 2) throw new Error('Explicit resend did not attach the guide');
+    const savedGuide = submissions.at(-1).content.at(-1).text;
+    const user = { type: 'user_message', prompt_ids: ['restored'], text: savedGuide };
+    recent.set('from-history', [{ turn_id: 'old', items: [user] }]);
+    advisorSession = 'from-history';
+    advisors.paint();
+    if (await send('immediate') !== 1) throw new Error('First message raced history recovery');
+    checkState('active', true);
+    await resume('existing-a');
+    recent.get('from-history')[0].items.push({ type: 'system', kind: 'compaction', item_id: 'missed' });
+    await resume('from-history');
+    checkState('pending');
+    if (!guide()?.innerText.includes('Context compacted') || await send('restored-once') !== 2 ||
+        await send('normal') !== 1 || closed !== 1) throw new Error('Resume after missed compaction failed');
+    landing();
     for (const [lang, label] of [['zh', '首条消息'], ['en', 'first message']]) {
       document.documentElement.lang = lang;
       advisors.paint();
@@ -542,6 +606,18 @@ async function exercise(manifest, boot) {
     if (await send('skip') !== 1 || draft.textContent !== 'Leave this draft alone' || closed !== 1) {
       throw new Error('Cancelled guide, draft or manual feedback mismatch');
     }
+    await resume('existing-a');
+    checkState('active', true);
+    const sentBefore = submissions.length;
+    asking = Promise.withResolvers();
+    await send('ask-only');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    checkState('consulting', true);
+    if (!trigger.title.includes('Consulting advisor')) throw new Error('Missing consulting status');
+    asking.resolve();
+    await new Promise(resolve => setTimeout(resolve, 400));
+    checkState('active', true);
+    if (closed !== 2 || submissions.length !== sentBefore + 1) throw new Error('Unexpected automatic consultation or feedback');
     await scope.dispose();
     if (document.querySelector('.xtools-advisor-trigger, .xtools-advisor-dialog, .xtools-advisor-strip') ||
         savedFetch !== transport.fetch) throw new Error('Residual advisor UI or hook');

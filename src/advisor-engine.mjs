@@ -9,7 +9,8 @@ function failure(error, signal) {
 
 // One live coordinator per active chat. All work, including approval to send
 // feedback, is bound to the original session and the last user prompt.
-export function createAdvisorEngine({ kap, active, preferences, language, changed, now = Date.now, history = [], ledger = {} }) {
+export function createAdvisorEngine({ kap, active, preferences, language, changed, instructionsActive = () => true,
+  now = Date.now, history = [], ledger = {} }) {
   let job;
   let watcher;
   let notice;
@@ -90,7 +91,7 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
   function consult(reason = 'manual', question = '', expected) {
     const settings = preferences();
     if (reason !== 'manual' && (settings.mode === 'smart' ? reason !== 'request' : reason !== settings.mode)) return;
-    if (reason === 'request' && (!expected?.request || !expected.question)) return;
+    if (reason === 'request' && (!expected?.request || !expected.question || !instructionsActive())) return;
     return run(async signal => {
       const [catalog, latest] = await Promise.all([kap.catalog(signal), kap.latest(signal)]);
       check(signal);
@@ -99,6 +100,7 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
       if (!point.running && !point.finished) throw reviewError('stale');
       if (expected && point.anchor !== expected.anchor) throw reviewError('stale');
       if (reason === 'request') {
+        if (!instructionsActive()) return;
         // The last message may have settled between item.ended and turn.ended.
         // Only the exact same question may survive that transition.
         if (point.request !== expected.request || point.question !== expected.question) throw reviewError('stale');
@@ -168,7 +170,8 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
       watch.turn = point.id;
       const settings = preferences();
       if (settings.mode === 'manual' || job) { endWatch(); return; }
-      if (settings.mode === 'smart' && !turn.items.findLast(item => item.type === 'user_message')?.prompt_ids?.includes(watch.prompt)) {
+      if (settings.mode === 'smart' && (!instructionsActive(turn) ||
+          !turn.items.findLast(item => item.type === 'user_message')?.prompt_ids?.includes(watch.prompt))) {
         endWatch(); return;
       }
       const reason = trigger(settings, point, watch, now());
@@ -207,17 +210,23 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
     },
     async submitted(prompt, response) {
       if (!valid() || !prompt || seenPrompts.has(prompt)) return;
-      seenPrompts.add(prompt);
-      if (seenPrompts.size > 128) seenPrompts.delete(seenPrompts.values().next().value);
-      cancel();
-      previousPrompt = prompt;
+      if (previousPrompt?.id !== prompt) {
+        cancel();
+        previousPrompt = { id: prompt };
+      }
+      const submission = previousPrompt;
       if (preferences().mode === 'manual' || !preferences().primary) return;
       try {
         const result = await response;
         if (!result?.ok) return;
         const { code, data } = await result.json();
-        if (!valid() || previousPrompt !== prompt || code !== 0 || data?.prompt_id !== prompt ||
+        if (!valid() || previousPrompt !== submission || seenPrompts.has(prompt) || code !== 0 || data?.prompt_id !== prompt ||
             !['running', 'queued'].includes(data.status)) return;
+        // Failed attempts must leave an idempotent retry eligible. Concurrent
+        // successes and late receipts after cancellation get only one watcher.
+        seenPrompts.add(prompt);
+        if (seenPrompts.size > 128) seenPrompts.delete(seenPrompts.values().next().value);
+        if (preferences().mode === 'smart' && data.status !== 'queued' && !instructionsActive()) return;
         const started = now();
         watcher = { prompt, started, last: started, steps: 0, controller: new AbortController() };
         notify();

@@ -619,6 +619,21 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
   cursor: pointer;
 }
 .xtools-advisor-trigger[data-enabled="true"] { color: var(--color-accent); }
+.xtools-advisor-trigger[data-state] { position: relative; }
+.xtools-advisor-trigger:is([data-state="pending"], [data-state="checking"], [data-state="sending"],
+  [data-state="queued"], [data-state="uncertain"], [data-state="consulting"])::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-end: 2px;
+  inline-size: 6px;
+  block-size: 6px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+}
+.xtools-advisor-trigger[data-state="consulting"]::after { background: var(--color-accent); border-color: var(--color-accent); }
+.xtools-advisor-trigger[data-state="uncertain"]::after { background: var(--color-warning, currentColor); }
 .xtools-advisor-trigger:disabled { opacity: 0.6; cursor: default; }
 .xtools-prompt-trigger:hover, .xtools-advisor-trigger:enabled:hover, .xtools-advisor-trigger[data-busy="true"] { background: var(--color-hover); }
 .xtools-prompt-trigger[aria-expanded="true"], .xtools-advisor-trigger[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent); }
@@ -648,6 +663,7 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
 .xtools-advisor-guide summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .xtools-advisor-guide p { margin: var(--space-2) 0 0; color: var(--color-text-muted); line-height: 1.5; }
 .xtools-advisor-guide .xtools-icon-button { flex-shrink: 0; align-self: flex-start; }
+.xtools-advisor-guide > .xtools-workspace-button { font-size: var(--text-xs); min-inline-size: 0; max-inline-size: 42%; white-space: normal; }
 .xtools-advisor-dialog {
   --advisor-line: color-mix(in srgb, var(--color-line) 60%, transparent);
   --advisor-gutter: var(--space-2);
