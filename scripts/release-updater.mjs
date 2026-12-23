@@ -46,6 +46,11 @@ const commitHash = /^[a-f0-9]{40}$/;
 const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 const platforms = ['windows-x64.zip', 'macos-arm64.zip', 'macos-x64.zip', 'linux-x64.tar.gz', 'linux-arm64.tar.gz'];
 
+export function releaseChannel(tag) {
+  if (typeof tag !== 'string' || !versionTag.test(tag)) return;
+  return betaTag.test(tag) ? 'beta' : 'stable';
+}
+
 function packageUrl(repository, tag) {
   return `https://github.com/${repository}/releases/download/${tag}/kimi-code-xtools-${tag}-windows-x64.zip`;
 }
@@ -57,6 +62,13 @@ function apiRepository({ repository }) {
   return `https://api.github.com/repos/${repository}`;
 }
 
+export function pagesManifestUrl(repository, channel) {
+  apiRepository({ repository });
+  const [owner, project] = repository.split('/');
+  if (!/^[a-z\d-]+$/i.test(owner) || !['stable', 'beta'].includes(channel)) throw new Error('Invalid Pages channel');
+  return `https://${owner.toLowerCase()}.github.io/${project}/updates/${channel}/update.json`;
+}
+
 const githubHeaders = { accept: 'application/vnd.github+json', 'user-agent': 'kimi-code-xtools-updater' };
 
 class GitHubRateLimitError extends Error {
@@ -66,7 +78,7 @@ class GitHubRateLimitError extends Error {
   }
 }
 
-async function githubRequest(url, fetcher, signal) {
+async function anonymousRequest(url, fetcher, signal) {
   const response = await fetcher(url, { headers: githubHeaders, redirect: 'error', signal });
   if (response.status !== 403 && response.status !== 429) return response;
   const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
@@ -78,6 +90,36 @@ async function githubRequest(url, fetcher, signal) {
   const future = [reset, retry].filter((time) => time > now && Number.isFinite(new Date(time).getTime()));
   await response.body?.cancel().catch(() => {});
   throw new GitHubRateLimitError(future.length ? Math.max(...future) : now + 60_000);
+}
+
+// Only used after static discovery failed, or for an old installer without
+// commit metadata. Never pass tokens as arguments or surface CLI output.
+async function githubRequest(url, { fetcher, retryAt, gh, onLimit }, signal) {
+  let failure;
+  if (retryAt > Date.now()) failure = new GitHubRateLimitError(retryAt);
+  else {
+    try {
+      const response = await anonymousRequest(url, fetcher, signal);
+      if (response.ok || response.status === 404) return response;
+      await response.body?.cancel().catch(() => {});
+    } catch (error) {
+      if (error instanceof GitHubRateLimitError) {
+        failure = error;
+        onLimit?.(error.retryAt);
+      }
+    }
+  }
+  if (gh) {
+    try {
+      const endpoint = new URL(url);
+      await gh('gh', ['auth', 'status', '--hostname', 'github.com'], { timeout: 3_000 });
+      const { stdout } = await gh('gh', ['api', '--hostname', 'github.com', endpoint.pathname + endpoint.search],
+        { timeout: 10_000 });
+      return Response.json(JSON.parse(stdout));
+    } catch { /* Missing or unavailable login. Keep the original quota deadline. */ }
+  }
+  if (failure) throw failure;
+  return new Response(null, { status: 503 });
 }
 
 function formalRelease(value, repository) {
@@ -95,14 +137,19 @@ function formalRelease(value, repository) {
   return release;
 }
 
-async function legacyRelease(repository, repo, fetcher, signal) {
-  try {
-    const response = await githubRequest(`${repo}/releases/latest`, fetcher, signal);
-    if (response.ok) return formalRelease(await response.json(), repository);
-    if (response.status === 404 && (await githubRequest(repo, fetcher, signal)).ok) return null;
-  } catch (error) {
-    if (error instanceof GitHubRateLimitError) throw error;
+async function legacyRelease(repository, repo, options) {
+  const signal = AbortSignal.timeout(15_000);
+  const response = await githubRequest(`${repo}/releases/latest`, options, signal);
+  if (response.ok) {
+    const record = await response.json();
+    const release = formalRelease(record, repository);
+    if (release && betaTag.test(release.tag)) throw new Error('stable-manifest-beta');
+    if (release && record.assets?.some(asset => asset.name === 'update.json')) {
+      return taggedManifest(repository, release, options.fetcher);
+    }
+    return release;
   }
+  if (response.status === 404 && (await githubRequest(repo, options, signal)).ok) return null;
   throw new Error('无法读取公开的 GitHub Release，请检查仓库和网络连接。');
 }
 
@@ -118,7 +165,8 @@ async function releaseAssetResponse(url, fetcher, signal) {
   }
 }
 
-async function readUpdateManifest(response) {
+export async function readManifestBytes(response) {
+  if (!response.body) throw new Error('GitHub Release 更新清单格式无效。');
   let length = 0;
   const chunks = [];
   for await (const chunk of response.body) {
@@ -126,17 +174,23 @@ async function readUpdateManifest(response) {
     if (length > maxManifestBytes) throw new Error('GitHub Release 更新清单过大。');
     chunks.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(chunks, length).toString('utf8')); }
+  return Buffer.concat(chunks, length);
+}
+
+async function readUpdateManifest(response) {
+  const bytes = await readManifestBytes(response);
+  try { return JSON.parse(bytes.toString('utf8')); }
   catch { throw new Error('GitHub Release 更新清单格式无效。'); }
 }
 
-function manifestRelease(value, repository) {
+export function manifestRelease(value, repository, channel) {
   const invalid = () => new Error('GitHub Release 更新清单无效。');
   const { schema, releaseId, tag, commit, assets } = value ?? {};
   if (schema !== 1 || value.repository !== repository || typeof releaseId !== 'string' ||
       !/^[1-9]\d*$/.test(releaseId) || typeof tag !== 'string' || !versionTag.test(tag) ||
       typeof commit !== 'string' || !commitHash.test(commit) ||
       !Array.isArray(assets) || assets.length !== platforms.length) throw invalid();
+  if (channel && releaseChannel(tag) !== channel) throw new Error(channel === 'beta' ? 'beta-manifest-mismatch' : 'stable-manifest-beta');
   const byName = new Map(assets.map((asset) => [asset?.name, asset]));
   for (const platform of platforms) {
     const name = `kimi-code-xtools-${tag}-${platform}`;
@@ -151,42 +205,57 @@ function manifestRelease(value, repository) {
     ...(value.compatibility ? { compatibility: value.compatibility } : {}) };
 }
 
-async function latestBeta(config, repo, fetcher, retryAt) {
-  if (retryAt > Date.now()) throw new GitHubRateLimitError(retryAt);
-  const signal = AbortSignal.timeout(15_000);
-  const response = await githubRequest(repo + '/releases?per_page=100', fetcher, signal);
+async function taggedManifest(repository, expected, fetcher) {
+  if (!versionTag.test(expected.tag)) throw new Error('Invalid release tag');
+  const beta = betaTag.test(expected.tag);
+  const url = new URL('https://github.com/' + repository + '/releases/download/' + expected.tag + '/update.json');
+  const manifest = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000));
+  if (!manifest?.ok || !manifest.body) {
+    await manifest?.body?.cancel().catch(() => {});
+    throw new Error(beta ? 'beta-manifest-missing' : 'manifest-unavailable');
+  }
+  const release = manifestRelease(await readUpdateManifest(manifest), repository);
+  if (release.tag !== expected.tag || release.id !== expected.id) {
+    throw new Error(beta ? 'beta-manifest-mismatch' : 'manifest-mismatch');
+  }
+  return release;
+}
+
+async function latestBeta(config, repo, options) {
+  const response = await githubRequest(repo + '/releases?per_page=100', options, AbortSignal.timeout(15_000));
   if (!response.ok) throw new Error('beta-discovery-failed');
   const releases = await response.json();
   if (!Array.isArray(releases)) throw new Error('beta-list-invalid');
   const candidates = releases.filter(value => !value?.draft && value?.prerelease === true && betaTag.test(value.tag_name) &&
     Number.isSafeInteger(value.id) && value.id > 0);
   const beta = candidates.reduce((left, right) => !left || !versionAtLeast(left.tag_name, right.tag_name) ? right : left, null);
-  if (!beta) return null;
-  const url = new URL('https://github.com/' + config.repository + '/releases/download/' + beta.tag_name + '/update.json');
-  const manifest = await releaseAssetResponse(url, fetcher, signal);
-  if (!manifest?.ok || !manifest.body) {
-    await manifest?.body?.cancel().catch(() => {});
-    throw new Error('beta-manifest-missing');
-  }
-  const release = manifestRelease(await readUpdateManifest(manifest), config.repository);
-  if (release.tag !== beta.tag_name || release.id !== String(beta.id)) throw new Error('beta-manifest-mismatch');
-  return release;
+  return beta && taggedManifest(config.repository, { tag: beta.tag_name, id: String(beta.id) }, options.fetcher);
 }
 
-export async function latestRelease(config, { fetcher = fetch, retryAt } = {}) {
+export async function latestRelease(config, { fetcher = fetch, retryAt, gh = command, onLimit } = {}) {
   const repo = apiRepository(config);
-  if (updateChannel(config.channel) === 'beta') return latestBeta(config, repo, fetcher, retryAt);
+  const channel = updateChannel(config.channel);
+  // A fixed Pages path with a fresh cache key also bypasses cached 404s after
+  // the first publication. Never follow a redirect to a different site.
+  const pages = pagesManifestUrl(config.repository, channel) + '?check=' + Date.now();
+  let response;
+  try {
+    response = await fetcher(pages, { redirect: 'error', cache: 'no-store',
+      headers: { 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(8_000) });
+  } catch { /* Pages may not have been deployed yet. */ }
+  // Transport outages may use a fallback. A corrupt or cross-channel manifest
+  // is a hard failure, never a reason to bypass the static checks.
+  if (response?.ok) return manifestRelease(await readUpdateManifest(response), config.repository, channel);
+  await response?.body?.cancel().catch(() => {});
+  const options = { fetcher, retryAt, gh, onLimit };
+  if (channel === 'beta') return latestBeta(config, repo, options);
   const url = new URL(`https://github.com/${config.repository}/releases/latest/download/update.json`);
-  const response = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000)).catch(() => null);
+  response = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000)).catch(() => null);
   if (response?.ok && response.body) {
-    const release = manifestRelease(await readUpdateManifest(response), config.repository);
-    if (betaTag.test(release.tag)) throw new Error('stable-manifest-beta');
-    return release;
+    return manifestRelease(await readUpdateManifest(response), config.repository, 'stable');
   }
   await response?.body?.cancel().catch(() => {});
-  if (response?.status !== 404) throw new Error('无法从 GitHub 读取更新清单。');
-  if (retryAt > Date.now()) throw new GitHubRateLimitError(retryAt);
-  return legacyRelease(config.repository, repo, fetcher, AbortSignal.timeout(15_000));
+  return legacyRelease(config.repository, repo, options);
 }
 
 function verifyArchiveEntries(list, detailed) {
@@ -204,7 +273,7 @@ function verifyArchiveEntries(list, detailed) {
   if (types.length !== names.length || types.some((line) => !/^[d-]/.test(line))) throw new Error('Windows 安装包含非普通文件。');
 }
 
-export async function downloadRelease(root, config, release, { fetcher = fetch, run = command } = {}) {
+export async function downloadRelease(root, config, release, { fetcher = fetch, run = command, gh = command, retryAt } = {}) {
   const repo = apiRepository(config);
   const asset = release.asset;
   if (!asset || !versionTag.test(release.tag) || !/^\d+$/.test(release.id) ||
@@ -246,7 +315,7 @@ export async function downloadRelease(root, config, release, { fetcher = fetch, 
     const project = await readJson(join(payload, 'package.json'));
     let { commit } = release;
     if (commit === undefined) {
-      const target = await githubRequest(`${repo}/commits/${release.tag}`, fetcher, signal);
+      const target = await githubRequest(`${repo}/commits/${release.tag}`, { fetcher, gh, retryAt }, signal);
       commit = target.ok ? (await target.json()).sha : null;
     }
     if (!commitHash.test(commit) || manifest?.repository !== config.repository || manifest.commit !== commit ||
@@ -305,7 +374,7 @@ async function recoverRelease(stateDir, config, pending) {
   return installedRelease(stateDir, config, pending.release, pending.commit, { ...entry, directory: config.app });
 }
 
-function versionAtLeast(current, candidate) {
+export function versionAtLeast(current, candidate) {
   const currentParts = versionTag.exec(current), candidateParts = versionTag.exec(candidate);
   if (!currentParts || !candidateParts) return false;
   const left = currentParts.slice(1, 4).map(BigInt);
@@ -378,7 +447,11 @@ function isDue(config, status) {
   if (updateChannel(config?.channel) !== updateChannel(status?.channel)) return Boolean(config?.enabled);
   const intervalDue = Date.now() - (status?.checkedAt ?? 0) >= checkInterval;
   const autoInstall = installDiscoveredRelease(config, status);
-  if (status?.phase === 'rate-limited') return (autoInstall || config?.enabled) && (intervalDue || !quotaRetryAt(status));
+  if (status?.phase === 'rate-limited') {
+    // An older helper may have recorded only an API attempt. Check Pages
+    // once on upgrade, then respect the normal poll interval and API reset.
+    return (autoInstall || config?.enabled) && (!status.pagesChecked || intervalDue || !quotaRetryAt(status));
+  }
   return autoInstall || (config?.enabled && intervalDue);
 }
 
@@ -399,7 +472,8 @@ export async function checkForRelease(stateDir, {
     const checkedAt = Date.now();
     const retryAt = quotaRetryAt(previous);
     const channel = updateChannel(config.channel);
-    const stable = { installed: previous.installed, checkedAt, retryAt, ...(channel === 'beta' ? { channel } : {}) };
+    const seen = previous.seen?.repository === config.repository ? previous.seen : { repository: config.repository };
+    const stable = { installed: previous.installed, checkedAt, retryAt, seen, ...(channel === 'beta' ? { channel } : {}) };
     let release;
     let installing;
     async function finish(fields) {
@@ -420,8 +494,16 @@ export async function checkForRelease(stateDir, {
       if (rollingBack && (!target || target.tag !== approvedTag || !sameBuild(target, await identify(config.app)))) {
         throw new Error('rollback-unavailable');
       }
-      release = rollingBack ? await previousRelease(target) : await lookup(config, { retryAt });
+      release = rollingBack ? await previousRelease(target) : await lookup(config, {
+        retryAt, onLimit: deadline => { stable.retryAt = deadline; },
+      });
+      // A stale CDN response must not replace a newer offer, including when
+      // the user has switched channels since the last check. Rollback is explicit.
+      if (!rollingBack && seen[channel] && (!release || !versionAtLeast(release.tag, seen[channel]))) {
+        throw new Error('manifest-stale');
+      }
       if (!release) return await finish({ phase: 'no-release' });
+      if (!rollingBack && releaseChannel(release.tag) === channel) seen[channel] = release.tag;
       const current = previous.installed;
       if (!rollingBack && (entry.releaseId === release.id || versionAtLeast(`v${entry.version}`, release.tag) ||
           (current?.app === config.app && current.repository === config.repository &&
@@ -439,7 +521,7 @@ export async function checkForRelease(stateDir, {
       if (approvedTag && approvedTag !== release.tag) return await finish({ phase: 'config-changed' });
       if (!manual && !automaticInstallation(config)) return await finish({ phase: 'available', tag: release.tag });
       await finish({ phase: 'installing', tag: release.tag });
-      const candidate = await checkout(join(root, 'releases'), config, release);
+      const candidate = await checkout(join(root, 'releases'), config, release, { retryAt: stable.retryAt });
       const latestConfig = await readJson(settings);
       if (rollingBack || desktop) {
         const now = await installedRenderer(config.app);
@@ -465,7 +547,7 @@ export async function checkForRelease(stateDir, {
       if (recovered) return finish({ phase: 'installed', tag: recovered.tag, installed: recovered });
       if (error instanceof GitHubRateLimitError) {
         const tag = release?.tag ?? (installDiscoveredRelease(config, previous) ? previous.tag : undefined);
-        return finish({ phase: 'rate-limited', tag, retryAt: error.retryAt });
+        return finish({ phase: 'rate-limited', tag, retryAt: error.retryAt, pagesChecked: true });
       }
       return finish({ phase: 'failed', tag: mode === 'rollback' ? undefined : release?.tag, reason: reasonOf(error) });
     }
@@ -529,7 +611,7 @@ export async function releaseStatus(stateDir, build, loadedRepair) {
   const root = updateDirectory(stateDir);
   const config = await readJson(join(root, 'config.json'));
   const status = await readJson(join(root, 'status.json')) ?? {};
-  const { installed, pending: _pending, ...stored } = status;
+  const { installed, pending: _pending, seen: _seen, pagesChecked: _checked, ...stored } = status;
   const channel = updateChannel(config?.channel);
   const check = updateChannel(stored.channel) === channel ? stored : { phase: 'idle', retryAt: stored.retryAt };
   let readyRelease;

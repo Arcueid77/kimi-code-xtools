@@ -85,7 +85,7 @@
 
 在「功能」页启用 WebDAV 后，到「设置 → 配置迁移」配置 HTTPS JSON 文件地址。凭据由 DPAPI、macOS 钥匙串或 Linux Secret Service 保护。测试连通后可创建空远端文件，已有文件先下载预览再应用。条件写入核对连接版本和强 ETag，或要求文件不存在。冲突时重新下载。同步为手动操作，范围为语言、可移植功能开关、外观和编辑偏好、提示词片段、简单 SSH 别名与书签锚点。远控和高风险开关逐设备启用。凭据、令牌、会话标题、书签备注和会话正文留在本机。
 
-Windows 默认 Stable。Beta 通过 GitHub API 发现 `vX.Y.Z-beta.N` 预发布，再从该标签下载 `update.json`。两条频道都核对 Release ID、标签、提交、包大小与 SHA-256。切换频道不会降级。Beta 发布工作流附齐各平台包和清单后会以预发布状态公开。
+Windows 默认 Stable，接收 `vX.Y.Z` 正式版。Beta 接收 `vX.Y.Z-beta.N` 预发布版。两个频道分别从 GitHub Pages 读取静态清单，核对 Release ID、标签、提交、兼容范围、包大小与 SHA-256。切换频道不会降级。
 
 ## 本机 CLI 会话交接
 
@@ -191,9 +191,15 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 
 [正式 Release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)提供各平台发布包和 `update.json`。开发包状态和目标平台的桌面验收范围见[平台支持矩阵](support.md)。
 
-Windows 自动更新优先读取 `/releases/latest/download/update.json`，核对安装包的大小、SHA-256、标签和提交后，用独立进程安装。旧 Release 缺少清单时会使用 GitHub REST API，API 限流期间仍可手动和定时检查静态清单。运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。macOS 和 Linux 从发布页下载新版启动器替换，步骤见[安装与升级说明](installation.md)。
+Windows 自动更新优先读取同一站点的 [Stable 清单](https://arcueid77.github.io/kimi-code-xtools/updates/stable/update.json) 或 [Beta 清单](https://arcueid77.github.io/kimi-code-xtools/updates/beta/update.json)。每次请求带独立的缓存参数。静态地址不可用时，Stable 会先尝试原有的 `/releases/latest/download/update.json`。必要时再通过公开 API 或本机已登录的 GitHub CLI 查看发布记录。API 限流期间仍会手动或定时读取清单。清单损坏、频道不符或版本落后于本机已发现的版本时停止安装。
 
-打正式版本标签后，发布工作流从该提交构建 Windows 安装包、Windows 便携包和四个 macOS/Linux 启动器开发包。校验通过后，工作流上传全部包和 `update.json`，回读核对附件大小和摘要，再公开为最新版。兼容旧安装器的 `assets` 保留原来五项，`windowsPortable` 记录便携包的版本化下载地址、大小和 SHA-256。
+运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。macOS 和 Linux 从发布页下载新版启动器替换，步骤见[安装与升级说明](installation.md)。
+
+打版本标签后，发布工作流从该提交构建 Windows 安装包、Windows 便携包和四个 macOS/Linux 启动器开发包。校验通过后，工作流上传全部包和 `update.json`，回读核对附件大小和摘要，再发布。正式版标记为 Latest，Beta 标记为预发布。兼容旧安装器的 `assets` 保留原来五项，`windowsPortable` 记录便携包的版本化下载地址、大小和 SHA-256。
+
+仓库沿用原有 Pages 站点。首次启用时在 **Settings → Pages → Source** 选择 **GitHub Actions**，从 `main` 运行 **Publish update manifests**。此后标签发布成功或站点文档变更时，工作流自动重新部署。需要重试时可手动运行同一工作流。
+
+部署按站点串行执行。每次从已公开的 Release 中按版本号选出各频道最高版本，核对标签提交、清单和全部安装包，拒绝回退或改写已发布的同版本清单。首次发布前不会为该频道虚构版本。工作流将原站点与清单一起部署，随后回读公网地址逐字节核对。
 
 维护子进程退出时，独立的本机恢复入口负责重启与健康检查，连续失败时逐步延长重试间隔。**设置 → 版本与维护 → 恢复后台** 可直接请求该入口，健康通过且更新接口可读后才重新启用 **检查更新**。最近 20 次退出时间、退出码、信号及恢复结果保存在维护目录的 `maintenance-recovery.json`。安全模式、卸载和安装交接期间，恢复入口会与维护进程一同停止。
 

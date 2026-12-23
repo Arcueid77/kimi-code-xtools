@@ -70,7 +70,7 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
 | --- | --- |
 | XTools workspace | Open **XTools** below **Search** to view metrics, adjust settings, manage features, and export diagnostics. |
 | Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
-| Remote projects | Hover over a host and click **New project**. Open or create a folder, then click **Add project**. If the folder already belongs to a project, XTools takes you to it. |
+| Remote projects | Hover over a host or use Tab. The button to the left of **New project** expands or collapses projects on that host only. Click **New project**, open or create a folder, then click **Add project**. If the folder already belongs to a project, XTools takes you to it. |
 | Cross-device attention | Open **XTools → Attention** for running chats, requests for input, new completions, and recent failures. Disconnected devices show their last observed state. |
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
@@ -203,13 +203,13 @@ Run the command below from the source directory to enable both options. For a cu
 npm run desktop:update -- enable
 ```
 
-With scheduled checks enabled, the Windows helper reads `update.json` from the latest stable release every six hours. Older releases without a manifest use the GitHub API. The installer verifies the download's SHA-256 and tagged commit before applying the update. Windows requests administrator approval when it needs to write to a protected Desktop installation.
+With scheduled checks enabled, the Windows helper reads the selected channel’s static manifest on GitHub Pages every six hours. Stable tracks regular releases and Beta tracks prereleases. Static checks work without a GitHub login and during API rate limits. The installer downloads the package from GitHub Releases and verifies its size, SHA-256 and tagged commit. Windows requests administrator approval when it needs to write to a protected Desktop installation.
 
 Idle windows reload after installation. Windows that are generating or contain an unsent draft show **Update ready, awaiting reload**. Select **Reload now** to refresh immediately. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
 
 | Command | Purpose |
 | --- | --- |
-| `npm run desktop:update -- check` | Check for a stable Release now and follow the automatic installation preference. |
+| `npm run desktop:update -- check` | Check the selected channel now and follow the automatic installation preference. |
 | `npm run desktop:update -- install` | Check and install a newer release once. |
 | `npm run desktop:update -- status` | Show the installed Release, check status, or failure reason. |
 | `npm run desktop:update -- disable` | Disable scheduled checks and automatic installation. |

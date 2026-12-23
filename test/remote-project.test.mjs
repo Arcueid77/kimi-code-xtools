@@ -6,12 +6,69 @@ import test from 'node:test';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { createRemoteAdapter } from '../src/remote-adapter.mjs';
 import { remoteHost, remoteId } from '../src/remote-identity.mjs';
+import { hostProjectToggle } from '../src/remote-sidebar.mjs';
 import { createScope } from '../src/feature-manager.mjs';
 import { projectFolder, projectKey, projectPath } from '../src/remote-project.mjs';
 
 const win = remoteHost('account', 'pc');
 const linux = remoteHost('account', 'linux');
 const kap = 'http://127.0.0.1:4000/api/v1';
+
+test('project toggle follows native mixed, collapsed and expanded states on just one host', () => {
+  const first = remoteId(win, 'same');
+  const second = remoteId(win, 'next');
+  const other = remoteId(linux, 'same');
+  const closed = new Set([second, 'local']);
+  const clicks = [];
+  const event = new Event('click', { bubbles: true });
+  function group(id, hostId) {
+    return { props: { group: { workspace: { id, hostId } }, isCollapsed: key => closed.has(key) },
+      emit(name, key, original) {
+        assert.equal(name, 'groupClick');
+        assert.equal(key, id);
+        assert.equal(original, event);
+        clicks.push(id);
+        if (closed.has(id)) closed.delete(id);
+        else closed.add(id);
+      } };
+  }
+  const projects = new Map([[first, group(first, win)], [second, group(second, win)],
+    [other, group(other, linux)], ['local', group('local')]]);
+  const toggle = () => hostProjectToggle(win, projects);
+  assert.equal(toggle().expand, false);
+  toggle().onClick(event);
+  assert.equal(event.cancelBubble, true);
+  assert.deepEqual(clicks, [first]);
+  assert.equal(toggle().expand, true);
+  toggle().onClick(event);
+  assert.deepEqual(clicks, [first, first, second]);
+  assert.deepEqual([...closed], ['local']);
+  assert.equal(toggle().expand, false);
+  closed.add(first);
+  toggle().onClick(event);
+  assert.deepEqual(clicks, [first, first, second, second]);
+  assert.deepEqual([...closed], ['local', first, second]);
+});
+
+test('project toggle skips absent, pinned, unsupported and replaced native groups', () => {
+  const id = remoteId(win, 'project');
+  const instance = { props: { group: { workspace: { id, hostId: win } } }, emit() { assert.fail('Stale toggle'); } };
+  const projects = new Map([[id, instance]]);
+  assert.equal(hostProjectToggle(win, new Map()), undefined);
+  assert.equal(hostProjectToggle(win, projects), undefined);
+  instance.props.isCollapsed = () => false;
+  instance.props.inPinnedSection = true;
+  assert.equal(hostProjectToggle(win, projects), undefined);
+  instance.props.inPinnedSection = false;
+  const action = hostProjectToggle(win, projects);
+  instance.props.group.workspace.id = 'changed';
+  action.onClick(new Event('click'));
+  assert.equal(hostProjectToggle(win, projects), undefined);
+  instance.props.group.workspace.id = id;
+  instance.isUnmounted = true;
+  action.onClick(new Event('click'));
+  assert.equal(hostProjectToggle(win, projects), undefined);
+});
 
 test('directory validation follows the target OS and creates exactly one leaf', () => {
   assert.equal(projectPath('d:/Example/'), 'D:\\Example');

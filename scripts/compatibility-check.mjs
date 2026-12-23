@@ -100,7 +100,8 @@ export async function inspectInstaller(bytes, file, browser = false) {
   try {
     await writeFile(join(dir, 'resources.7z'), bytes.subarray(offset, end));
     execFileSync(process.env.XTOOLS_7Z || '7z', ['x', '-y', 'resources.7z', 'resources/app.asar',
-      'resources/desktop-dist/assets/*.js'], { cwd: dir, timeout: 120_000, windowsHide: true, stdio: 'pipe' });
+      'resources/desktop-dist/assets/*.js', ...(browser ? ['resources/desktop-dist/assets/*.css'] : [])],
+    { cwd: dir, timeout: 120_000, windowsHide: true, stdio: 'pipe' });
     const resources = join(dir, 'resources');
     const contract = inspectResources(resources);
     if (browser) {

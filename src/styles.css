@@ -1462,15 +1462,15 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
 .xtools-rc-host-line:hover { background: var(--sb-hover, var(--color-hover)); }
 .xtools-rc-host-line .xtools-rc-host-heading { flex: 1; min-width: 0; padding-inline-end: 0; }
 .xtools-rc-host-line .xtools-rc-host-heading.ui-menu-item:hover:not(:disabled):not(.is-active) { background: transparent; }
-.xtools-rc-host-line .xtools-rc-new-project {
+.xtools-rc-host-line .xtools-rc-host-action {
   flex: none;
   color: var(--color-text-quaternary);
   opacity: 0;
   pointer-events: none;
 }
-.xtools-rc-host-line .xtools-rc-new-project svg { width: 13px; height: 13px; }
-.xtools-rc-host-line .xtools-rc-new-project:hover { color: var(--color-text-muted); }
-.xtools-rc-host-line:is(:hover, :has(:focus-visible)) .xtools-rc-new-project {
+.xtools-rc-host-line .xtools-rc-host-action svg { width: 13px; height: 13px; }
+.xtools-rc-host-line .xtools-rc-host-action:hover { color: var(--color-text-muted); }
+.xtools-rc-host-line:is(:hover, :has(:focus-visible)) .xtools-rc-host-action {
   opacity: 1;
   pointer-events: auto;
 }

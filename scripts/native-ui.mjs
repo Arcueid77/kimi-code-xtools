@@ -3,7 +3,7 @@ import { nativeComponents, nativeVisuals } from '../src/native-ui.mjs';
 const identifier = /^[\w$]+$/;
 const componentNames = [...nativeComponents, ...nativeVisuals, 'Markdown'];
 
-function imports(source) {
+export function nativeImports(source) {
   return [...source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/([\w.-]+\.js)["']/g)]
     .flatMap(([, bindings, file]) => bindings.split(',').flatMap((binding) => {
       const [symbol, local = symbol] = binding.trim().split(/\s+as\s+/);
@@ -35,7 +35,7 @@ function workspaceAccessor(source) {
 }
 
 export function nativeControls(main, load) {
-  const bindings = imports(main);
+  const bindings = nativeImports(main);
   const mount = /([\w$]+)\.mount\("#app"\)/.exec(main);
   if (!mount) return null;
   const boot = main.slice(Math.max(0, mount.index - 1100), mount.index);
@@ -64,7 +64,7 @@ export function nativeControls(main, load) {
       controls[name] = { file, symbol };
       if (name === 'Button') {
         const factory = /([\w$]+)\([\w$]+,\{name:[\w$.]+\.icon,size:"md"\},null,/.exec(source)?.[1];
-        controls.vnode = imports(source).find(({ local }) => local === factory);
+        controls.vnode = nativeImports(source).find(({ local }) => local === factory);
       }
     }
   }

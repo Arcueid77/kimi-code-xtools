@@ -5,6 +5,7 @@ import { remoteProjectDialog } from './remote-project-dialog.mjs';
 const messages = {
   zh: {
     title: '远程主机', manage: '管理', refresh: '刷新', connect: '选择要接入的远程主机', newProject: '新建项目',
+    expandProjects: '展开全部项目会话', collapseProjects: '折叠全部项目会话',
     offline: '离线', online: '在线', disconnected: '未连接', unknown: '状态未知',
     lastOnline: '上次在线', lastOffline: '上次离线', loading: '正在加载…', noDevices: '暂无可接入的设备',
     connecting: '正在获取设备…', failure: '远控后台未连接', terminal: '终端', ssh: 'SSH 地址', save: '保存', cancel: '取消',
@@ -17,6 +18,7 @@ const messages = {
   },
   en: {
     title: 'Remote hosts', manage: 'Manage', refresh: 'Refresh', connect: 'Select remote hosts to connect', newProject: 'New project',
+    expandProjects: 'Expand all projects', collapseProjects: 'Collapse all projects',
     offline: 'Offline', online: 'Online', disconnected: 'Disconnected', unknown: 'Status unknown',
     lastOnline: 'Last seen online', lastOffline: 'Last seen offline', loading: 'Loading…', noDevices: 'No devices to connect',
     connecting: 'Finding devices…', failure: 'Remote Control is disconnected', terminal: 'Terminal', ssh: 'SSH address', save: 'Save', cancel: 'Cancel',
@@ -28,6 +30,28 @@ const messages = {
     login: 'Sign in to Kimi to connect devices',
   },
 };
+
+// SessionListPanel's global toggle replaces the entire set of collapsed IDs.
+// Use the same reactive state and groupClick event as each native project row.
+export function hostProjectToggle(host, projects) {
+  function belongs(group, id) {
+    const props = group.props;
+    return !group.isUnmounted && !props.inPinnedSection && props.group?.workspace?.id === id &&
+      props.group.workspace.hostId === host && typeof props.isCollapsed === 'function' && typeof group.emit === 'function';
+  }
+  const groups = [...projects].filter(([id, group]) => belongs(group, id));
+  if (!groups.length) return;
+  const expand = groups.every(([id, group]) => group.props.isCollapsed(id));
+  return {
+    expand,
+    onClick(event) {
+      event.stopPropagation();
+      for (const [id, group] of groups) {
+        if (belongs(group, id) && group.props.isCollapsed(id) === expand) group.emit('groupClick', id, event);
+      }
+    },
+  };
+}
 
 export function createRemoteSidebar(adapter, { language, activeSession, schedule, terminal, nativeUi, store }) {
   const collapsed = new Set();
@@ -381,7 +405,8 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       }
     } else if (sidebarManager.root.isConnected) sidebarManager.dispose();
 
-    const groups = new Map(state.devices.filter((device) => device.selected).map((device, index) => [device.hostId, { device, index, rows: [] }]));
+    const groups = new Map(state.devices.filter((device) => device.selected).map((device, index) =>
+      [device.hostId, { device, index, rows: [], projects: new Map() }]));
     const sessions = new Map((store('kimi.sessions')?.sessions ?? []).map((session) => [session.id, session]));
     for (const row of list.querySelectorAll(':scope > :is([data-ws-id], [data-session-id], .done-group)')) {
       const id = row.dataset.wsId ?? row.dataset.sessionId ?? row.querySelector('[data-session-id]')?.dataset.sessionId;
@@ -389,6 +414,14 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       groups.get(host)?.rows.push(row);
     }
     const present = new Set([...groups.values()].flatMap(({ rows }) => rows));
+    if (present.size) {
+      for (const group of nativeInstances(app, 'WorkspaceGroup', list)) {
+        const row = group.subTree?.el?.closest?.('[data-ws-id]');
+        if (!present.has(row)) continue;
+        const id = row.dataset.wsId;
+        groups.get(remoteIdOrigin(id)?.host)?.projects.set(id, group);
+      }
+    }
     updateRowFocus(present);
     for (const [row, order] of decorated) if (!present.has(row)) {
       restore(row, order);
@@ -399,7 +432,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       root.remove();
       headings.delete(id);
     }
-    for (const [id, { device, index, rows }] of groups) {
+    for (const [id, { device, index, rows, projects }] of groups) {
       const open = !collapsed.has(id);
       let card = headings.get(id);
       if (!card) {
@@ -408,6 +441,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
         list.append(card.root);
       }
       card.device = device;
+      card.projects = projects;
       card.cache = state.snapshots.get(id);
       card.root.style.order = String(20 + index * 2);
       if (card.view) card.view.update();
@@ -422,11 +456,12 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
     locateProject(app, groups);
   }
 
-  function renderHost(api, { device, cache }) {
+  function renderHost(api, { device, cache, projects }) {
     const h = api.vnode;
     const label = labels();
     const { hostId, status, load } = device;
     const open = !collapsed.has(hostId);
+    const toggle = open && hostProjectToggle(hostId, projects);
     const cached = cache && status !== 'online' ? label.cached(new Date(cache.updatedAt).toLocaleTimeString(language() === 'zh' ? 'zh-CN' : 'en')) : '';
     const tooltip = label.newProject + ' · ' + device.name;
     const controls = [h('div', {
@@ -446,8 +481,13 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
         title: cached || device.name, expanded: open, 'aria-expanded': open,
       }, { default: () => [icon(api, open ? 'chevron-down' : 'chevron-right'),
         h('span', { class: 'xtools-rc-device-name' }, device.name)] }),
+      toggle ? iconButton(api, toggle.expand ? 'expand' : 'collapse',
+        (toggle.expand ? label.expandProjects : label.collapseProjects) + ' · ' + device.name, {
+          class: 'side-section-toggle xtools-rc-host-action xtools-rc-toggle-projects',
+          fallback: toggle.expand ? '↗' : '↙', onClick: toggle.onClick,
+        }) : null,
       iconButton(api, 'folder-plus', tooltip, {
-        class: 'side-section-toggle xtools-rc-new-project', fallback: '+', 'aria-haspopup': 'dialog',
+        class: 'side-section-toggle xtools-rc-host-action xtools-rc-new-project', fallback: '+', 'aria-haspopup': 'dialog',
         onClick(event) { event.stopPropagation(); newProject(device); },
       }),
       statusBadge(api, device, label),

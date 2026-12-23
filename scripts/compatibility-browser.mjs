@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { nativeControls } from './native-ui.mjs';
+import { nativeControls, nativeImports } from './native-ui.mjs';
 
 // This test runs only for pinned archives. It imports native stores and controls,
 // with a local fixture replacing the API bootstrap. It never starts the client.
@@ -102,6 +102,10 @@ async function exercise(manifest, boot) {
     // Exercise the native button/field components against a collapsed host.
     // Keep the picker independent from the native SSH and local defaults.
     app.__vue_app__._context = { provides: {} };
+    if (boot.icons) {
+      const icons = await import('/assets/' + manifest.Icon.file);
+      app.__vue_app__._context.provides[icons[boot.icons.key]] = name => icons[boot.icons.lookup](name)?.component;
+    }
     for (const href of ['/native.css', '/src/styles.css']) {
       const styles = document.createElement('link');
       styles.rel = 'stylesheet';
@@ -118,7 +122,32 @@ async function exercise(manifest, boot) {
     list.className = 'sessions';
     panel.append(list);
     app.append(panel);
-    const devices = [{ id: 'device', name: 'Demo', hostId, selected: true, status: 'online' }];
+    const otherHost = remoteHost('account', 'other');
+    const devices = [{ id: 'device', name: 'Demo', hostId, selected: true, status: 'online' },
+      { id: 'other', name: 'Other', hostId: otherHost, selected: true, status: 'online' }];
+    // A reactive fixture for SessionListPanel's per-project state. The controls
+    // must update even when a native project changes without a sidebar repaint.
+    const h = (await import('/assets/' + manifest.vnode.file))[manifest.vnode.symbol];
+    const createApp = (await import('/assets/' + manifest.createApp.file))[manifest.createApp.symbol];
+    const sibling = { ...remote, id: remoteId(hostId, 'another') };
+    const other = { ...remote, id: remoteId(otherHost, 'fixture'), hostId: otherHost };
+    const WorkspaceGroup = {
+      __name: 'WorkspaceGroup', props: ['group', 'isCollapsed'], emits: ['groupClick'],
+      render() {
+        const { id, name } = this.group.workspace;
+        return h('div', { class: 'group' }, [h('div', { class: ['gh', { collapsed: this.isCollapsed(id) }],
+          onClick: e => this.$emit('groupClick', id, e) }, name)]);
+      },
+    };
+    const nativePanel = createApp({
+      data: () => ({ closed: new Set([sibling.id, local.id]) }),
+      render() {
+        return [local, remote, other, sibling].map(workspace => h('div', { 'data-ws-id': workspace.id, key: workspace.id },
+          [h(WorkspaceGroup, { group: { workspace }, isCollapsed: id => this.closed.has(id),
+            onGroupClick: id => this.closed.has(id) ? this.closed.delete(id) : this.closed.add(id) })]));
+      },
+    });
+    const projects = nativePanel.mount(list);
     let added;
     let located;
     const adapter = {
@@ -128,7 +157,8 @@ async function exercise(manifest, boot) {
         async add(path) { added = [host, path]; return remote.id; },
       }),
     };
-    app._vnode = { component: { type: { __name: 'SessionListPanel' }, exposed: { locateWorkspace(id) { located = id; } } } };
+    app._vnode = { component: { type: { __name: 'SessionListPanel' }, subTree: list._vnode,
+      exposed: { locateWorkspace(id) { located = id; } } } };
     const sidebar = createRemoteSidebar(adapter, {
       nativeUi: runtime.nativeUi, language: () => document.documentElement.lang, activeSession: () => undefined,
       schedule: () => sidebar.render(app), store: (id) => id === 'kimi.workspaces' ? ws : undefined,
@@ -137,8 +167,34 @@ async function exercise(manifest, boot) {
     sidebar.render(app);
     await tick();
     const heading = list.querySelector('[data-xtools-host]');
+    const line = heading.closest('.xtools-rc-host-line');
+    line.style.inlineSize = '218px';
+    const toggle = line.querySelector('.xtools-rc-toggle-projects');
+    if (!toggle?.getAttribute('aria-label')?.includes('折叠全部项目会话 · Demo') ||
+        (boot.icons && !toggle.querySelector('svg')) || toggle.nextElementSibling !== line.querySelector('.xtools-rc-new-project') ||
+        line.scrollWidth > line.clientWidth + 1) throw new Error('Host toggle missing or misplaced');
+    toggle.focus();
+    toggle.click();
+    await tick();
+    if (!projects.closed.has(remote.id) || !projects.closed.has(sibling.id) || !projects.closed.has(local.id) ||
+        projects.closed.has(other.id) || heading.getAttribute('aria-expanded') !== 'true' ||
+        !toggle.getAttribute('aria-label').includes('展开全部项目会话') || document.activeElement !== toggle) {
+      throw new Error('Host collapse changed another group or lost focus');
+    }
+    document.documentElement.lang = 'en';
+    sidebar.render(app);
+    await tick();
+    if (!toggle.getAttribute('aria-label').includes('Expand all projects')) throw new Error('Missing English expand label');
+    toggle.click();
+    await tick();
+    if (projects.closed.size !== 1 || !projects.closed.has(local.id) ||
+        !toggle.getAttribute('aria-label').includes('Collapse all projects')) throw new Error('Host expand scope mismatch');
+    for (const row of list.querySelectorAll('[data-xtools-rc-host-row="' + hostId + '"] .gh')) row.click();
+    await tick();
+    if (!toggle.getAttribute('aria-label').includes('Expand all projects')) throw new Error('Stale project toggle');
     heading.click();
     await tick();
+    if (line.querySelector('.xtools-rc-toggle-projects')) throw new Error('Project toggle exposed on hidden rows');
     for (const lang of ['zh', 'en']) {
       document.documentElement.lang = lang;
       sidebar.render(app);
@@ -162,6 +218,7 @@ async function exercise(manifest, boot) {
       throw new Error('Remote project was not revealed on its host');
     }
     sidebar.dispose(app);
+    nativePanel.unmount();
 
     // Real native buttons and switches, without loading any user settings.
     const shell = document.createElement('div');
@@ -633,6 +690,13 @@ export async function verifyBrowser(directory, resources, contract) {
   const file = manifest.MenuItem.file;
   const source = load(file);
   const boot = { desktopVersion: contract.version, bundleHash: contract.hash };
+  const provider = /\.provide\(([\w$]+),([\w$]+)=>([\w$]+)\(\2\)\?\.component\)/.exec(main);
+  if (provider && manifest.Icon) {
+    const bindings = nativeImports(main).filter(item => item.file === manifest.Icon.file);
+    const key = bindings.find(item => item.local === provider[1])?.symbol;
+    const lookup = bindings.find(item => item.local === provider[3])?.symbol;
+    if (key && lookup) boot.icons = { key, lookup };
+  }
   const reducer = source.lastIndexOf('function ', source.indexOf('case"turns.removed":'));
   const reduce = /^function ([\w$]+)\(/.exec(source.slice(reducer))?.[1];
   const drop = /function [\w$]+\([^(){}]+\)\{return ([\w$]+)\([^()]+\)\.folderPaths\}/.exec(main);

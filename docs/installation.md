@@ -43,7 +43,7 @@
 
 下载 `*-windows-x64.zip`，完整解压后双击 `Install.cmd`，再正常重开 Kimi Code Desktop。自定义安装位置可传入 `Install.cmd --app "安装目录"`。
 
-Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动。更新检查优先使用发布页附带的 `update.json`，应用前核对安装包和标签提交。官方客户端升级替换入口时，后台可用离线缓存恢复并验证。需要手动处理时，从对应版本的 ZIP 运行 `Repair.cmd` 或 `Uninstall.cmd`，再重开客户端。[更新与修复流程](feature-management.md#升级检查与恢复)
+Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动。Stable 和 Beta 分别读取 GitHub Pages 上的 `update.json`，从 GitHub Release 下载安装包，应用前核对安装包和标签提交。官方客户端升级替换入口时，后台可用离线缓存恢复并验证。需要手动处理时，从对应版本的 ZIP 运行 `Repair.cmd` 或 `Uninstall.cmd`，再重开客户端。[更新与修复流程](feature-management.md#升级检查与恢复)
 
 在解压目录打开 PowerShell，运行 `.\Install.cmd --help`。若帮助列出以下参数，直接使用当前安装版本对应的包即可，无需安装 Node.js 或 npm。
 

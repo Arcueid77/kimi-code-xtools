@@ -1,0 +1,72 @@
+name: Publish update manifests
+
+on:
+  # The release is published with GITHUB_TOKEN. Listen for workflow completion
+  # instead of relying on a second release event from that token.
+  workflow_run:
+    workflows: ['Windows validation and release']
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['docs/**', '.github/workflows/update-pages.yml', 'scripts/update-pages.mjs']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # Build current docs, never an older tag's site or a PR artifact.
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/configure-pages@v5
+      - name: Select published releases and verify both feeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: node scripts/update-pages.mjs docs
+      - name: Keep the existing docs site and both manifests in one deployment
+        uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs
+          destination: ./_site
+      - name: Check that the site contains the original bytes
+        run: |
+          set -eu
+          test -s _site/index.html
+          for file in docs/updates/*/update.json; do
+            cmp "$file" "_site/${file#docs/}"
+          done
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ./_site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      - name: Verify the public manifests after CDN propagation
+        run: node scripts/update-pages.mjs docs --verify
