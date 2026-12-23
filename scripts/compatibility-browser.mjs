@@ -376,6 +376,9 @@ async function exercise(manifest, boot) {
         return Response.json({ code: 40001 }, { status: 400 });
       }
       if (url.endsWith('/uncertain')) return Response.json({ code: 0, data: { prompt_id: 'different', status: 'running' } });
+      if (submissions.at(-1).delivery === 'steer') {
+        return Response.json({ code: 0, data: { prompt_id: url.split('/').at(-1), submitted: true, accepted_as: 'turn' } });
+      }
       return Response.json({ code: 0, data: { prompt_id: url.split('/').at(-1), status: 'running' } });
     } };
     const savedFetch = transport.fetch;
@@ -409,13 +412,18 @@ async function exercise(manifest, boot) {
       ] }] };
     };
     let hostReady = false, advisorSession = 'fixture';
-    const hostTarget = (host, session) => hostReady && !host
-      ? { session, key: session || 'local', defaults: 'local', version: boot.desktopVersion } : undefined;
+    const remoteChat = remoteId(hostId, 'background');
+    const hostTarget = (host, session) => hostReady && (!host || host === hostId)
+      ? { session, host, key: session || host || 'local', defaults: host || 'local', version: boot.desktopVersion } : undefined;
     const advisors = mountAdvisors(window, app, {
       scope, patches: createPatchManager(transport), language: () => document.documentElement.lang,
       modelStore: () => ({ providers: [{ id: 'alpha', displayName: 'Studio A' }] }),
       onTracking: enabled => tracking.push(enabled),
-      hostTarget, context: () => hostTarget(undefined, advisorSession),
+      hostTarget, context: () => hostTarget(advisorSession === remoteChat ? hostId : undefined, advisorSession),
+      remote: (host, path, options) => {
+        if (host !== hostId || !path.startsWith('/sessions/' + remoteChat + '/agents/main/turns?')) throw new Error('Unexpected remote request');
+        return fixtureKap(path, options);
+      },
       local: fixtureKap, origin: () => location.origin, schedule: () => queueMicrotask(advisors.paint),
     });
     advisors.paint();
@@ -595,9 +603,14 @@ async function exercise(manifest, boot) {
       const reply = await transport.fetch(location.origin + '/api/v1/sessions', { method: 'POST', body: '{}' });
       advisorSession = (await reply.json()).data.id;
     };
-    const send = async id => {
+    const send = async (id, steer = false) => {
       const body = { content: [{ type: 'text', text: draft.textContent }], metadata: { display_text: draft.textContent } };
-      await transport.fetch(location.origin + '/api/v1/sessions/' + advisorSession + '/prompts/' + id,
+      if (steer) {
+        body.delivery = 'steer';
+        body.metadata.kimi_code_composer = { version: 1, doc: { type: 'doc' }, attachments: [] };
+      }
+      const proxy = advisorSession === remoteChat ? '/hosts/' + hostId + '/proxy/api/v1' : '';
+      await transport.fetch(location.origin + '/api/v1' + proxy + '/sessions/' + advisorSession + '/prompts/' + id,
         { method: 'PUT', body: JSON.stringify(body) });
       await tick();
       const submitted = submissions.at(-1);
@@ -624,6 +637,14 @@ async function exercise(manifest, boot) {
     if (await send('continue') !== 2 || guide()) throw new Error('Missing inherited advisor instructions');
     checkState('active', true);
     if (!trigger.title.includes('On-demand advisor active') || await send('continue-again') !== 1) throw new Error('Repeated guide');
+    const { advisorSettings } = await import('/src/advisor.mjs');
+    const prefs = advisorSettings(window.localStorage);
+    prefs.write(hostId, prefs.read('local'));
+    await resume(remoteChat);
+    checkState('pending');
+    if (await send('background-1', true) !== 2 || guide()) throw new Error('Remote steer left instructions pending');
+    checkState('active', true);
+    if (await send('background-2', true) !== 1) throw new Error('Repeated guide during background activity');
     await resume('existing-b');
     checkState('pending');
     guide().querySelector('button').click();

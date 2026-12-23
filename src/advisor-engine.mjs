@@ -1,4 +1,4 @@
-import { matchesPrompt, reviewError } from './advisor-kap.mjs';
+import { advisorDelivery, matchesPrompt, reviewError } from './advisor-kap.mjs';
 import { adviceMessage, advisorQuestion, checkpoint, reviewPrompt, reviewTargets, trigger } from './advisor.mjs';
 
 function failure(error, signal) {
@@ -220,13 +220,14 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
         const result = await response;
         if (!result?.ok) return;
         const { code, data } = await result.json();
-        if (!valid() || previousPrompt !== submission || seenPrompts.has(prompt) || code !== 0 || data?.prompt_id !== prompt ||
-            !['running', 'queued'].includes(data.status)) return;
+        const delivery = advisorDelivery(data, prompt);
+        if (!valid() || previousPrompt !== submission || seenPrompts.has(prompt) || code !== 0 ||
+            !['running', 'queued'].includes(delivery)) return;
         // Failed attempts must leave an idempotent retry eligible. Concurrent
         // successes and late receipts after cancellation get only one watcher.
         seenPrompts.add(prompt);
         if (seenPrompts.size > 128) seenPrompts.delete(seenPrompts.values().next().value);
-        if (preferences().mode === 'smart' && data.status !== 'queued' && !instructionsActive()) return;
+        if (preferences().mode === 'smart' && delivery !== 'queued' && !instructionsActive()) return;
         const started = now();
         watcher = { prompt, started, last: started, steps: 0, controller: new AbortController() };
         notify();

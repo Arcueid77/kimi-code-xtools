@@ -6,6 +6,18 @@ const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9_
 const positive = value => Number.isSafeInteger(value) && value >= 0;
 export const reviewError = code => Object.assign(new Error(code), { reviewCode: code });
 
+// The requested delivery mode is only a preference. A steer can start a new
+// turn, and 1.8 may omit status entirely or include it on an aborted request.
+export function advisorDelivery(data, prompt) {
+  if (!prompt || data?.prompt_id !== prompt) return;
+  if (data.aborted === true || data.submitted === false ||
+      ['failed', 'rejected', 'cancelled'].includes(data.status)) return 'rejected';
+  if (data.status === 'running' || data.status === 'queued') return data.status;
+  if (data.status !== undefined || data.submitted !== true) return;
+  if (data.accepted_as === 'queue') return 'queued';
+  if (data.accepted_as === 'turn' || data.accepted_as === 'steer') return 'running';
+}
+
 export function modelCatalog(data) {
   if (!Array.isArray(data?.items)) throw reviewError('catalog');
   const models = new Map();
@@ -80,7 +92,7 @@ export function createAdvisorKap({ session, host, local, remote, version, uuid =
     const path = prefix + (modern ? '/prompts/' + promptId : steer ? '/steer' : '/prompts');
     const body = { ...fields, content, ...(modern ? { delivery: steer ? 'steer' : 'queue' } : { prompt_id: promptId }) };
     const data = await request(path, { method: modern ? 'PUT' : 'POST', body, signal });
-    if (data?.prompt_id !== promptId || !['running', 'queued'].includes(data.status)) throw reviewError('unconfirmed');
+    if (!['running', 'queued'].includes(advisorDelivery(data, promptId))) throw reviewError('unconfirmed');
     return data;
   }
   return {

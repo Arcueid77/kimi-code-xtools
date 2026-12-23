@@ -194,6 +194,7 @@ test('KAP uses one side agent per review, never sets the main model and closes o
         if (path.endsWith(':btw')) return { agent_id: 'agent-1' };
         if (path.endsWith(':close')) return { closed: true };
         if (path.includes('/turns?')) return { turns: [turn('prompt', 'XTOOLS_OK\npass')] };
+        if (version === '1.8.0') return { prompt_id: 'prompt', submitted: true, accepted_as: options.body.agent_id ? 'turn' : 'steer' };
         return { prompt_id: 'prompt', status: 'running' };
       } });
     const result = await kap.review(model, 'inspect', signal);
@@ -436,6 +437,66 @@ test('a request for advice returns even an OK answer only with automatic feedbac
     assert.equal(calls.length, Number(forward));
     assert.equal(engine.spent.calls, 1);
   }
+});
+
+test('a Desktop 1.8 turn without status can trigger one side review and return its answer to the main chat', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const question = turn('p1', '[[XT_ADVISOR]] Is this change compatible?');
+  Object.assign(question.items.at(-1), { status: 'ended', outcome: 'completed' });
+  const accepted = id => ({ prompt_id: id, submitted: true, accepted_as: 'turn' });
+  const calls = [];
+  const ids = ['side', 'feedback'];
+  const kap = createAdvisorKap({ session: 'chat', version: '1.8.0', uuid: () => ids.shift(), pause: async () => {},
+    local: async (path, options) => {
+      if (path === '/meta') return { capabilities: { agent_close: true } };
+      if (path === '/models') return { items: [{ model: model.id, provider: model.provider, support_efforts: [model.effort] }] };
+      if (path === '/sessions/chat/agents/main/turns?page_size=1') return { turns: [question] };
+      calls.push(path);
+      if (path.endsWith(':btw')) return { agent_id: 'reviewer' };
+      if (path.endsWith('/prompts/side')) {
+        assert.equal(options.method, 'PUT');
+        assert.equal(options.body.agent_id, 'reviewer');
+        assert.match(options.body.content[0].text, /Question: Is this change compatible\?/);
+        return accepted('side');
+      }
+      if (path.endsWith('/agents/reviewer/turns?page_size=4')) return { turns: [turn('side', 'XTOOLS_OK\nCompatible.')] };
+      if (path.endsWith(':close')) return { closed: true };
+      assert.equal(options.method, 'PUT');
+      assert.equal(options.body.metadata['xtools.advisor'], true);
+      assert.match(options.body.content[0].text, /Compatible\./);
+      return accepted('feedback');
+    } });
+  const settings = preferences({ mode: 'smart', primary: model, forward: true });
+  const engine = createAdvisorEngine({ kap, active: () => true, preferences: () => settings, language: () => 'en', changed() {} });
+  t.after(() => engine.dispose());
+  const submit = () => engine.submitted('p1', Response.json({ code: 0, data: accepted('p1') }));
+  await submit();
+  t.mock.timers.tick(321);
+  await setImmediate();
+  await submit();
+  t.mock.timers.tick(321);
+  await setImmediate();
+  assert.deepEqual(calls, ['/sessions/chat:btw', '/sessions/chat/prompts/side', '/sessions/chat/agents/reviewer/turns?page_size=4',
+    '/sessions/chat/agents/reviewer:close', '/sessions/chat/prompts/feedback']);
+  assert.equal(engine.history[0].sent, 'turn');
+  assert.equal(engine.spent.calls, 1);
+});
+
+test('modern prompt receipts watch only confirmed user submissions and never initiate a review on a normal reply', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { engine, reviews, calls } = setup(t, { mode: 'smart', forward: false });
+  const modern = fields => Response.json({ code: 0, data: { prompt_id: 'p1', submitted: true, accepted_as: 'turn', ...fields } });
+  for (const bad of [{ prompt_id: 'p2' }, { submitted: false, status: 'queued', aborted: true },
+    { accepted_as: 'unknown' }, { status: 'failed' }]) {
+    await engine.submitted('p1', modern(bad));
+    assert.equal(engine.watching, false);
+  }
+  await engine.submitted('p1', modern({ accepted_as: 'steer' }));
+  assert.equal(engine.watching, true);
+  t.mock.timers.tick(321);
+  await setImmediate();
+  assert.equal(reviews.length, 0);
+  assert.equal(calls.length, 0);
 });
 
 test('a failed submission can retry the same prompt ID, concurrent receipts start one review at most', async t => {

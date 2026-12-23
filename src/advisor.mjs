@@ -1,4 +1,4 @@
-import { reviewError } from './advisor-kap.mjs';
+import { advisorDelivery, reviewError } from './advisor-kap.mjs';
 import { promptSubmission, remoteHostOrigin, remoteId, remoteIdOrigin } from './remote-identity.mjs';
 
 export const modes = ['manual', 'smart', 'finish', 'steps', 'timer'];
@@ -217,7 +217,12 @@ export function trackAdvisorPrompts(patches, origin, onPrompt, { beginCreation, 
       const json = typeof init?.body === 'string';
       const submitted = json ? submission(init.body) : input?.clone?.().text().then(submission);
       if (!submitted) return next();
-      const eligible = json && !target.steer && submitted.body.delivery !== 'steer';
+      // Desktop also uses steer for Enter while only background tasks remain.
+      // Require a native editor snapshot for steers, not programmatic nudges.
+      const metadata = submitted.body?.metadata;
+      const composer = metadata?.kimi_code_composer;
+      const eligible = json && ((!target.steer && submitted.body.delivery !== 'steer') ||
+        (composer?.doc?.type === 'doc' && typeof metadata.display_text === 'string' && metadata.display_text.trim() !== ''));
       function send(current) {
         const change = eligible && prepare?.(current, submitted.prompt, submitted.body);
         let response;
@@ -233,9 +238,9 @@ export function trackAdvisorPrompts(patches, origin, onPrompt, { beginCreation, 
               change.failed?.(result?.status >= 400 && result.status < 500 && ![408, 499].includes(result.status));
             } else {
               const { code, data } = await result.clone().json();
-              if (code === 0 && data?.prompt_id === change.prompt && ['running', 'queued'].includes(data.status)) change.accepted(data.status);
-              else change.failed?.((typeof code === 'number' && code !== 0) || (data?.prompt_id === change.prompt &&
-                ['failed', 'rejected', 'cancelled'].includes(data.status)));
+              const delivery = advisorDelivery(data, change.prompt);
+              if (code === 0 && (delivery === 'running' || delivery === 'queued')) change.accepted(delivery);
+              else change.failed?.((typeof code === 'number' && code !== 0) || delivery === 'rejected');
             }
           } catch { change.failed?.(false); }
           return result;

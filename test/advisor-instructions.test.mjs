@@ -122,6 +122,72 @@ test('a valid remote receipt is scoped once and cannot affect another host, acco
   assert.deepEqual(await s.send(proxy + '/s/prompts/p3'), body);
 });
 
+const steer = {
+  ...body, delivery: 'steer',
+  metadata: { ...body.metadata, edit_text: 'draft', kimi_code_composer: {
+    ...body.metadata.kimi_code_composer, version: 1, doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+  } },
+};
+
+test('a remote composer steer can open a turn while background jobs run, and carries the guide only once', async t => {
+  const s = fixture(t);
+  const host = remoteHost('account', 'one');
+  const target = s.target = { defaults: host, session: remoteId(host, 's') };
+  const path = '/hosts/' + host + '/proxy/api/v1/sessions/' + target.session + '/prompts/';
+  s.guide.arm(target, 'next');
+  s.result = () => Response.json({ code: 0, data: { prompt_id: 'msg_1', submitted: true, accepted_as: 'turn' } });
+  const sent = await s.send(path + 'msg_1', steer);
+  assert.deepEqual(sent, { ...steer, content: [...steer.content, { type: 'text', text: '\n\n' + copy.en.ask }] });
+  await setImmediate();
+  assert.equal(s.guide.status(target), 'active');
+  s.reload();
+  s.result = undefined;
+  assert.deepEqual(await s.send(path + 'msg_1', steer), sent);
+  assert.deepEqual(await s.send(path + 'msg_2', steer), steer);
+  assert.deepEqual(await s.send(path + 'msg_3'), body);
+  assert.equal(s.calls.length, 4);
+  s.guide.observe(JSON.stringify(tagRemote(JSON.parse(frame()), host)));
+  assert.equal(s.guide.pending(target), 'restore');
+  assert.deepEqual(await s.send(path + 'msg_4', steer), sent);
+  await setImmediate();
+  s.guide.cancel(target);
+  assert.deepEqual(await s.send(path + 'msg_5', steer), steer);
+});
+
+test('modern turn, steer and queue receipts settle only the matching submitted prompt', async t => {
+  for (const [fields, state] of [
+    [{ accepted_as: 'turn' }, 'active'], [{ accepted_as: 'steer' }, 'active'],
+    [{ accepted_as: 'queue' }, 'queued'], [{ accepted_as: 'queue', status: 'queued' }, 'queued'],
+    [{ accepted_as: 'turn', prompt_id: 'other' }, 'uncertain'], [{ accepted_as: 'unknown' }, 'uncertain'],
+    [{ accepted_as: 'steer', submitted: false, aborted: true }, 'pending'],
+    [{ status: 'queued', submitted: false, aborted: true }, 'pending'],
+  ]) {
+    const s = fixture(t);
+    s.guide.arm(first, 'next');
+    s.result = () => Response.json({ code: 0, data: { prompt_id: 'p1', submitted: true, ...fields } });
+    await s.prompt('p1');
+    await setImmediate();
+    assert.equal(s.guide.status(first), state, JSON.stringify(fields));
+    if (state === 'pending') assert.equal(s.guide.pending(first), 'retry');
+  }
+});
+
+test('only a native main composer steer can attach pending instructions', async t => {
+  const s = fixture(t);
+  s.guide.arm(first, 'next');
+  for (const extra of [{ agent_id: 'side' }, { goal_control: 'pause' }, { metadata: {} },
+    { metadata: { ...steer.metadata, 'xtools.advisor': true } }]) {
+    const request = { ...steer, ...extra };
+    assert.deepEqual(await s.prompt('skip', request), request);
+    assert.equal(s.guide.pending(first), 'next');
+  }
+  const legacy = { ...steer, prompt_id: 'p1' };
+  delete legacy.delivery;
+  assert.equal((await s.send('/sessions/s/steer', legacy, 'POST')).content.length, 3);
+  await setImmediate();
+  assert.equal(s.guide.status(first), 'active');
+});
+
 test('failed, foreign or SSH creation and non-main traffic cannot arm or consume the guide', async t => {
   const s = fixture(t);
   for (const result of [{ code: 1, data: { id: 's' } }, { code: 0, data: { id: 's', host_id: 'ssh' } },
