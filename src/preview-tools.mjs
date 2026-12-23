@@ -1,4 +1,4 @@
-import { icon, nativeInstances } from './native-ui.mjs';
+import { iconButton, nativeInstances } from './native-ui.mjs';
 
 const selectedTab = '.ptb-tab-main[aria-selected="true"][data-tab-id]';
 const diffPanels = '.global-preview.open .pt-body :is(.changes-pane.panel-file-head, .td.panel-file-head)';
@@ -143,10 +143,10 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
     trigger = document.createElement('span');
     trigger.className = 'xtools-preview-trigger';
     actions.prepend(trigger);
-    triggerView = nativeUi.mount(trigger, (api) => api.vnode(api.IconButton ?? api.Button, {
-      size: 'xs', variant: 'ghost', label: words[language()].find, 'aria-label': words[language()].find,
-      tooltip: words[language()].find + ' (Ctrl+F)', 'aria-expanded': isOpen(), onClick: () => setOpen(!isOpen()),
-    }, { default: () => icon(api, 'search') ?? '⌕' }));
+    triggerView = nativeUi.mount(trigger, (api) => iconButton(api, 'search', words[language()].find, {
+      tooltip: words[language()].find + ' (Ctrl+F)', fallback: '⌕',
+      'aria-expanded': isOpen(), onClick: () => setOpen(!isOpen()),
+    }));
     bar = document.createElement('div');
     bar.className = 'xtools-preview-find';
     content.before(bar);
@@ -154,17 +154,16 @@ export function installPreviewTools(window, app, { scope, nativeUi, activeSessio
       bar.hidden = !isOpen();
       const copy = words[language()];
       const h = api.vnode;
-      const button = (name, symbol, action, disabled = false) => h(api.Button, {
-        size: 'xs', variant: 'ghost', title: name, 'aria-label': name, disabled, onClick: action,
-      }, { default: () => symbol });
+      const button = (label, glyph, fallback, onClick, disabled = false) =>
+        iconButton(api, glyph, label, { fallback, disabled, onClick });
       return h('div', { class: 'xtools-preview-find-controls', role: 'search', 'aria-label': copy.find }, [
         h(api.Input, { size: 'xs', class: 'xtools-preview-query', modelValue: query, maxlength: 240,
           placeholder: copy.find, 'aria-label': copy.find, 'onUpdate:modelValue': (value) => search(String(value).slice(0, 240)) }),
         h('span', { class: 'xtools-preview-match-count', role: 'status' },
           query ? matches.length ? (selected + 1) + ' / ' + matches.length : copy.empty : ''),
-        button(copy.previous, '↑', () => step(-1), !matches.length),
-        button(copy.next, '↓', () => step(1), !matches.length),
-        button(copy.close, '×', () => setOpen(false)),
+        button(copy.previous, 'arrow-up', '↑', () => step(-1), !matches.length),
+        button(copy.next, 'arrow-down', '↓', () => step(1), !matches.length),
+        button(copy.close, 'close', '×', () => setOpen(false)),
       ]);
     });
     if (kind !== 'preview' && !body.hasAttribute('tabindex')) {

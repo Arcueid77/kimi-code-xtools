@@ -254,6 +254,31 @@ function fixtureWindow() {
   };
 }
 
+test('advisor traffic including side chat writes stays on the selected device and fails closed on disconnect', async () => {
+  const { window, calls, disconnectOffice } = fixtureWindow();
+  const adapter = installRemoteAdapter(window);
+  try {
+    await adapter.refresh(true);
+    adapter.select('office', true);
+    adapter.select('studio', true);
+    const session = '/sessions/' + remoteId(remoteA, 'same');
+    const start = calls.length;
+    await adapter.requestAdvisor(remoteA, '/models', {});
+    await adapter.requestAdvisor(remoteA, session + ':btw', { body: {} });
+    await adapter.requestAdvisor(remoteA, session + '/prompts/id1', { method: 'PUT', body: { agent_id: 'agent-1' } });
+    await adapter.requestAdvisor(remoteA, session + '/agents/agent-1:close', { body: {} });
+    await assert.rejects(adapter.requestAdvisor(remoteB, session + ':btw', { body: {} }), /cross-device-id/);
+    assert.deepEqual(calls.slice(start).filter(([, path]) => path.includes('/rc/') && !path.endsWith('/workspaces') &&
+      !path.endsWith('/sessions')).map(([verb, path]) => [verb, path]), [
+      ['GET', '/rc/account/office/models'], ['POST', '/rc/account/office/sessions/same:btw'],
+      ['PUT', '/rc/account/office/sessions/same/prompts/id1'], ['POST', '/rc/account/office/sessions/same/agents/agent-1:close'],
+    ]);
+    disconnectOffice();
+    await adapter.refresh(true);
+    await assert.rejects(adapter.requestAdvisor(remoteA, session + ':btw', { body: {} }), /remote-advisor-unavailable/);
+  } finally { await adapter.dispose(); }
+});
+
 test('CLI import requests reuse scoped transport and reject disconnected targets', async () => {
   const { window, calls, disconnectOffice } = fixtureWindow();
   const adapter = installRemoteAdapter(window);

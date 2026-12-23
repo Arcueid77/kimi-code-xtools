@@ -403,7 +403,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       control.variant = primary ? 'primary' : 'secondary';
       if (!control.view && nativeUi.available && node.isConnected && key !== 'search') {
         control.view = nativeUi.replace(node, 'Button', (api) => api.vnode(api.Button, {
-          type: 'button', size: 'sm', variant: control.variant,
+          type: 'button', size: 'md', variant: control.variant,
           icon: { back: 'arrow-left', create: 'chat-new', copy: 'copy', download: 'download' }[key],
           class: 'xtools-workspace-button', 'data-action': key, hidden: key === 'open' && !created,
           disabled: control.disabled, onClick: action,

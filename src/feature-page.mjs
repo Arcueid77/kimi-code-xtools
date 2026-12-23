@@ -1,3 +1,4 @@
+import { lineIcon } from './native-ui.mjs';
 import { featureDefinitions, modes, profiles } from './feature-config.mjs';
 import { desktopSupport } from './compatibility.mjs';
 import { cliSources } from './cli-sources.mjs';
@@ -105,6 +106,7 @@ const featureKeywords = {
   'chat.cli-import': '导入会话 交接 import sessions handoff Kimi Code ' +
     Object.entries(cliSources).map(([id, name]) => [id, name, name.replaceAll(' ', '')].join(' ')).join(' '),
   'chat.project-handoff': '跨项目 交接 handoff',
+  'chat.advisor': '双模型 顾问模型 自动审阅 复核 咨询 advisor review second opinion',
   'chat.preview-tools': 'Git Diff 查找 搜索 Ctrl+F Command+F find search',
   'chat.history-images': '历史图片 懒加载 按需加载 远端卡顿 截图 lazy load images screenshots',
   'chat.full-search': '本机正文搜索 搜索本机正文 历史搜索 全文搜索 local text search history',
@@ -139,7 +141,7 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
   const search = document.createElement('input');
   search.type = 'search';
   search.maxLength = 120;
-  searchField.append(searchLabel, search);
+  searchField.append(searchLabel, lineIcon(document, 'search'), search);
   const noMatches = document.createElement('p');
   noMatches.className = 'xtools-workspace-note xtools-empty-state';
   noMatches.setAttribute('role', 'status');
@@ -182,6 +184,7 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
   const disable = button(() => { note = ''; void api.disableAll(); });
   const safe = button(async () => { if (!(await api.safe())) { note = 'failedSafe'; render(); } });
   summary.className = 'xtools-feature-actions';
+  disable.classList.add('xtools-danger');
   summary.append(profile, recommended, probe, disable);
   root.append(searchField, summary, compatibility, info, table, noMatches);
   const download = button(() => {
@@ -209,6 +212,16 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     groups.set(group, { section, heading, list });
   }
 
+  const advisor = document.createElement('div');
+  advisor.className = 'xtools-workflow-actions xtools-advisor-settings';
+  const configure = button(() => {
+    advisorStatus.textContent = api.openAdvisor?.() ? '' : language() === 'zh'
+      ? '请确认账号已就绪，并选择本机或已连接的 XTools 远程主机。'
+      : 'Check the account and choose a local or connected XTools remote host.';
+  });
+  const advisorStatus = document.createElement('span');
+  advisorStatus.setAttribute('role', 'status');
+  advisor.append(configure, advisorStatus);
   for (const { id } of featureDefinitions) {
     const row = document.createElement('div');
     row.className = 'xtools-workspace-row';
@@ -220,12 +233,13 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     const mode = select(modes, (value) => void api.mode(id, value));
     row.append(caption, mode);
     let entry = row;
-    if (details[id]) {
+    const extra = id === 'chat.advisor' ? advisor : details[id];
+    if (extra) {
       const panel = document.createElement('section');
       panel.className = 'xtools-feature-panel';
       panel.dataset.xtoolsFeature = id;
       panel.setAttribute('aria-labelledby', title.id);
-      panel.append(row, details[id]);
+      panel.append(row, extra);
       entry = panel;
     }
     groups.get(groupByModule[id.split('.')[0]] ?? 'preferences').list.append(entry);
@@ -257,7 +271,7 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     };
     compatibility.textContent = [`Kimi Code ${value.boot.desktopVersion || '—'}`, statusLabel[match],
       zh ? '「运行中」表示模块已启动，实际操作需另行验证。' : 'Running means the module started. Live operations require separate verification.'].join(' · ');
-    searchLabel.textContent = copy.search;
+    searchLabel.textContent = search.placeholder = copy.search;
     for (const [group, { heading }] of groups) heading.textContent = copy[group];
     profileLabel.textContent = copy.profile;
     preset.value = value.settings.profile;
@@ -266,6 +280,9 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     probe.textContent = copy.probe;
     disable.textContent = copy.disable;
     safe.textContent = copy.safe;
+    configure.textContent = zh ? '配置顾问' : 'Configure advisors';
+    advisor.hidden = value.states['chat.advisor']?.state !== 'running';
+    advisorStatus.textContent = '';
     download.textContent = copy.export;
     info.textContent = copy[note === 'failedSafe' && value.boot.runtime ? 'failedSafeLauncher' : note] ??
       (!value.stored ? copy.localOnly : '');
@@ -285,7 +302,9 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
       detail.textContent = [unverified ? copy.unverified : copy[detail.dataset.state],
       copy[launcherTerminal ? 'runtime-terminal-unavailable' : remove ? 'terminal-remove' : status.reason] ??
         (status.state === 'restart-required' ? copy.explainRestart : ''),
-      deps ? `${copy.dependencies} ${deps}` : ''].filter(Boolean).join(' · ');
+      deps ? `${copy.dependencies} ${deps}` : '',
+      id === 'chat.advisor' && (zh ? '在输入框的模型旁显示「顾问」。默认不选顾问。咨询时会共享对话上下文并额外消耗用量。'
+        : 'Show Advisor beside the model picker. No advisor is selected by default. Reviews share context and use extra tokens.')].filter(Boolean).join(' · ');
     }
     filter(copy);
     const { desktopVersion, bundle, bundleHash, revision, terminal } = value.boot;
@@ -293,7 +312,9 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
       profile: value.settings.profile, features: value.states, hookConflicts: value.hookConflicts }, null, 2);
     for (const entry of buttons) {
       if (!entry.view) entry.view = nativeUi.replace(entry.node, 'Button', (ui) => ui.vnode(ui.Button, {
-        size: 'sm', variant: 'secondary', onClick: entry.action,
+        size: 'md', variant: 'secondary', onClick: entry.action,
+        icon: entry.node === download ? 'download' : entry.node === probe ? 'refresh' : undefined,
+        danger: entry.node === disable,
       }, { default: () => entry.node.textContent }));
       else entry.view.update();
     }

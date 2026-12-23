@@ -32,6 +32,7 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
   'attention.mjs', 'session-markdown.mjs', 'request-events.mjs', 'request-page.mjs', 'quota-card.mjs', 'session-tools.mjs', 'bookmarks.mjs',
   'file-references.mjs', 'preview-tools.mjs', 'history-images.mjs', 'sidebar-tools.mjs', 'request-metrics.mjs', 'runtime-bootstrap.mjs',
   'diagnostic-insights.mjs', 'editor-flow.mjs', 'local-search.mjs', 'appearance.mjs', 'workflow-page.mjs',
+  'advisor.mjs', 'advisor-kap.mjs', 'advisor-engine.mjs', 'advisor-instructions.mjs', 'advisor-panel.mjs',
   'secret-redaction.mjs', 'cli-sources.mjs', 'prompt-snippets.mjs', 'config-repair.mjs', 'compatibility.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
@@ -278,7 +279,7 @@ function stageOfflineCache(base, app, bridge) {
 }
 
 export async function installWindowsDesktop(input, {
-  base = profileDirectory(), startup, applyRenderer, repair, release,
+  base = profileDirectory(), startup, applyRenderer, repair, release, refresh = false,
 } = {}) {
   const renderer = loadRenderer(input);
   const app = isWindowsDesktop(renderer.dir) ? dirname(dirname(renderer.dir)) : renderer.dir;
@@ -311,10 +312,20 @@ export async function installWindowsDesktop(input, {
     try {
       cached ??= stageOfflineCache(base, renderer.dir, activeBridge);
       const info = { base, sourceDir: cacheSource(base, cached.id), bridgeBuild: activeBridge.revision, automatic: release === 'auto' };
+      // An explicitly requested local refresh uses the same idle-only handoff as
+      // a repair. Never invent a release ID or replace the user's running process.
+      if (refresh && !repair && !release) info.repairId = randomUUID();
       const { cacheSaved, ...installed } = applyRenderer
         ? await applyRenderer(renderer.dir, info) : await installCachedRenderer(renderer.dir, info);
       if (installed.revision !== cached.revision) throw new Error('客户端版本与离线缓存不一致。');
-      if (!cacheSaved && !repair) await writeJson(offlineCachePath(base), { ...cached, releaseId: installed.releaseId });
+      if ((!cacheSaved || info.repairId) && !repair) await writeJson(offlineCachePath(base), { ...cached, releaseId: installed.releaseId });
+      if (info.repairId) {
+        if (inspectDesktop(input).repairId !== info.repairId || (await probeRepair(base)).phase !== 'healthy' ||
+            (await bridgeStatus(base))?.build !== activeBridge.revision) throw new Error('本机安装回读失败，未请求窗口重载。');
+        await writeJson(join(updateDirectory(base), 'repair.json'), {
+          phase: 'pending-refresh', id: info.repairId, cacheId: cached.id, attemptedAt: Date.now(),
+        });
+      }
       if (previous && installed.releaseId && installed.releaseId !== previous.id) {
         await writeJson(join(updateDirectory(base), 'rollback.json'),
           { ...previous, fromId: installed.releaseId, fromRevision: installed.revision })
@@ -384,10 +395,10 @@ async function applyConfiguredEntry(input, base, startup, releaseId) {
   return installDesktopWithElevation(renderer.dir, { base, startup, releaseId });
 }
 
-export async function installDesktopWithElevation(input, { base = profileDirectory(), startup, releaseId } = {}) {
+export async function installDesktopWithElevation(input, { base = profileDirectory(), startup, releaseId, refresh = false } = {}) {
   const receipt = join(base, `renderer-install-${randomUUID()}.json`);
   try {
-    return await installWindowsDesktop(input, { base, startup, applyRenderer: (app, info) =>
+    return await installWindowsDesktop(input, { base, startup, refresh, applyRenderer: (app, info) =>
       applyWindowsRenderer(app, { ...info, releaseId }, receipt) });
   } finally {
     await unlink(receipt).catch(() => {});

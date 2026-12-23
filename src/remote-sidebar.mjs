@@ -1,5 +1,5 @@
 import { remoteIdOrigin } from './remote-identity.mjs';
-import { icon, nativeInstances } from './native-ui.mjs';
+import { icon, iconButton, nativeInstances } from './native-ui.mjs';
 import { remoteProjectDialog } from './remote-project-dialog.mjs';
 
 const messages = {
@@ -51,7 +51,8 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
   }
   function text(node, value) { if (node.textContent !== value) node.textContent = value; }
   function nativeButton(api, label, props) {
-    return api.vnode(api.Button, { variant: 'ghost', size: 'xs', ...props }, { default: () => label });
+    return api.vnode(api.Button, { size: 'xs', variant: 'secondary', ...props,
+      class: [props.class, { 'xtools-quiet': !props.variant }] }, { default: () => label });
   }
 
   function statusBadge(api, device, label) {
@@ -178,7 +179,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
               'aria-label': label.ssh, 'aria-invalid': invalid, error: invalid, autocomplete: 'off', spellcheck: false,
               onVnodeMounted: ({ el }) => el?.focus(),
               'onUpdate:modelValue': (value) => { draft = value; invalid = false; mounted?.update(); } }),
-            nativeButton(api, label.save, { type: 'submit' }),
+            nativeButton(api, label.save, { type: 'submit', variant: 'primary' }),
             nativeButton(api, label.cancel, { onClick: closeEditor }),
           ]));
           if (invalid) rows.push(h('p', { class: 'xtools-rc-help', role: 'alert' }, label.invalidSsh));
@@ -187,7 +188,7 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       if (state.status !== 'ready' || !devices.length) rows.push(feedback(api,
         state.status === 'ready' ? label.noDevices : state.status === 'idle' ? label.connecting :
           state.status === 'login-required' ? label.login : label.failure, { loading: state.status === 'idle' }));
-      rows.push(nativeButton(api, label.refresh, { disabled: state.checking, onClick: () => void adapter.refresh(true) }));
+      rows.push(nativeButton(api, label.refresh, { loading: state.checking, icon: 'refresh', disabled: state.checking, onClick: () => void adapter.refresh(true) }));
       const controls = h('div', { class: 'xtools-rc-manager', role: 'group', 'aria-label': label.title }, rows);
       return close ? h(api.Menu, {
         id: 'xtools-rc-sidebar-manager', role: 'dialog', 'aria-label': label.title, class: 'xtools-rc-manager-menu',
@@ -440,15 +441,15 @@ export function createRemoteSidebar(adapter, { language, activeSession, schedule
       },
     }, [
       h(api.MenuItem ?? api.Button, {
-        class: 'xtools-rc-host-heading', role: 'button', variant: 'ghost', 'data-xtools-host': hostId,
+        class: api.MenuItem ? 'xtools-rc-host-heading' : 'xtools-rc-host-heading xtools-quiet',
+        variant: api.MenuItem ? undefined : 'secondary', role: 'button', 'data-xtools-host': hostId,
         title: cached || device.name, expanded: open, 'aria-expanded': open,
       }, { default: () => [icon(api, open ? 'chevron-down' : 'chevron-right'),
         h('span', { class: 'xtools-rc-device-name' }, device.name)] }),
-      h(api.IconButton ?? api.Button, {
-        class: 'side-section-toggle xtools-rc-new-project', size: 'sm', type: 'button', label: tooltip,
-        tooltip, 'aria-label': tooltip, 'aria-haspopup': 'dialog', title: api.IconButton ? undefined : tooltip,
+      iconButton(api, 'folder-plus', tooltip, {
+        class: 'side-section-toggle xtools-rc-new-project', fallback: '+', 'aria-haspopup': 'dialog',
         onClick(event) { event.stopPropagation(); newProject(device); },
-      }, { default: () => icon(api, 'folder-plus', 'md') ?? '+' }),
+      }),
       statusBadge(api, device, label),
     ])];
     if (open && status !== 'online') {

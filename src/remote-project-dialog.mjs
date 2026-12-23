@@ -1,4 +1,4 @@
-import { icon } from './native-ui.mjs';
+import { icon, iconButton } from './native-ui.mjs';
 import { windowsPath } from './remote-project.mjs';
 
 const messages = {
@@ -116,10 +116,8 @@ export function remoteProjectDialog({ adapter, device, language, nativeUi, onClo
     const ready = directory && directory.path === path;
     const problem = online ? failure : status === 'offline' ? 'device-offline' : 'remote-unavailable';
     const button = (text, onClick, disabled, variant = 'secondary', props = {}) =>
-      h(api.Button, { type: 'button', size: 'sm', variant, onClick, disabled, ...props }, { default: () => text });
-    const action = (name, label, onClick, disabled) => h(api.IconButton ?? api.Button, {
-      type: 'button', variant: 'ghost', size: 'sm', label, title: label, 'aria-label': label, onClick, disabled,
-    }, { default: () => icon(api, name, 'md') ?? label });
+      h(api.Button, { type: 'button', size: 'md', variant, onClick, disabled, ...props }, { default: () => text });
+    const action = (name, label, onClick, disabled) => iconButton(api, name, label, { onClick, disabled });
     const field = (label, value, change, enter, props) => h(api.Input, {
       size: 'sm', 'aria-label': label, placeholder: label, modelValue: value, readonly: blocked,
       autocomplete: 'off', spellcheck: false, 'onUpdate:modelValue': (v) => { change(v); failure = undefined; update(); },
@@ -169,7 +167,7 @@ export function remoteProjectDialog({ adapter, device, language, nativeUi, onClo
         busy === 'browse' || (directory && !directory.entries.length)
           ? [h('p', { role: 'status' }, busy === 'browse' ? t.loading : t.empty)]
           : directory?.entries.map((item) => h(api.MenuItem ?? api.Button, {
-            key: item.path, variant: 'ghost', role: 'button', title: item.path, disabled: blocked || editing,
+            key: item.path, class: api.MenuItem ? undefined : 'xtools-quiet', variant: api.MenuItem ? undefined : 'secondary', role: 'button', title: item.path, disabled: blocked || editing,
             onClick: () => browse(item.path),
           }, { default: () => [icon(api, 'folder-closed'), h('span', null, item.name)] }))),
       h('footer', null, [

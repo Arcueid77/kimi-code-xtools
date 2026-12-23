@@ -44,7 +44,7 @@ const words = {
   },
 };
 
-export function createWorkflowPage(window, { language, options, saveOptions, active, control, appearance, exportPortable, previewPortable }) {
+export function createWorkflowPage(window, { language, nativeUi, options, saveOptions, active, control, appearance, exportPortable, previewPortable }) {
   const document = window.document;
   const labels = [], updates = [];
   let view, capability, loading, operation, preview, etag, connection;
@@ -90,8 +90,10 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     return input;
   }
   const layout = document.createDocumentFragment();
+  let compactView;
   const compact = element('input');
   compact.type = 'checkbox';
+  compact.setAttribute('role', 'switch');
   const bubble = element('input');
   bubble.type = 'color';
   const paste = element('input');
@@ -116,10 +118,14 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     });
   }
   const resetColor = button('reset', () => saveOptions({ ...options(), bubble: '' }));
-  const resetRow = element('div');
-  resetRow.className = 'xtools-workspace-row xtools-color-reset';
-  resetRow.append(resetColor);
-  layout.append(resetRow);
+  resetColor.classList.add('xtools-quiet');
+  const colorRow = element('div');
+  colorRow.className = 'xtools-workspace-row xtools-color-reset';
+  const colorLabel = bubble.parentElement;
+  colorLabel.replaceWith(colorRow);
+  colorLabel.className = '';
+  colorLabel.htmlFor = bubble.id = 'xtools-workflow-bubble';
+  colorRow.append(colorLabel, actions(bubble, resetColor));
   updates.push(() => { resetColor.disabled = !active('appearance.tuning') || !options().bubble; });
 
   const featureDetails = {};
@@ -258,6 +264,12 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
     const label = copy();
     for (const translate of labels) translate();
     for (const update of updates) update();
+    if (view === 'settings' && !compactView) {
+      compactView = nativeUi?.replace(compact, 'Switch', api => api.vnode(api.Switch, {
+        modelValue: compact.checked, disabled: compact.disabled, label: copy().compact,
+        'onUpdate:modelValue': checked => { compact.checked = checked; compact.onchange(); },
+      }));
+    } else compactView?.update();
     const allowed = Boolean(capability?.secure) && !operation;
     const hookActive = allowed && active('attention.webhook');
     const davActive = allowed && active('settings.webdav');
@@ -284,6 +296,8 @@ export function createWorkflowPage(window, { language, options, saveOptions, act
   return { groups: { layout, dav }, featureDetails, render, visible(value) {
     if (value === view) return;
     ++epoch;
+    compactView?.dispose();
+    compactView = undefined;
     view = value;
     loading?.abort();
     operation?.abort();

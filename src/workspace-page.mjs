@@ -639,11 +639,13 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       const component = data.options ? 'SegmentedControl' : toggle ? 'Switch' : 'Button';
       control.data = data;
       if (!control.view) control.view = nativeUi.replace(fallback, component, (api) => {
-        const { label, hidden, disabled, modelValue, options, variant = 'ghost', selected, icon } = control.data;
+        const { label, hidden, disabled, modelValue, options, variant, selected, icon } = control.data;
         const props = { ...attributes, hidden, disabled };
         if (options) return api.vnode(api.SegmentedControl, { ...props, size: 'sm', modelValue, options, 'onUpdate:modelValue': activate });
         if (toggle) return api.vnode(api.Switch, { ...props, label, modelValue, 'onUpdate:modelValue': activate });
-        return api.vnode(api.Button, { ...props, size: 'sm', variant, icon, 'aria-current': selected ? 'page' : undefined,
+        // Desktop 1.7 has xs/md/lg buttons. Quiet actions use the same spacing as the native settings list.
+        return api.vnode(api.Button, { ...props, size: 'md', variant: variant ?? 'secondary', icon,
+          class: [props.class, { 'xtools-quiet': !variant }], 'aria-current': selected ? 'page' : undefined,
           onClick: activate }, { default: () => label });
       });
       if (control.view) control.view.update();
@@ -654,7 +656,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
           for (const [index, option] of data.options.entries()) setText(fallback.options[index], option.label);
           fallback.value = data.modelValue;
         } else if (toggle) fallback.setAttribute('aria-checked', String(data.modelValue));
-        else setText(fallback, data.label);
+        else {
+          setText(fallback, data.label);
+          fallback.classList.toggle('xtools-quiet', !data.variant);
+        }
         if (data.selected) fallback.setAttribute('aria-current', 'page');
         else fallback.removeAttribute('aria-current');
       }

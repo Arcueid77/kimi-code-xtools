@@ -85,7 +85,7 @@ export function installProjectHandoff(window, app, { scope, nativeUi, language, 
       <div class="xtools-workflow-actions">
         <button class="xtools-workspace-button" type="button" data-copy="cancel"></button>
         <button class="xtools-workspace-button" type="button" data-copy="preview"></button>
-        <button class="xtools-workspace-button" type="submit" data-copy="draft"></button>
+        <button class="xtools-workspace-button xtools-workspace-primary" type="submit" data-copy="draft"></button>
         <button class="xtools-workspace-button" type="submit" data-copy="send"></button>
       </div>
     </form>`;

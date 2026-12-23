@@ -37,6 +37,7 @@ import { createLocalSearchPage } from './local-search.mjs';
 import { applyTuning, createAppearance } from './appearance.mjs';
 import { createWorkflowPage } from './workflow-page.mjs';
 import { createSnippetLibrary, installPromptSnippets, previewSnippetImport } from './prompt-snippets.mjs';
+import { mountAdvisors } from './advisor-panel.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
 import { createConfigRepair } from './config-repair.mjs';
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
@@ -216,10 +217,13 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   let attention;
   let attentionEvents = false;
   const nativeCompletions = new Map();
-  const metricsFeed = { observe(data) { meter?.observe(data); requestCapture?.observe(data); attention?.observe(data); } };
+  let advisors;
+  const metricsFeed = { observe(data) {
+    meter?.observe(data); requestCapture?.observe(data); attention?.observe(data); advisors?.observe(data);
+  } };
   function observeLocalMetrics() { localMetrics ??= observeKapSocket(window, metricsFeed, patches); }
   function releaseLocalMetrics() {
-    if (meter || requestCapture || attentionEvents) return;
+    if (meter || requestCapture || attentionEvents || advisors?.tracking) return;
     localMetrics?.();
     localMetrics = undefined;
   }
@@ -266,6 +270,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       identityStamp = stamp;
       identityRead = undefined;
       knownIdentity = undefined;
+      advisors?.reset();
       meter?.clear();
       nativeCompletions.clear();
       historyWriteFailed = false;
@@ -358,7 +363,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     readContext: (target, signal) => target && !target.host && localKap(window, patches.fetch,
       '/sessions/' + encodeURIComponent(target.session) + '/context/summary', { signal, timeout: 4_000 }),
   });
-  const quotaCard = createQuotaCard(window, { read: remote.readQuota, identity: requestIdentity, language, capture: diagnostics.capture });
+  const quotaCard = createQuotaCard(window, { nativeUi, read: remote.readQuota, identity: requestIdentity, language, capture: diagnostics.capture });
   attention = createAttention(window, { language, onChange: schedule, openSession: remote.openSession,
     identity: requestIdentity, verify: (id, signal) => remote.readTurnPage(id, undefined, signal),
     hostOf: (id) => remoteIdOrigin(id)?.host,
@@ -516,7 +521,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     };
   }
   const workflowPage = createWorkflowPage(window, {
-    language, control, appearance, active: (id) => manager?.active(id),
+    language, control, appearance, nativeUi, active: (id) => manager?.active(id),
     options: () => workflowOptions(settings.options),
     saveOptions: (options) => save({ ...settings, options: workflowOptions(options) }),
     async exportPortable() {
@@ -553,6 +558,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     previewPreferences,
     features: {
       active: (id) => manager.active(id),
+      openAdvisor: () => advisors?.open(),
       snapshot: () => ({ settings, states: manager.describe(), stored, boot, hookConflicts: patches.conflicts() }),
       mode: (id, mode) => save(setFeatureMode(settings, id, mode)),
       preset: (profile) => save(featurePreset(profile, { terminalInstalled: boot.terminal })),
@@ -570,8 +576,32 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     return store('kimi.sessions')?.activeSessionId;
   }
 
+  function advisorTarget(host, session) {
+    const identity = requestIdentity();
+    if (!identity?.account || store('kimi.auth')?.switchingWorkspaceKey) return;
+    const device = host && remote.describe().devices.find(row => row.hostId === host && row.selected && row.status === 'online');
+    if (host && (!device || remoteHostOrigin(host)?.account !== identity.account)) return;
+    const key = id => JSON.stringify([identity.account, identity.space, host || null, id || null]);
+    return { session, host, name: device?.name, key: key(session), defaults: key(),
+      version: host ? device.version : boot.desktopVersion };
+  }
+
+  function advisorContext() {
+    const session = activeSession();
+    const source = store('kimi.sessions')?.sessions?.find(row => row.id === session);
+    const route = sessionIdAtPath(window.location.pathname);
+    if ((route && route !== session) || (session && !source)) return;
+    const scoped = remoteIdOrigin(session);
+    const host = session ? scoped?.host : workspaceView().visible?.hostId;
+    if (session && ((!scoped && (!isLocal(session) || /^xrc[_.]/.test(session))) ||
+        (source.hostId && source.hostId !== host))) return;
+    const target = advisorTarget(host, session);
+    if (target && typeof source?.model === 'string') target.model = source.model;
+    return target;
+  }
+
   function canReload() {
-    if (cliImportPage.importing || projectHandoff?.busy) return false;
+    if (cliImportPage.importing || projectHandoff?.busy || advisors?.busy) return false;
     const sessions = store('kimi.sessions');
     if (!sessions) return false;
     const chat = sessions.sessions?.find((session) => session.id === sessions.activeSessionId);
@@ -658,6 +688,17 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         indicator.tabIndex = 0;
         const id = `xtools-tps-details-${++tooltipId}`;
         indicator.setAttribute('aria-describedby', id);
+        indicator.addEventListener('keydown', (event) => {
+          if (event.key === 'Escape') indicator.dataset.dismissed = '';
+        });
+        const reset = () => {
+          indicator.removeAttribute('data-dismissed');
+          const tip = indicator.querySelector('.xtools-tps-tooltip');
+          const shift = indicator.getBoundingClientRect().right - tip.offsetWidth - 12;
+          indicator.style.setProperty('--xtools-tip-shift', Math.min(0, shift) + 'px');
+        };
+        indicator.addEventListener('focus', reset);
+        indicator.addEventListener('pointerenter', reset);
         indicator.innerHTML = `
           <span class="xtools-tps-value" aria-live="polite"></span>
           <span class="xtools-tps-tooltip" role="tooltip" id="${id}">
@@ -697,7 +738,9 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     try {
       const workspaces = store('kimi.workspaces');
       if (!workspaces) throw new Error('native workspace store unavailable');
+      const created = advisors?.beginCreation();
       const id = await openStandaloneSession(window, workspaces, { signal, nativeFetch: patches.fetch });
+      created?.(id);
       workspacePage.close();
       await waitForEditor(id, signal);
       window.requestAnimationFrame(() => {
@@ -1192,6 +1235,22 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         }), ['kimi.sessions', 'kimi.workspaces']);
       },
     },
+    'chat.advisor': {
+      probe() {
+        if (!kapOrigin(window)) return { state: 'unsupported', reason: 'missing-local-kap' };
+        if (!window.HTMLDialogElement?.prototype?.showModal || typeof window.crypto?.randomUUID !== 'function' ||
+            !window.AbortSignal?.any) return { state: 'unsupported', reason: 'missing-native-composer' };
+        return patches.available('fetch') ? storeProbe('kimi.sessions', [], 'kap-side-chat') : networkProbe('fetch');
+      },
+      start({ scope }) {
+        const panel = mountAdvisors(window, app, { scope, language, context: advisorContext, hostTarget: advisorTarget,
+          onTracking: enabled => enabled ? observeLocalMetrics() : releaseLocalMetrics(),
+          patches, origin: () => kapOrigin(window), portable: boot.portable, local: kap, remote: remote.requestAdvisor, schedule });
+        advisors = panel;
+        scope.own(() => { advisors = undefined; releaseLocalMetrics(); });
+        draw(scope, 'advisor', panel.paint, ['kimi.sessions', 'kimi.workspaces', 'kimi.auth']);
+      },
+    },
     'chat.standalone': {
       probe: () => storeProbe('kimi.workspaces', ['applyWorkspaceRename'], 'native-workspaces'),
       start({ scope }) {
@@ -1494,8 +1553,13 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         settings = candidate;
         await manager.update(settings);
       }
+      // A background reload can leave the first animation frame suspended.
+      // Use the existing settings tick to attach the picker once the toolbar exists.
+      if (scheduled && advisors && !advisors.pickerReady) renderers.get('advisor')?.();
       const diagnostics = { revision: boot.revision, desktopVersion: boot.desktopVersion, bundle: boot.bundle,
         bundleHash: boot.bundleHash, features: manager.describe(), hookConflicts: patches.conflicts() };
+      const advisor = diagnostics.features['chat.advisor'];
+      if (advisors && advisor?.state === 'running') advisor.evidence = advisors.pickerEvidence;
       const current = JSON.stringify(diagnostics);
       if (current !== lastReport) {
         await control.report(diagnostics);

@@ -1,4 +1,4 @@
-import { icon, nativeInstances } from './native-ui.mjs';
+import { iconButton, nativeInstances } from './native-ui.mjs';
 import { writeSessionSegment } from './remote-session-url.mjs';
 
 const orderKey = 'kimi-code-xtools.session-order.v1';
@@ -223,9 +223,9 @@ export function installSessionOrder(window, app, { scope, nativeUi, language, ch
         actions.prepend(group.reset);
         group.resetView = nativeUi.mount(group.reset, (api) => {
           const label = language() === 'zh' ? '恢复按最近活动排序' : 'Reset to recent activity order';
-          return api.vnode(api.IconButton ?? api.Button, { size: 'sm', variant: 'ghost', label,
-            'aria-label': label, tooltip: label, onClick(event) { event.stopPropagation(); save(key); } },
-          { default: () => icon(api, 'refresh') ?? '↺' });
+          return iconButton(api, 'refresh', label, { fallback: '↺',
+            onClick(event) { event.stopPropagation(); save(key); },
+          });
         });
       } else if (!order && group.reset) {
         group.resetView?.dispose();

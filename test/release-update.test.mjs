@@ -720,6 +720,24 @@ await checkForRelease(stateDir, {
   assert.equal(skips.phase, 'current');
 });
 
+test('verified local install can request an idle refresh without a Release ID', async context => {
+  const { app, base, updates } = await fixture(context);
+  await writeJson(join(updates, 'config.json'), { enabled: false });
+  await mkdir(join(app, 'assets'));
+  await writeFile(join(app, 'assets', 'main-example.js'), 'export {};');
+  const installed = await installWindowsDesktop(app, { base, startup: { register() {} }, refresh: true });
+  assert.ok(installed.repairId);
+  const status = await releaseStatus(base, installed.bridgeBuild);
+  assert.equal(status.readyRelease, undefined);
+  assert.equal(status.readyRepair, installed.repairId);
+  assert.equal(status.repair.phase, 'pending-refresh');
+  assert.equal((await releaseStatus(base, installed.bridgeBuild, installed.repairId)).repair.phase, 'refreshed');
+  const cached = await readJson(offlineCachePath(base));
+  for (const name of ['advisor', 'advisor-engine', 'advisor-kap', 'advisor-panel']) {
+    assert.ok(cached.assets.some(asset => asset.name === name + '.mjs'));
+  }
+});
+
 test('restores a replaced Kimi renderer from the offline cache and records a pending refresh', async (context) => {
   const { directory, app, base, updates } = await fixture(context);
   const startup = { register() {} };

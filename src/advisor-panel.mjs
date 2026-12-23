@@ -1,0 +1,770 @@
+import { lineIcon as glyph } from './native-ui.mjs';
+import { advisorSettings, limits, modes, preferences, roles, trackAdvisorPrompts } from './advisor.mjs';
+import { createAdvisorEngine } from './advisor-engine.mjs';
+import { createAdvisorInstructions } from './advisor-instructions.mjs';
+import { remoteIdOrigin } from './remote-identity.mjs';
+import { createAdvisorKap } from './advisor-kap.mjs';
+import { insertPlainText } from './editor-flow.mjs';
+
+const copy = {
+  zh: {
+    title: '顾问', execution: '执行模型', watching: '等待审阅时机', stopWatching: '停止本轮自动审阅', sendBoth: '合并转交两份建议',
+    config: '设置', history: '审阅记录', close: '关闭', model: '顾问模型', extra: '第二位顾问', effort: '思考强度', role: '审阅重点',
+    choose: '请选择顾问模型', none: '不使用', follow: '默认', unavailable: '当前主机暂时不可用，请检查连接和模型配置。',
+    host: '此主机暂不支持顾问。请在本机或已连接的 XTools 远程主机上使用。', session: '请先打开已有会话。',
+    local: '本机', native: '跟随原生选择器', loading: '正在读取当前主机的模型…', retry: '重新读取',
+    manual: '仅手动', smart: '执行模型按需调用', finish: '完成时', timer: '按时间', steps: '按步骤', mode: '审阅时机',
+    general: '综合审阅', architecture: '架构设计', requirements: '需求验收', quality: '代码质量', security: '安全与权限',
+    strategy: '协作方式', both: '并行审阅', fallback: '连续失败后若模型提问，由第二位回答',
+    advanced: '高级设置', every: '间隔步数', seconds: '间隔秒数', calls: '每轮咨询次数上限',
+    tokens: '每轮 Token 软上限', timeout: '单次超时（秒）', running: '正在咨询顾问', cancel: '停止审阅',
+    bounds: '每位顾问单独计次。Token 上限为 0 时不限量，超限或缺少用量后停止后续咨询，已发出的请求仍可能产生费用。',
+    smartHelp: '仅在执行模型主动提问时咨询。发送说明后，上下文压缩时会随下一条消息补充一次。',
+    hostHelp: '仅在执行模型主动提问时咨询。新会话首条消息和压缩后的下一条消息会附带说明，发送前可取消。',
+    first: '首条消息将附带顾问说明', next: '下一条消息将附带顾问说明', restoreGuide: '上下文已压缩，下条消息将补充顾问说明',
+    omit: '取消附带顾问说明', preview: '查看顾问说明',
+    saveInsert: '保存并插入说明', waiting: '等待执行模型提问',
+    timerHelp: n => '每 ' + n + ' 秒审阅一次。', stepsHelp: n => '每 ' + n + ' 步审阅一次。',
+    auto: '自动回传建议，可能额外开启一轮付费执行',
+    defaults: '将应用于此主机上未单独设置的会话。', remember: '设为此主机的默认值',
+    two: '双顾问', forwarding: '自动回传', hostDefault: '主机默认',
+    consent: providers => '同意与 ' + providers + ' 共享对话上下文',
+    disclosure: '可能包含文件、工具结果和图片。每次咨询另计用量。',
+    save: '保存', disable: '仅关闭本会话', clear: '清除主机默认值', consult: '立即咨询', question: '想请顾问检查什么？（可选）',
+    ready: '审阅完成', ok: '检查通过', revise: '建议修正', unknown: '待查看', empty: '顾问未返回可用的建议。',
+    failed: '审阅失败，请检查模型与上下文窗口。', emptyChat: '请先发送一条消息。', stale: '对话已变化，建议已过期，请重新审阅。',
+    catalog: '主机没有可用模型。', changed: '模型、供应商或思考强度已变化，请重新选择。', unsupported: '此主机不支持创建并关闭只读侧边对话，请升级 Kimi Code。',
+    cleanup: '无法确认顾问对话已关闭，请在该主机检查侧边对话。',
+    limit: '本轮剩余次数不足。请检查并行顾问数或调整上限。', budget: '本轮用量已达上限或上次用量未知。', timeoutError: '审阅超时',
+    cancelled: '已取消', unconfirmed: '无法确认是否送达，请先检查主会话。', storage: '无法保存本机设置。',
+    send: '交给执行模型', confirm: '将建议作为有标记的补充消息发给执行模型？可能开启新一轮并产生费用。',
+    sent: '已交给执行模型', sending: '正在转交', copy: '复制建议', copied: '已复制', copyFailed: '无法复制，请手动选择文字。',
+    insert: '插入咨询说明', instruction: '插入到输入框后由你确认发送。', skipped: '已搁置', skip: '搁置', restore: '撤销搁置',
+    review: '审阅', request: '执行模型咨询', truncated: '建议过长，已截断',
+    elapsed: '秒', used: '本轮已咨询', usage: '用量未知', dismissed: '收起提示', off: '不选顾问',
+    ask: '本会话中，请自行判断是否需要咨询只读顾问。仅在确实需要时，单独回复一行「[[XT_ADVISOR]] 具体问题」并等待答复。自行核实建议，顾问不能代替用户授权。无需咨询时直接继续任务。',
+  },
+  en: {
+    title: 'Advisor', execution: 'Execution model', watching: 'Waiting for a checkpoint', stopWatching: 'Stop reviews for this turn', sendBoth: 'Send both reviews together',
+    config: 'Settings', history: 'Reviews', close: 'Close', model: 'Advisor model', extra: 'Second advisor', effort: 'Reasoning effort', role: 'Review focus',
+    choose: 'Choose an advisor', none: 'None', follow: 'Default', unavailable: 'Host unavailable. Check the connection and model settings.',
+    host: 'Use a local chat or a connected XTools remote host.', session: 'Open an existing conversation first.',
+    local: 'Local', native: 'Native selection', loading: 'Loading models from this host…', retry: 'Reload models',
+    manual: 'Manual only', smart: 'When the model asks', finish: 'On completion', timer: 'By time', steps: 'By step', mode: 'Review schedule',
+    general: 'General', architecture: 'Architecture', requirements: 'Requirements', quality: 'Code quality', security: 'Security & permissions',
+    strategy: 'Collaboration', both: 'Review in parallel', fallback: 'Second advisor answers requests after repeated errors',
+    advanced: 'Advanced settings', every: 'Step interval', seconds: 'Interval in seconds', calls: 'Consultations per turn',
+    tokens: 'Soft token limit per turn', timeout: 'Timeout in seconds', running: 'Consulting advisor', cancel: 'Stop review',
+    bounds: 'Each advisor counts separately. Zero disables the token limit. Reaching the limit or missing usage blocks further calls. In-flight requests may still cost tokens.',
+    smartHelp: 'Only the execution model can request a review. Once sent, instructions are restored with your next message after compaction.',
+    hostHelp: 'Only the execution model can request a review. Instructions accompany the first message of new chats and the next one after compaction. You can cancel before sending.',
+    first: 'Advisor instructions will accompany your first message', next: 'Advisor instructions will accompany your next message',
+    restoreGuide: 'Context compacted. Your next message will restore advisor instructions.',
+    omit: 'Cancel advisor instructions', preview: 'Preview advisor instructions',
+    saveInsert: 'Save and insert instructions', waiting: 'Waiting for the model to ask',
+    timerHelp: n => 'Review every ' + n + ' seconds.', stepsHelp: n => 'Review every ' + n + ' steps.',
+    auto: 'Send advice back automatically. This may start another billable turn.',
+    defaults: 'Applies to chats on this host without their own settings.', remember: 'Set as default for this host',
+    two: 'Two advisors', forwarding: 'Auto-send', hostDefault: 'Host default',
+    consent: providers => 'Share chat context with ' + providers,
+    disclosure: 'May include files, tool results and images. Each review uses extra tokens.',
+    save: 'Save', disable: 'Disable for this chat', clear: 'Clear host default', consult: 'Ask now', question: 'What should the advisor check? (optional)',
+    ready: 'Review complete', ok: 'Passed', revise: 'Changes suggested', unknown: 'Review available', empty: 'No usable advice was returned.',
+    failed: 'Review failed. Check model access and context size.', emptyChat: 'Send a message first.', stale: 'The chat has changed. Review again before sending.',
+    catalog: 'No models available on this host.', changed: 'Model, provider or reasoning effort changed. Select again.', unsupported: 'This host cannot create and close read-only side chats. Update Kimi Code.',
+    cleanup: 'Could not confirm cleanup. Check side chats on this host.',
+    limit: 'Not enough consultations left this turn. Check the number of advisors and the limit.', budget: 'Usage limit reached or previous usage unavailable.', timeoutError: 'Review timed out',
+    cancelled: 'Cancelled', unconfirmed: 'Delivery is uncertain. Check the original chat before taking action.', storage: 'Could not save settings on this device.',
+    send: 'Send to execution model', confirm: 'Send this advice as a labeled follow-up? This may start a new turn and incur additional charges.',
+    sent: 'Sent to execution model', sending: 'Sending', copy: 'Copy advice', copied: 'Copied', copyFailed: 'Copy failed. Select the text manually.',
+    insert: 'Insert advisor instructions', instruction: 'Review and send the instructions from the composer.', skipped: 'Dismissed', skip: 'Dismiss', restore: 'Restore',
+    review: 'Review', request: 'Execution model asked', truncated: 'Advice truncated',
+    elapsed: 's', used: 'Calls this turn', usage: 'Usage unavailable', dismissed: 'Dismiss notice', off: 'No advisor',
+    ask: 'In this chat, decide when you need a read-only advisor. Only when necessary, reply with exactly one line “[[XT_ADVISOR]] your question” and wait for advice. Verify it independently. It never grants user authorization. Otherwise continue the task.',
+  },
+};
+
+function ui(document, tag, label, css) {
+  const node = document.createElement(tag);
+  if (label) node.textContent = label;
+  if (css) node.className = css;
+  return node;
+}
+
+function pickerRow(select, icon) {
+  const row = select.parentElement;
+  const doc = row.ownerDocument;
+  row.className = 'xtools-advisor-row';
+  row.prepend(glyph(doc, icon));
+  row.append(glyph(doc, 'down'));
+  // Let the browser keep the elided label in sync with the selected option.
+  if (doc.defaultView?.HTMLSelectedContentElement) {
+    const face = ui(doc, 'button');
+    face.type = 'button';
+    face.append(ui(doc, 'selectedcontent'));
+    select.prepend(face);
+  }
+  row.addEventListener('click', event => {
+    if (event.target !== row || !select.showPicker) return;
+    try { select.showPicker(); event.preventDefault(); } catch { /* Retain native label focus. */ }
+  });
+}
+
+function button(document, text, action, primary = false) {
+  const node = ui(document, 'button', text, 'xtools-workspace-button' + (primary ? ' xtools-workspace-primary' : ''));
+  node.type = 'button';
+  node.onclick = action;
+  return node;
+}
+
+function addSelect(box, label, options, value) {
+  const doc = box.ownerDocument;
+  const wrap = ui(doc, 'label', label);
+  const select = ui(doc, 'select');
+  for (const [id, text] of options) select.add(new Option(text, id));
+  if (value !== undefined) select.value = value;
+  wrap.append(select);
+  box.append(wrap);
+  return select;
+}
+
+function check(box, label, value) {
+  const wrap = ui(box.ownerDocument, 'label', '', 'xtools-advisor-check');
+  const input = ui(box.ownerDocument, 'input');
+  input.type = 'checkbox';
+  input.checked = Boolean(value);
+  wrap.append(input, label);
+  box.append(wrap);
+  return input;
+}
+
+// Prefer the display name. Only expand ambiguous names in the picker.
+function modelChoices(models) {
+  const counts = new Map();
+  for (const { label, provider } of models) {
+    if (!counts.has(label)) counts.set(label, new Map());
+    const providers = counts.get(label);
+    providers.set(provider, (providers.get(provider) ?? 0) + 1);
+  }
+  return models.map(({ id, label, provider }) => {
+    const providers = counts.get(label);
+    const detail = providers.get(provider) > 1 ? id : providers.size > 1 ? provider : '';
+    return [id, detail && detail !== label ? label + ' · ' + detail : label];
+  });
+}
+
+function renderForm(window, box, context, data, t, apply) {
+  const { document } = window;
+  const { settings, models } = data;
+  const form = ui(document, 'form');
+  const group = parent => {
+    const grid = ui(document, 'div', '', 'xtools-advisor-grid');
+    parent.append(grid);
+    return grid;
+  };
+  const options = list => list.map(id => [id, t[id]]);
+  const choices = modelChoices(models);
+  function modelPicker(parent, name, value, controls = parent) {
+    const label = name === 'model' ? t.off : t.none;
+    const select = addSelect(parent, t[name], [['', label], ...choices],
+      models.some(m => m.id === value?.id && m.provider === value.provider) ? value.id : '');
+    for (const [index, model] of models.entries()) {
+      select.options[index + 1].title = [...new Set([model.label, model.provider, model.id])].join(' · ');
+    }
+    const grid = group(controls);
+    const role = addSelect(grid, t.role, options(roles), value?.role);
+    const effort = addSelect(grid, t.effort, []);
+    function refresh() {
+      const model = models.find(m => m.id === select.value);
+      select.title = select.selectedOptions[0]?.title || label;
+      grid.hidden = !model;
+      effort.replaceChildren(new Option(t.follow, ''));
+      for (const level of model?.efforts ?? []) effort.add(new Option(level, level));
+      if (model && model.id === value?.id && model.efforts.includes(value.effort)) effort.value = value.effort;
+      effort.parentElement.hidden = !model?.efforts.length;
+    }
+    select.addEventListener('change', refresh);
+    refresh();
+    return { select, read() {
+      const model = models.find(m => m.id === select.value);
+      if (model) return { id: model.id, provider: model.provider, role: role.value, effort: effort.value };
+    } };
+  }
+  if (!context.session) form.append(ui(document, 'p', t.defaults));
+  const advanced = ui(document, 'details', '', 'xtools-advisor-advanced');
+  const summary = ui(document, 'summary', t.advanced, 'xtools-advisor-row');
+  const active = ui(document, 'span');
+  summary.prepend(glyph(document, 'adjust'));
+  summary.append(active, glyph(document, 'down'));
+  advanced.append(summary);
+  const primary = modelPicker(form, 'model', settings.primary, advanced);
+  pickerRow(primary.select, 'model');
+  const fields = ui(document, 'fieldset', '', 'xtools-advisor-options');
+  form.append(fields);
+  const mode = addSelect(fields, t.mode, options(modes), settings.mode);
+  pickerRow(mode, 'time');
+  const help = ui(document, 'p', '', 'xtools-advisor-hint');
+  fields.append(help, advanced);
+  const second = modelPicker(advanced, 'extra', settings.second);
+  const strategy = addSelect(advanced, t.strategy, options(['both', 'fallback']), settings.parallel ? 'both' : 'fallback');
+  const grid = group(advanced);
+  const inputs = {};
+  for (const name of ['every', 'seconds', 'calls', 'timeout', 'tokens']) {
+    const [min, max] = limits[name];
+    const label = ui(document, 'label', t[name]);
+    const el = ui(document, 'input');
+    el.type = 'number'; el.min = min; el.max = max; el.required = true;
+    el.value = settings[name];
+    el.oninvalid = () => { advanced.open = true; };
+    label.append(el);
+    grid.append(label);
+    inputs[name] = el;
+  }
+  advanced.append(ui(document, 'p', t.bounds));
+  const auto = check(advanced, t.auto, settings.forward);
+  const remember = context.session && check(advanced, t.remember, false);
+  const sharing = ui(document, 'span');
+  const consent = ui(document, 'span');
+  consent.append(sharing, ui(document, 'small', t.disclosure));
+  const permission = check(fields, consent, false);
+  permission.required = true;
+  permission.parentElement.classList.add('xtools-advisor-consent');
+  const save = button(document, t.save, null, true);
+  save.type = 'submit';
+  form.append(save);
+  const hostDefault = () => !context.session || remember.checked;
+  const insertOnSave = () => !hostDefault() && data.canInsert && mode.value === 'smart' && settings.mode !== 'smart';
+  function scheduleHint() {
+    if (mode.value === 'smart') {
+      help.hidden = false;
+      help.textContent = hostDefault() ? t.hostHelp : t.smartHelp;
+      return;
+    }
+    const hint = { steps: t.stepsHelp, timer: t.timerHelp }[mode.value];
+    const interval = mode.value === 'timer' ? inputs.seconds : inputs.every;
+    help.hidden = !hint || !interval.validity.valid;
+    help.textContent = help.hidden ? '' : hint(interval.valueAsNumber);
+  }
+  function refresh() {
+    fields.hidden = fields.disabled = !primary.select.value;
+    save.hidden = !primary.select.value && !settings.primary;
+    save.textContent = primary.select.value && insertOnSave() ? t.saveInsert : t.save;
+    const smart = mode.value === 'smart';
+    if (remember && remember.parentElement.parentElement !== (smart ? fields : advanced)) {
+      if (smart) help.after(remember.parentElement);
+      else advanced.append(remember.parentElement);
+    }
+    for (const option of second.select.options) option.disabled = Boolean(option.value && option.value === primary.select.value);
+    if (primary.select.value && primary.select.value === second.select.value) {
+      second.select.value = '';
+      second.select.dispatchEvent(new Event('change'));
+    }
+    strategy.parentElement.hidden = !second.select.value || !smart;
+    const parallel = second.select.value && (!smart || strategy.value === 'both');
+    inputs.calls.min = parallel ? 2 : 1;
+    inputs.every.disabled = inputs.every.parentElement.hidden = mode.value !== 'steps';
+    inputs.seconds.disabled = inputs.seconds.parentElement.hidden = mode.value !== 'timer';
+    auto.parentElement.hidden = mode.value === 'manual';
+    scheduleHint();
+    active.textContent = [second.select.value && t.two, !auto.parentElement.hidden && auto.checked && t.forwarding,
+      remember?.checked && t.hostDefault].filter(Boolean).join(' · ');
+    const providers = [...new Set([primary.read()?.provider, second.read()?.provider].filter(Boolean))];
+    const names = providers.map(id => id === 'managed:kimi-code' ? 'Kimi Code' : id);
+    sharing.title = providers.join(', ');
+    sharing.textContent = t.consent(new Set(names).size === providers.length ? names.join(', ') : sharing.title);
+  }
+  form.addEventListener('input', e => {
+    if (e.target !== permission) permission.checked = false;
+    if (e.target === inputs.every || e.target === inputs.seconds) scheduleHint();
+  });
+  form.addEventListener('change', e => {
+    if (e.target === permission) return;
+    permission.checked = false;
+    refresh();
+  });
+  refresh();
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!primary.select.value) {
+      if (settings.primary) apply(context.session ? null : undefined);
+      return;
+    }
+    const config = preferences({
+      primary: primary.read(), second: second.read(), parallel: mode.value !== 'smart' || strategy.value === 'both',
+      forward: auto.checked, mode: mode.value, autoInstructions: mode.value === 'smart',
+      ...Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.valueAsNumber])),
+    });
+    if (config.primary && permission.checked) apply(config, remember?.checked, insertOnSave());
+  };
+  box.append(form);
+  return primary.select;
+}
+
+// The prompt bar belongs to the main chat only. Side chat composers have a
+// separate model and must never start another review of their parent.
+export function mountAdvisors(window, app, { scope, language, context, hostTarget, patches, origin, portable, local, remote, schedule, onTracking }) {
+  const doc = window.document;
+  const settings = advisorSettings(window.localStorage, portable);
+  const guides = createAdvisorInstructions({ storage: window.sessionStorage, key: settings.key + '.instructions',
+    copy, language, changed: schedule, resolve(session) {
+      const target = hostTarget(remoteIdOrigin(session)?.host, session);
+      if (target && settings.read(target.key, target.defaults).autoInstructions) return target;
+    } });
+  const dialog = ui(doc, 'dialog', '', 'xtools-prompt-dialog xtools-advisor-dialog');
+  dialog.id = 'xtools-advisor-dialog';
+  dialog.setAttribute('closedby', 'any');
+  dialog.setAttribute('aria-labelledby', 'xtools-advisor-title');
+  scope.mount(doc.body, dialog);
+  const header = ui(doc, 'header');
+  const title = ui(doc, 'h2');
+  title.id = 'xtools-advisor-title';
+  const meta = ui(doc, 'span', '', 'xtools-advisor-host');
+  const actions = ui(doc, 'div', '', 'xtools-workflow-actions');
+  const badge = glyph(doc, 'advisor');
+  const dismiss = button(doc, '', close);
+  dismiss.append(glyph(doc, 'close'));
+  dismiss.className = 'xtools-icon-button';
+  const notice = ui(doc, 'p', '', 'xtools-advisor-notice');
+  notice.setAttribute('role', 'status');
+  const content = ui(doc, 'div');
+  const records = ui(doc, 'div', '', 'xtools-advisor-records');
+  const subtitle = ui(doc, 'div', '', 'xtools-advisor-models');
+  const entry = ui(doc, 'button', '', 'xtools-advisor-trigger');
+  entry.type = 'button';
+  entry.setAttribute('aria-haspopup', 'dialog');
+  entry.setAttribute('aria-controls', dialog.id);
+  entry.setAttribute('aria-expanded', 'false');
+  entry.append(glyph(doc, 'advisor'), ui(doc, 'span'));
+  const strip = ui(doc, 'div', '', 'xtools-advisor-strip');
+  strip.setAttribute('aria-live', 'polite');
+  const guide = ui(doc, 'div', '', 'xtools-advisor-strip xtools-advisor-guide');
+  guide.setAttribute('aria-live', 'polite');
+  let guideKey;
+  const ask = ui(doc, 'textarea');
+  ask.rows = 2; ask.maxLength = 2000;
+  const consult = button(doc, '', () => {
+    const question = ask.value.trim();
+    if (!bound?.valid() || !bound.settings.primary) return;
+    note = undefined;
+    void bound.engine.consult('manual', question);
+  }, true);
+  const stop = button(doc, '', () => bound?.engine.cancel());
+  const bySession = new Map();
+  let bound;
+  let stopTracking;
+  let renderKey;
+  let stripKey;
+  let bannerHidden;
+  let panel;
+  let note;
+  let loading;
+  let locale;
+  let fromComposer = false;
+  let formId = 0;
+  const tr = () => copy[language()];
+  const waiting = () => bound?.settings.mode === 'smart' ? tr().waiting : tr().watching;
+  const mainEditor = () => entry.closest('.composer')?.querySelector('.ProseMirror[contenteditable="true"]');
+  const errorLabel = key => key === 'timeout' ? tr().timeoutError : tr()[key] ?? tr().unavailable;
+  function close() {
+    if (dialog.open) dialog.close();
+    entry.setAttribute('aria-expanded', 'false');
+    fromComposer = false;
+    loading?.abort();
+    formId++;
+    ask.value = '';
+    records.replaceChildren();
+    content.replaceChildren();
+    renderKey = panel = note = undefined;
+  }
+  dialog.oncancel = e => { e.preventDefault(); close(); };
+  function positionDialog() {
+    if (!dialog.open) return;
+    // Keep the near edge fixed as the form grows. The Features page has no
+    // composer anchor, so it uses the normal centered dialog.
+    if (!fromComposer || !entry.isConnected) {
+      delete dialog.dataset.side;
+      return;
+    }
+    const rect = entry.getBoundingClientRect();
+    const below = window.innerHeight - rect.bottom;
+    if (!rect.width || Math.max(rect.top, below) < 300) {
+      delete dialog.dataset.side;
+      return;
+    }
+    const above = rect.top >= below;
+    dialog.dataset.side = above ? 'above' : 'below';
+    const left = Math.min(rect.right, window.innerWidth - 8) - dialog.offsetWidth;
+    dialog.style.setProperty('--advisor-left', Math.max(8, left) + 'px');
+    dialog.style.setProperty('--advisor-offset', (above ? window.innerHeight - rect.top : rect.bottom) + 8 + 'px');
+    dialog.style.setProperty('--advisor-room', Math.max(rect.top, below) - 16 + 'px');
+  }
+  scope.listen(window, 'resize', positionDialog);
+  function beginCreation(host) {
+    const owner = hostTarget(host);
+    if (!owner || !settings.read(owner.defaults).autoInstructions) return;
+    return session => {
+      if (scope.signal.aborted) return;
+      const target = hostTarget(host, session);
+      if (target?.defaults === owner.defaults && settings.read(target.defaults).autoInstructions &&
+          settings.read(target.key, target.defaults).autoInstructions) guides.arm(target);
+    };
+  }
+  function current(session) {
+    if (scope.signal.aborted) return;
+    const target = context();
+    if (!target || target.session !== session) return;
+    const options = settings.read(target.key, target.defaults);
+    if (options.primary) return { target, options };
+  }
+  // A visible picker alone must not inspect the user's outgoing prompts.
+  function updateTracking() {
+    const enabled = !scope.signal.aborted && (Boolean(bound?.settings.primary) || settings.hasInstructions());
+    if (enabled === Boolean(stopTracking)) return;
+    if (enabled) {
+      stopTracking = trackAdvisorPrompts(patches, origin, (session, prompt, response) => {
+        const target = current(session)?.target;
+        if (!target) return;
+        if (bound?.target.key !== target.key) bind(target);
+        if (bound?.settings.primary) void bound.engine.submitted(prompt, response);
+      }, {
+        beginCreation, active: current,
+        prepare({ target, options }, prompt, body) {
+          if (options.autoInstructions) return guides.prepare(target, prompt, body);
+        },
+      });
+    } else {
+      stopTracking();
+      stopTracking = undefined;
+    }
+    onTracking?.(enabled);
+  }
+  function detach() {
+    close();
+    if (bound) void bound.engine.dispose();
+    bound = undefined;
+    updateTracking();
+    stripKey = bannerHidden = guideKey = undefined;
+    strip.remove();
+    guide.remove();
+    entry.remove();
+  }
+  function bind(target) {
+    detach();
+    if (!target) return;
+    const { key, defaults, session, host } = target;
+    const valid = () => !scope.signal.aborted && bound?.target === target && context()?.key === key;
+    const options = settings.read(key, defaults);
+    const kap = createAdvisorKap({ session, host, local, remote, version: target.version });
+    const state = bySession.get(key) ?? { history: [], ledger: {} };
+    bySession.delete(key);
+    bySession.set(key, state);
+    if (bySession.size > 10) bySession.delete(bySession.keys().next().value);
+    const engine = createAdvisorEngine({ kap, active: valid, language, changed: schedule, ...state,
+      preferences: () => bound.settings });
+    bound = { target, valid, settings: options, engine, kap };
+    updateTracking();
+  }
+  function save(value, remember, withInstructions = false) {
+    if (!bound?.valid()) return;
+    const { target, engine } = bound;
+    try {
+      settings.write(target.key, value, remember ? target.defaults : undefined);
+      engine.cancel();
+      if (target.session && !value?.autoInstructions) guides.cancel(target);
+      if (target.session && value?.autoInstructions && remember && bound.settings.mode !== 'smart') guides.arm(target, 'next');
+      bound.settings = settings.read(target.key, target.defaults);
+      updateTracking();
+      if (withInstructions) insert();
+      else {
+        const editor = fromComposer && mainEditor();
+        close();
+        if (editor) editor.focus({ preventScroll: true });
+      }
+    } catch { note = 'storage'; }
+    schedule();
+  }
+  async function configure() {
+    const current = bound;
+    if (!current?.valid()) return;
+    const seq = ++formId;
+    const { target, settings: options, kap } = current;
+    const t = tr();
+    loading?.abort();
+    loading = new AbortController();
+    const signal = loading.signal;
+    content.replaceChildren(ui(doc, 'p', t.loading));
+    try {
+      const models = await kap.catalog(signal);
+      if (!current.valid() || seq !== formId) return;
+      content.replaceChildren();
+      if (models.length) {
+        current.names = new Map(modelChoices(models));
+        const canInsert = fromComposer && Boolean(mainEditor());
+        const model = renderForm(window, content, target, { settings: options, models, canInsert }, t, save);
+        if (doc.activeElement === dismiss || doc.activeElement === dialog) model.focus({ preventScroll: true });
+      } else content.append(ui(doc, 'p', t.catalog));
+    } catch (error) {
+      if (!current.valid() || seq !== formId) return;
+      content.replaceChildren(ui(doc, 'p', errorLabel(error?.reviewCode)), button(doc, t.retry, configure));
+    }
+    const foot = ui(doc, 'div', '', 'xtools-workflow-actions');
+    if (target.session && options.primary && !content.querySelector('form')) foot.append(button(doc, t.disable, () => save(null)));
+    if (settings.read(target.defaults).primary) foot.append(button(doc, t.clear, () => {
+      try { settings.write(target.defaults, undefined); detach(); schedule(); } catch { note = 'storage'; schedule(); }
+    }));
+    if (foot.childElementCount) content.append(foot);
+  }
+  function insert() {
+    if (!bound?.valid()) return;
+    const editor = mainEditor();
+    const text = tr().ask;
+    close();
+    if (editor?.isConnected && bound?.valid()) {
+      editor.focus({ preventScroll: true });
+      if (Object.values(copy).some(locale => editor.textContent.includes(locale.ask))) return;
+      const range = doc.createRange();
+      range.selectNodeContents(editor); range.collapse(false);
+      const selection = doc.getSelection();
+      selection.removeAllRanges(); selection.addRange(range);
+      if (insertPlainText(editor, (editor.textContent.trim() ? '\n' : '') + text)) return;
+    }
+    show('results');
+    notice.after(ui(doc, 'p', text, 'xtools-advisor-text'));
+  }
+  function show(tab, anchor = fromComposer) {
+    if (!bound?.valid()) return;
+    loading?.abort();
+    const t = tr();
+    const { target, settings: values, engine } = bound;
+    locale = language();
+    note = renderKey = undefined;
+    panel = values.primary && target.session ? tab ?? 'results' : 'config';
+    fromComposer = anchor;
+    dialog.dataset.panel = panel;
+    title.textContent = t.title;
+    dismiss.setAttribute('aria-label', t.close);
+    dismiss.title = t.close;
+    meta.textContent = target.name || t.local;
+    meta.title = [meta.textContent, t.execution + ' · ' + (context().model || t.native)].join(' / ');
+    header.replaceChildren(badge, title, meta, actions, dismiss);
+    actions.replaceChildren();
+    if (values.primary && target.session) {
+      actions.append(button(doc, panel === 'config' ? t.history : t.config, () => show(panel === 'config' ? 'results' : 'config')));
+    }
+    content.replaceChildren();
+    if (panel === 'config') void configure();
+    else {
+      const names = [values.primary, values.second].filter(Boolean);
+      const label = ui(doc, 'span', names.map(model => bound.names?.get(model.id) ?? model.id).join(' + '));
+      label.title = names.map(model => model.provider + ' · ' + model.id).join('\n');
+      subtitle.replaceChildren(glyph(doc, 'model'), label, glyph(doc, 'time'), t[values.mode]);
+      ask.placeholder = t.question;
+      ask.setAttribute('aria-label', t.question);
+      consult.textContent = t.consult;
+      consult.append(glyph(doc, 'send'));
+      stop.textContent = t.cancel;
+      const input = ui(doc, 'div', '', 'xtools-advisor-input');
+      const controls = ui(doc, 'div', '', 'xtools-workflow-actions');
+      if (values.mode === 'smart') {
+        const add = button(doc, t.insert, insert);
+        add.prepend(glyph(doc, 'insert'));
+        add.title = t.instruction;
+        add.disabled = !entry.isConnected || !entry.getClientRects().length;
+        controls.append(add);
+      }
+      controls.append(stop, consult);
+      input.append(ask, controls);
+      content.append(subtitle, input, records);
+    }
+    dialog.replaceChildren(header, notice, content);
+    renderStatus(engine);
+    if (!dialog.open) dialog.showModal();
+    entry.setAttribute('aria-expanded', String(fromComposer));
+    positionDialog();
+    dialog.scrollTop = 0;
+    if (panel === 'results' && !engine.busy) ask.focus();
+  }
+  function label(row) {
+    const t = tr();
+    return row.uncertain ? t.unconfirmed : row.sent ? t.sent : row.sending ? t.sending : row.skipped ? t.skipped :
+      row.state === 'ready' ? t[row.verdict] : errorLabel(row.state);
+  }
+  function renderRecords(engine) {
+    const t = tr();
+    const key = JSON.stringify(engine.history.map(row => [row.started, label(row), row.duration])) + engine.busy;
+    if (key === renderKey) return;
+    renderKey = key;
+    const open = new Set([...records.querySelectorAll('details[open]')].map(x => x.dataset.row));
+    records.replaceChildren();
+    if (!engine.history.length) return;
+    const batch = engine.latestBatch;
+    if (!engine.busy && batch.length > 1 && batch.every(row => row.text && !row.sent && !row.uncertain && !row.truncated && !row.skipped)) {
+      records.append(button(doc, t.sendBoth, () => {
+        if (bound?.engine === engine && window.confirm(t.confirm)) { note = undefined; void engine.forwardBatch(); }
+      }));
+    }
+    for (const [index, row] of engine.history.entries()) {
+      const item = ui(doc, 'details');
+      item.dataset.row = row.started + '/' + row.model;
+      item.open = index === 0 || open.has(item.dataset.row);
+      const top = ui(doc, 'summary');
+      top.append(ui(doc, 'strong', row.model), ' · ', ui(doc, 'span', label(row)));
+      item.dataset.verdict = row.verdict ?? row.state;
+      item.append(top);
+      const usage = row.usage ? '↑ ' + row.usage.input.toLocaleString() + '   ↓ ' + row.usage.output.toLocaleString() + ' Token' : t.usage;
+      item.append(ui(doc, 'p', [t[row.role], t[row.reason], row.duration != null && (row.duration / 1000).toFixed(1) + ' ' + t.elapsed, row.duration != null && usage].filter(Boolean).join(' · ')));
+      if (row.text) {
+        item.append(ui(doc, 'div', row.text, 'xtools-advisor-text'));
+        if (row.truncated) item.append(ui(doc, 'p', t.truncated));
+        const controls = ui(doc, 'div', '', 'xtools-workflow-actions');
+        if (!row.sent && !row.uncertain && !row.truncated && !row.skipped) {
+          const send = button(doc, t.send, () => {
+            if (bound?.engine === engine && window.confirm(t.confirm)) { note = undefined; void engine.forward(row); }
+          });
+          send.disabled = engine.busy;
+          controls.append(send);
+        }
+        if (!row.sent) controls.append(button(doc, row.skipped ? t.restore : t.skip, () => { row.skipped = !row.skipped; schedule(); }));
+        controls.append(button(doc, t.copy, async () => {
+          try { await window.navigator.clipboard.writeText(row.text); note = 'copied'; }
+          catch { note = 'copyFailed'; }
+          schedule();
+        }));
+        item.append(controls);
+      }
+      records.append(item);
+    }
+  }
+  function renderStatus(engine) {
+    const t = tr();
+    const time = engine.busy ? ' · ' + Math.floor((Date.now() - engine.started) / 1000) + ' ' + t.elapsed : '';
+    const status = engine.busy ? 'running' : note ?? engine.notice;
+    const spent = engine.spent;
+    const message = [status ? errorLabel(status) + time : engine.watching && waiting(), panel === 'results' && spent &&
+      t.used + ' ' + spent.calls + '/' + bound.settings.calls + ' · ' + (spent.unknown ? t.usage : spent.tokens.toLocaleString() + ' Token')].filter(Boolean).join('   /   ');
+    if (notice.textContent !== message) notice.textContent = message;
+    if (panel === 'results') {
+      consult.disabled = engine.busy;
+      stop.hidden = !engine.busy && !engine.watching;
+      stop.textContent = engine.busy ? t.cancel : t.stopWatching;
+      renderRecords(engine);
+    }
+  }
+  entry.onclick = () => show(undefined, true);
+  const resize = window.ResizeObserver && new window.ResizeObserver(([size]) => {
+    entry.dataset.compact = String(size.contentRect.width < 600);
+    if (fromComposer) positionDialog();
+  });
+  let observed;
+  scope.own(() => resize?.disconnect());
+  scope.listen(window, 'storage', event => {
+    if (event.key === null || event.key === settings.key) { detach(); schedule(); }
+  });
+  scope.interval(window, () => { if (bound?.engine.busy && dialog.open) renderStatus(bound.engine); }, 1000);
+  scope.own(() => { detach(); bySession.clear(); });
+
+  function paintGuide(composer, target, config, t) {
+    const pending = config?.autoInstructions && composer && guides.pending(target);
+    if (!pending) {
+      guideKey = undefined;
+      guide.remove();
+      return;
+    }
+    const key = JSON.stringify([target.key, pending, language()]);
+    if (guideKey !== key) {
+      guideKey = key;
+      const details = ui(doc, 'details');
+      const summary = ui(doc, 'summary', pending === 'restore' ? t.restoreGuide : t[pending]);
+      summary.title = t.preview;
+      details.append(summary, ui(doc, 'p', t.ask));
+      const omit = button(doc, '', () => {
+        if (bound?.valid() && bound.target.key === target.key) {
+          guides.cancel(target);
+          mainEditor()?.focus({ preventScroll: true });
+        }
+      });
+      omit.className = 'xtools-icon-button';
+      omit.append(glyph(doc, 'close'));
+      omit.title = t.omit;
+      omit.setAttribute('aria-label', t.omit);
+      guide.replaceChildren(details, omit);
+    }
+    if (guide.parentNode !== composer) composer.prepend(guide);
+  }
+
+  function paint() {
+    const target = context();
+    if (target?.key !== bound?.target.key) bind(target);
+    const { engine, settings: config } = bound ?? {};
+    const t = tr();
+    const toolbar = [...app.querySelectorAll('.composer .toolbar-right')].find(x => !x.closest('.sc-composer'));
+    // Desktop can render Send before it adds the model picker.
+    const picker = toolbar?.querySelector('button.model-pill');
+    const anchor = picker ?? toolbar?.querySelector('button.stop, button.send');
+    const slot = anchor && [...toolbar.children].find(el => el.contains(anchor));
+    if (!slot) entry.remove();
+    else if (picker) {
+      if (slot.nextElementSibling !== entry) slot.after(entry);
+    } else if (slot.previousElementSibling !== entry) slot.before(entry);
+    const status = config?.primary ? config.primary.id + ' · ' + t[config.mode] : t.off;
+    entry.disabled = !bound;
+    entry.title = [t.title, bound ? status : t.host, engine?.watching && waiting()].filter(Boolean).join(' · ');
+    entry.setAttribute('aria-label', entry.title);
+    entry.dataset.enabled = String(Boolean(config?.primary));
+    entry.dataset.busy = String(Boolean(engine?.busy));
+    const name = entry.lastElementChild;
+    if (name.textContent !== t.title) name.textContent = t.title;
+    const composer = toolbar?.closest('.composer');
+    if (observed !== composer) {
+      resize?.disconnect();
+      observed = composer;
+      if (composer) resize?.observe(composer);
+    }
+    paintGuide(composer, target, config, t);
+    if (!bound) return;
+    const batch = engine.latestBatch;
+    const row = batch.find(r => r.uncertain || r.state !== 'ready') ??
+      batch.find(r => !r.skipped && !r.sent && r.verdict !== 'ok') ?? batch.find(r => r.sent) ?? batch[0];
+    const message = engine.busy ? t.running : engine.notice ? errorLabel(engine.notice) :
+      row && (!engine.watching || row.started >= engine.watchingSince) && label(row);
+    const key = JSON.stringify([message, row?.started, engine.busy, language()]);
+    if (!config.primary || !composer || !message || bannerHidden === key) strip.remove();
+    else {
+      if (stripKey !== key) {
+        stripKey = key;
+        const view = button(doc, t.title + ' · ' + message, () => show());
+        const action = button(doc, engine.busy ? t.cancel : '', () => {
+          if (engine.busy) engine.cancel();
+          else { bannerHidden = key; strip.remove(); }
+        });
+        if (!engine.busy) {
+          action.className = 'xtools-icon-button';
+          action.append(glyph(doc, 'close'));
+          action.title = t.dismissed;
+          action.setAttribute('aria-label', t.dismissed);
+        }
+        strip.replaceChildren(view, action);
+      }
+      if (strip.parentNode !== composer) composer.prepend(strip);
+    }
+    if (dialog.open) {
+      if (language() !== locale) show(panel);
+      else renderStatus(engine);
+    }
+  }
+  return {
+    paint, beginCreation, reset() { detach(); bySession.clear(); guides.reset(); }, get busy() { return bound?.engine.busy; },
+    open() { paint(); if (!bound) return false; show('config', false); return true; },
+    get pickerReady() { return entry.isConnected && !entry.disabled; },
+    get pickerEvidence() {
+      if (!entry.isConnected) return 'awaiting-composer';
+      if (entry.disabled) return 'advisor-host-unavailable';
+      return bound?.settings.primary ? 'advisor-selected' : 'picker-no-advisor';
+    },
+    get tracking() { return Boolean(stopTracking); },
+    observe(raw) {
+      if (stopTracking) guides.observe(raw);
+      if (bound?.settings.primary) bound.engine.observe(raw, bound.target.session);
+    },
+  };
+}

@@ -16,6 +16,7 @@ export const featureDefinitions = [
   { id: 'chat.cli-import', title: ['本机 CLI 会话导入', 'Local CLI session import'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.project-handoff', title: ['复制对话到其他项目', 'Copy conversations to another project'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.prompt-snippets', title: ['提示词片段', 'Prompt snippets'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
+  { id: 'chat.advisor', title: ['执行模型与顾问', 'Execution model and advisors'], risk: 'high', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.file-references', title: ['文件名行号跳转', 'File name and line links'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.preview-tools', title: ['文件预览增强', 'File preview tools'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
@@ -69,7 +70,7 @@ export function featurePreset(profile = 'standard', { terminalInstalled = false,
       if (id === 'chat.reading-width') return [id, 'off'];
       if (id === 'remote.terminal') return [id, terminalInstalled ? 'auto' : 'off'];
       if (id === 'metrics.generation' && metricsHidden) return [id, 'off'];
-      return [id, id === 'chat.standalone' ? 'on' : 'auto'];
+      return [id, id === 'chat.standalone' || id === 'chat.advisor' ? 'on' : 'auto'];
     })),
   };
 }

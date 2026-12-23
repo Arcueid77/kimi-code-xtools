@@ -1,3 +1,4 @@
+import { lineIcon } from './native-ui.mjs';
 const storageKey = 'kimi-code-xtools.turn-bookmarks.v1';
 const copy = {
   zh: { title: '轮次书签', save: '收藏此轮', remove: '移除书签', empty: '暂无轮次书签。', open: '打开原轮次',
@@ -183,6 +184,7 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
       jump.textContent = text.open;
       jump.disabled = !canOpen(bookmark.session);
       jump.onclick = () => void open(bookmark).catch(() => toast(text.unavailable));
+      remove.classList.add('xtools-quiet', 'xtools-danger');
       remove.textContent = text.remove;
       remove.onclick = () => toggle(bookmark.session, bookmark.turn);
       const edit = document.createElement('button');
@@ -207,6 +209,7 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
         const apply = document.createElement('button');
         const cancel = document.createElement('button');
         apply.className = cancel.className = 'xtools-workspace-button';
+        apply.classList.add('xtools-workspace-primary');
         cancel.type = 'button';
         apply.type = 'submit';
         apply.textContent = text.apply;
@@ -248,13 +251,12 @@ export function createTurnBookmarks(window, app, { language, identity, activeSes
         button = document.createElement('button');
         button.type = 'button';
         button.className = 'xtools-turn-bookmark';
-        button.textContent = '☆';
+        button.append(lineIcon(document, 'bookmark'));
         owner.append(button);
       }
       const marked = bookmarks.some((item) => item.session === session && item.turn === turn);
       const label = marked ? text.remove : text.save;
       if (button.title !== label || button.dataset.session !== session || button.dataset.turn !== turn) {
-        button.textContent = marked ? '★' : '☆';
         button.setAttribute('aria-pressed', String(marked));
         button.setAttribute('aria-label', label);
         button.title = label;

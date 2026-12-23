@@ -19,13 +19,13 @@ export function nativeHeaders(window) {
   return {};
 }
 
-export async function localKap(window, fetch, path, { body, signal, timeout = 12_000 } = {}) {
+export async function localKap(window, fetch, path, { body, signal, timeout = 12_000, method } = {}) {
   signal?.throwIfAborted();
   const origin = kapOrigin(window);
   if (!origin || !path.startsWith('/') || path.startsWith('//')) throw new Error('local-kap-unavailable');
   const deadline = AbortSignal.timeout(timeout);
   const response = await fetch(origin + '/api/v1' + path, {
-    method: body === undefined ? 'GET' : 'POST', redirect: 'error', cache: 'no-store',
+    method: method ?? (body === undefined ? 'GET' : 'POST'), redirect: 'error', cache: 'no-store',
     headers: { ...nativeHeaders(window), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   });

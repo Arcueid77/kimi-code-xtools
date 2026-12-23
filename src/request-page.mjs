@@ -354,6 +354,7 @@ export function createRequestPage({ window, language, identity, read, describeDe
     const focused = document.activeElement?.dataset?.requestAction;
     const focusedRow = document.activeElement?.closest('[data-request-row]')?.dataset.requestRow;
     paintDetail(chosen.find((row) => detailKey === keyOf(row)), strings, locale, display, duration, date);
+    find(':scope > .xtools-request-table').hidden = !chosen.length;
     find(':scope > .xtools-request-table thead tr').replaceChildren(...['time', 'device', 'project', 'model', 'result', 'first', 'stream', 'output', 'actions']
       .map((key) => { const header = element('th', strings[key]); header.scope = 'col'; return header; }));
     rowButtons.clear();

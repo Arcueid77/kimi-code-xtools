@@ -1,3 +1,4 @@
+import { lineIcon } from './native-ui.mjs';
 import { normalizeSnippets, snippetLimits, validateSnippetText } from './feature-config.mjs';
 import { insertPlainText } from './editor-flow.mjs';
 
@@ -5,12 +6,14 @@ const key = 'kimi-code-xtools.prompt-snippets.v1';
 const editable = '.ProseMirror[contenteditable="true"]';
 const words = {
   zh: { entry: '提示词', insert: '插入提示词片段', search: '搜索片段', add: '新建片段', edit: '编辑', close: '关闭',
-    title: '标题', text: '片段正文', save: '保存', remove: '删除片段', back: '返回片段列表', copy: '复制片段',
+    title: '标题', text: '片段正文', save: '保存', remove: '删除片段', back: '返回', copy: '复制',
+    create: '新建提示词片段', modify: '编辑提示词片段', first: '新建片段后，点击标题即可插入到光标处。', confirm: '确认删除',
     empty: '暂无匹配片段。', invalid: '请输入标题和片段正文，并检查长度。',
     secret: '片段疑似含有凭据。可改用变量占位符。', limit: '片段库已达到条数或体积上限。',
     storage: '无法保存片段。', unavailable: '当前输入框无法插入，可复制片段。', copied: '已复制片段。' },
   en: { entry: 'Prompts', insert: 'Insert prompt snippet', search: 'Search snippets', add: 'New snippet', edit: 'Edit', close: 'Close',
-    title: 'Title', text: 'Snippet text', save: 'Save', remove: 'Delete snippet', back: 'Back to snippets', copy: 'Copy snippet',
+    title: 'Title', text: 'Snippet text', save: 'Save', remove: 'Delete snippet', back: 'Back', copy: 'Copy',
+    create: 'New prompt snippet', modify: 'Edit prompt snippet', first: 'Create a snippet, then select its title to insert it at the cursor.', confirm: 'Confirm deletion',
     empty: 'No matching snippets.', invalid: 'Enter a title and text within the length limits.',
     secret: 'This snippet may contain a credential. Use a variable placeholder.',
     limit: 'The library has reached its size or item limit.', storage: 'Could not save the snippet.',
@@ -55,34 +58,39 @@ export function installPromptSnippets(window, app, { scope, language, context, l
   const document = window.document;
   const entries = new Map();
   const dialog = document.createElement('dialog');
-  dialog.className = 'xtools-prompt-dialog';
+  dialog.className = 'xtools-prompt-dialog xtools-snippets';
   dialog.setAttribute('aria-labelledby', 'xtools-prompt-heading');
   dialog.innerHTML =
-    '<header><h2 id="xtools-prompt-heading" data-copy="insert"></h2><button type="button" data-action="close"></button></header>' +
+    '<header><h2 id="xtools-prompt-heading"></h2><button class="xtools-icon-button" type="button" data-close></button></header>' +
     '<div data-snippet-list>' +
-      '<label><span data-copy="search"></span><input type="search" maxlength="100" data-search></label>' +
-      '<button type="button" data-action="add"></button><ul data-results></ul>' +
+      '<div class="xtools-snippet-tools"><label class="xtools-filter"><input type="search" maxlength="100" data-search></label>' +
+      '<button type="button" class="xtools-workspace-button" data-action="add"></button></div><ul data-results></ul>' +
     '</div>' +
     '<form hidden>' +
       '<label><span data-copy="title"></span><input required data-title></label>' +
       '<label><span data-copy="text"></span><textarea required data-body rows="5"></textarea></label>' +
-      '<div class="xtools-workflow-actions"><button type="submit" data-copy="save"></button>' +
-        '<button type="button" data-action="back"></button><button type="button" data-action="copy"></button>' +
-        '<button type="button" data-action="remove"></button></div>' +
+      '<div class="xtools-workflow-actions"><button type="button" class="xtools-workspace-button xtools-quiet xtools-danger" data-action="remove"></button>' +
+        '<button type="button" class="xtools-workspace-button" data-action="copy"></button>' +
+        '<button type="button" class="xtools-workspace-button" data-action="back"></button>' +
+        '<button type="submit" class="xtools-workspace-button xtools-workspace-primary" data-copy="save"></button></div>' +
     '</form><p data-notice role="status"></p>';
   document.body.append(dialog);
   const node = (selector) => dialog.querySelector(selector);
   const search = node('[data-search]');
+  const dismiss = node('[data-close]');
+  dismiss.append(lineIcon(document, 'close'));
+  search.before(lineIcon(document, 'search'));
   const title = node('[data-title]');
   const body = node('[data-body]');
   const form = node('form');
   title.maxLength = snippetLimits.title;
   body.maxLength = snippetLimits.content;
-  let active, edit, notice, displayedLanguage;
+  let active, edit, notice, displayedLanguage, deleting;
   const copy = () => words[language()] ?? words.en;
 
   function close(refocus = true) {
     const trigger = active?.trigger;
+    trigger?.setAttribute('aria-expanded', 'false');
     active = undefined;
     if (dialog.open) dialog.close();
     if (refocus && trigger?.isConnected) trigger.focus();
@@ -100,6 +108,7 @@ export function installPromptSnippets(window, app, { scope, language, context, l
     edit = notice = undefined;
     render();
     dialog.showModal();
+    trigger.setAttribute('aria-expanded', 'true');
     search.focus();
   }
 
@@ -131,6 +140,7 @@ export function installPromptSnippets(window, app, { scope, language, context, l
     notice = 'unavailable';
     render();
     dialog.showModal();
+    trigger.setAttribute('aria-expanded', 'true');
     body.focus();
   }
 
@@ -149,8 +159,14 @@ export function installPromptSnippets(window, app, { scope, language, context, l
     for (const element of dialog.querySelectorAll('[data-copy], [data-action]')) {
       element.textContent = labels[element.dataset.copy ?? element.dataset.action];
     }
-    for (const button of dialog.querySelectorAll('button')) button.classList.add('xtools-workspace-button');
+    deleting = false;
     const editing = edit !== undefined;
+    node('h2').textContent = !editing ? labels.insert : edit ? labels.modify : labels.create;
+    dismiss.title = labels.close;
+    dismiss.setAttribute('aria-label', labels.close);
+    search.placeholder = labels.search;
+    search.setAttribute('aria-label', labels.search);
+    node('[data-action="add"]').prepend(lineIcon(document, 'plus'));
     node('[data-snippet-list]').hidden = editing;
     form.hidden = !editing;
     node('[data-action="remove"]').hidden = !edit;
@@ -165,10 +181,18 @@ export function installPromptSnippets(window, app, { scope, language, context, l
       const row = document.createElement('li');
       const insertButton = document.createElement('button');
       const editButton = document.createElement('button');
-      for (const control of [insertButton, editButton]) { control.type = 'button'; control.className = 'xtools-workspace-button'; }
-      insertButton.textContent = item.title;
+      insertButton.type = editButton.type = 'button';
+      insertButton.className = 'xtools-snippet-insert';
+      const name = document.createElement('span');
+      name.textContent = item.title;
+      const preview = document.createElement('small');
+      preview.textContent = item.content.slice(0, 160);
+      insertButton.append(name, preview);
+      insertButton.title = item.title;
       insertButton.onclick = () => insert(item);
-      editButton.textContent = labels.edit;
+      editButton.className = 'xtools-icon-button';
+      editButton.title = labels.edit;
+      editButton.append(lineIcon(document, 'edit'));
       editButton.setAttribute('aria-label', labels.edit + ' · ' + item.title);
       editButton.onclick = () => editItem(item);
       row.append(insertButton, editButton);
@@ -176,13 +200,13 @@ export function installPromptSnippets(window, app, { scope, language, context, l
     });
     if (!rows.length) {
       const empty = document.createElement('li');
-      empty.textContent = labels.empty;
+      empty.textContent = snippets.length ? labels.empty : labels.first;
       results.push(empty);
     }
     node('[data-results]').replaceChildren(...results);
   }
 
-  node('[data-action="close"]').onclick = () => close();
+  dismiss.onclick = () => close();
   node('[data-action="add"]').onclick = () => editItem();
   const back = () => { edit = notice = undefined; render(); search.focus(); };
   node('[data-action="back"]').onclick = back;
@@ -191,7 +215,15 @@ export function installPromptSnippets(window, app, { scope, language, context, l
     catch { body.focus(); body.select(); }
     if (dialog.open) render();
   };
-  node('[data-action="remove"]').onclick = () => {
+  const remove = node('[data-action="remove"]');
+  remove.onblur = () => { deleting = false; remove.textContent = copy().remove; };
+  remove.onclick = () => {
+    if (!deleting) {
+      deleting = true;
+      remove.focus();
+      remove.textContent = copy().confirm;
+      return;
+    }
     try { library.replace(library.list().filter((item) => item.id !== edit)); back(); }
     catch { notice = 'storage'; render(); }
   };
@@ -209,6 +241,11 @@ export function installPromptSnippets(window, app, { scope, language, context, l
     render();
   };
   search.oninput = render;
+  search.onkeydown = (event) => {
+    if (event.isComposing || event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    node('.xtools-snippet-insert')?.focus();
+  };
   dialog.oncancel = (event) => { event.preventDefault(); close(); };
   scope.own(() => {
     close(false);
@@ -231,6 +268,8 @@ export function installPromptSnippets(window, app, { scope, language, context, l
         button = document.createElement('button');
         button.type = 'button';
         button.className = 'xtools-prompt-trigger';
+        button.append(lineIcon(document, 'insert'), document.createElement('span'));
+        button.setAttribute('aria-expanded', 'false');
         button.setAttribute('aria-haspopup', 'dialog');
         button.onmousedown = (event) => { if (event.button === 0) event.preventDefault(); };
         button.onclick = () => {
@@ -244,7 +283,9 @@ export function installPromptSnippets(window, app, { scope, language, context, l
       }
       const labels = copy();
       button.setAttribute('aria-label', labels.insert);
-      if (button.textContent !== labels.entry) button.textContent = labels.entry;
+      if (button.title !== labels.insert) button.title = labels.insert;
+      const caption = button.lastElementChild;
+      if (caption.textContent !== labels.entry) caption.textContent = labels.entry;
     }
     if (active && displayedLanguage !== language()) render();
   };

@@ -86,6 +86,7 @@ export function installRewind(app, { scope, language, activeSession, isLocal, ka
         const action = document.createElement('button');
         action.type = 'button';
         action.className = 'xtools-workspace-button';
+        if (accepted) action.classList.add('xtools-danger');
         action.autofocus = !accepted;
         action.textContent = label;
         action.onclick = () => finish(accepted);
@@ -133,7 +134,7 @@ export function installRewind(app, { scope, language, activeSession, isLocal, ka
         if (!action) {
           action = app.ownerDocument.createElement('button');
           action.type = 'button';
-          action.className = 'xtools-turn-rewind xtools-workspace-button';
+          action.className = 'xtools-turn-rewind xtools-workspace-button xtools-quiet';
           actions.append(action);
           controls.set(actions, action);
         }
@@ -252,6 +253,8 @@ export function installPlainPaste(window, app, { scope, language, limit, activeS
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'xtools-workspace-button';
+      if (action === true) button.classList.add('xtools-workspace-primary');
+      if (action === undefined) button.classList.add('xtools-quiet');
       button.textContent = title;
       button.onclick = () => choose(action);
       box.append(button);
@@ -288,7 +291,7 @@ export function installExternalEditor(window, app, { scope, language, activeSess
     if (!action) {
       action = app.ownerDocument.createElement('button');
       action.type = 'button';
-      action.className = 'xtools-workspace-button xtools-open-editor';
+      action.className = 'xtools-workspace-button xtools-open-editor xtools-quiet';
     }
     if (action.parentElement !== bar) bar.append(action);
     const choice = editor();

@@ -94,7 +94,7 @@ export function createQuotaTracker({ window, read, identity, changed, onSnapshot
   };
 }
 
-export function createQuotaCard(window, { read, identity, language, capture = () => {} }) {
+export function createQuotaCard(window, { read, identity, language, nativeUi, capture = () => {} }) {
   const document = window.document;
   const root = document.createElement('div');
   root.className = 'xtools-quota-card';
@@ -105,9 +105,18 @@ export function createQuotaCard(window, { read, identity, language, capture = ()
   note.className = 'xtools-workspace-note';
   const toggle = document.createElement('button');
   toggle.type = 'button';
-  toggle.className = 'xtools-workspace-button';
+  toggle.className = 'xtools-switch';
   toggle.setAttribute('role', 'switch');
-  root.append(title, group, note, toggle);
+  const reminder = document.createElement('label');
+  reminder.className = 'xtools-attention-reminder';
+  const label = document.createElement('span');
+  reminder.append(label, toggle);
+  const header = document.createElement('div');
+  header.className = 'xtools-page-heading';
+  header.append(title, reminder);
+  root.append(header, group, note);
+  root.hidden = true;
+  let toggleView;
   let rendered;
   let enabled = false;
   let permissionError = false;
@@ -178,8 +187,13 @@ export function createQuotaCard(window, { read, identity, language, capture = ()
       strings.interval,
       permissionError ? strings.denied : '',
     ].filter(Boolean).join(' · ');
-    toggle.textContent = strings.reminder;
+    label.textContent = strings.reminder;
+    toggle.setAttribute('aria-label', strings.reminder);
     toggle.setAttribute('aria-checked', String(enabled));
+    if (!toggleView) toggleView = nativeUi?.replace(toggle, 'Switch', api => api.vnode(api.Switch, {
+      label: label.textContent, modelValue: enabled, 'onUpdate:modelValue': toggle.onclick,
+    }));
+    else toggleView.update();
     const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
     group.replaceChildren(...(data.entries ?? []).map((entry) => {
       const card = document.createElement('div');
@@ -202,13 +216,18 @@ export function createQuotaCard(window, { read, identity, language, capture = ()
     if (viewOpen !== open) viewEpoch += 1;
     viewOpen = open;
     syncPolling();
-    root.hidden = !open;
+    root.hidden = !active || !open;
     if (open) render();
     else if (rendered !== undefined) { rendered = undefined; group.replaceChildren(); note.textContent = ''; }
   }
   return { root, render, visible, start(scope) {
     active = true;
-    scope.own(() => { active = false; visible(false); });
+    scope.own(() => {
+      active = false;
+      visible(false);
+      toggleView?.dispose();
+      toggleView = undefined;
+    });
     syncPolling();
   } };
 }

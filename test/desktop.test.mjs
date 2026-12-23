@@ -23,6 +23,17 @@ test('install twice and uninstall preserve the original renderer and adjacent ed
   assert.equal(runDesktop('install', renderer).revision, setup.revision);
   assert.equal(readFileSync(file, 'utf8'), installed);
   assert.ok(installed.indexOf('/xtools.mjs') < installed.indexOf('/assets/main-example.js'));
+  // A working source-tree or portable build does not guarantee that the
+  // Windows installation and its offline repair cache include every import.
+  const dir = join(renderer, 'kimi-code-xtools', setup.revision);
+  const assets = new Set(JSON.parse(readFileSync(join(dir, 'assets.json'), 'utf8')).map(file => file.name));
+  for (const name of assets) {
+    if (!name.endsWith('.mjs')) continue;
+    const source = readFileSync(join(dir, name), 'utf8');
+    for (const [, dependency] of source.matchAll(/(?:\bfrom\s+|\bimport\s*\(?)['"]\.\/([\w.-]+\.mjs)['"]/g)) {
+      assert.ok(assets.has(dependency), name + ' needs missing asset ' + dependency);
+    }
+  }
 
   const addition = '\r\n<!-- host reload setting -->';
   writeFileSync(file, installed + addition);

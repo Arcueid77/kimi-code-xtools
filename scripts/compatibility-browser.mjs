@@ -102,6 +102,16 @@ async function exercise(manifest, boot) {
     // Exercise the native button/field components against a collapsed host.
     // Keep the picker independent from the native SSH and local defaults.
     app.__vue_app__._context = { provides: {} };
+    for (const href of ['/native.css', '/src/styles.css']) {
+      const styles = document.createElement('link');
+      styles.rel = 'stylesheet';
+      styles.href = href;
+      await new Promise((resolve, reject) => {
+        styles.onload = resolve;
+        styles.onerror = () => reject(new Error('Cannot load ' + href));
+        document.head.append(styles);
+      });
+    }
     const panel = document.createElement('div');
     panel.className = 'session-list-panel';
     const list = document.createElement('div');
@@ -152,6 +162,66 @@ async function exercise(manifest, boot) {
       throw new Error('Remote project was not revealed on its host');
     }
     sidebar.dispose(app);
+
+    // Real native buttons and switches, without loading any user settings.
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    shell.innerHTML = '<div class="app" style="display:block"></div>';
+    app.append(shell);
+    for (const [lang, theme, width] of [['en', 'light', 352], ['zh', 'dark', 960]]) {
+      document.documentElement.lang = lang;
+      document.documentElement.dataset.colorScheme = theme;
+      shell.firstChild.style.width = width + 'px';
+      for (const view of ['settings', 'features', 'diagnostics']) {
+        runtime.workspacePage.show(view);
+        await tick();
+        const page = shell.querySelector('.xtools-workspace');
+        const selected = page.querySelector('nav [aria-current="page"]');
+        if (selected?.dataset.xtoolsView !== view || !selected.classList.contains('ui-button--md') ||
+            page.scrollWidth > page.clientWidth + 1) throw new Error('Workspace navigation or overflow: ' + view + ' ' + lang);
+        if (view === 'settings' && runtime.nativeUi.has('Switch') &&
+            !page.querySelector('#xtools-workflow-field-compact')?.parentElement.querySelector('button.ui-switch')) {
+          throw new Error('Missing native compact switch');
+        }
+        if (view === 'features') {
+          const search = page.querySelector('.xtools-feature-search input');
+          if (!search.placeholder || parseFloat(getComputedStyle(search).paddingInlineStart) < 32) throw new Error('Search icon overlap');
+          search.value = 'chat.advisor';
+          search.dispatchEvent(new Event('input'));
+          if (!page.querySelector('[data-xtools-feature="chat.advisor"]').getClientRects().length) throw new Error('Feature search hid the requested control');
+          search.value = '';
+          search.dispatchEvent(new Event('input'));
+        }
+      }
+    }
+    runtime.workspacePage.dispose();
+    shell.remove();
+
+    const { createScope } = await import('/src/feature-manager.mjs');
+    const { installPreviewTools } = await import('/src/preview-tools.mjs');
+    const findScope = createScope();
+    const preview = document.createElement('div');
+    preview.className = 'global-preview open';
+    preview.innerHTML = '<div class="pt-body"><div class="td panel-file-head" style="width:220px">' +
+      '<div class="panel-file-head-actions"></div><div class="td-body" data-file-path="demo">' +
+      '<span class="hl-text">demo</span></div></div></div>';
+    app.append(preview);
+    const find = installPreviewTools(window, app, { nativeUi: runtime.nativeUi, scope: findScope,
+      language: () => document.documentElement.lang, activeSession: () => 'demo' });
+    find();
+    preview.querySelector('.xtools-preview-trigger button').click();
+    await tick();
+    const searchBar = preview.querySelector('.xtools-preview-find');
+    const findActions = [...searchBar.querySelectorAll('button')];
+    if (findActions.length !== 3 || findActions.some(el => !el.getAttribute('aria-label')) ||
+        searchBar.scrollWidth > searchBar.clientWidth || searchBar.querySelector('input').clientWidth < 100) {
+      throw new Error('Narrow diff controls');
+    }
+    findActions.at(-1).click();
+    await tick();
+    if (!searchBar.hidden || !document.activeElement.closest('.xtools-preview-trigger')) throw new Error('Diff focus restore');
+    await findScope.dispose();
+    preview.remove();
     // Recreate the feature manager on the same document and Pinia instance.
     for (const instance of [runtime, null]) {
       const active = instance ?? createFeatureRuntime(window, app, { ...boot, nativeUi: manifest }, settings);
@@ -166,6 +236,297 @@ async function exercise(manifest, boot) {
         throw new Error('Residual UI or network hook');
       }
     }
+    // Exercise real form validation and the Fetch observer without contacting
+    // an account, session or provider. Only a new main prompt may start a review.
+    const { mountAdvisors } = await import('/src/advisor-panel.mjs');
+    const { createPatchManager } = await import('/src/patch-manager.mjs');
+    const scope = createScope();
+    const composer = document.createElement('div');
+    composer.className = 'composer';
+    composer.style.cssText = 'position:fixed;bottom:12px;right:12px';
+    composer.innerHTML = '<div class="ProseMirror" contenteditable="true"></div><div class="toolbar-right"><button class="send">Send</button></div>';
+    const sideComposer = document.createElement('div');
+    sideComposer.className = 'sc-composer';
+    sideComposer.append(composer.cloneNode(true));
+    app.append(sideComposer);
+    app.append(composer);
+    const { installPromptSnippets } = await import('/src/prompt-snippets.mjs');
+    const leftToolbar = document.createElement('div');
+    leftToolbar.className = 'toolbar-left';
+    composer.append(leftToolbar);
+    const promptScope = createScope();
+    let snippets = [{ id: 'test', title: 'Review', content: 'Check the layout' }];
+    const paint = installPromptSnippets(window, app, {
+      scope: promptScope, language: () => document.documentElement.lang, context: () => 'fixture',
+      library: { list: () => snippets, replace: items => { snippets = items; } },
+    });
+    paint();
+    const openPrompts = leftToolbar.querySelector('.xtools-prompt-trigger');
+    for (const lang of ['zh', 'en']) {
+      document.documentElement.lang = lang;
+      openPrompts.click();
+      const dlg = document.querySelector('dialog.xtools-snippets[open]');
+      const search = dlg.querySelector('input[type="search"]');
+      if (document.activeElement !== search || !dlg.querySelector('[data-close]').getAttribute('aria-label') ||
+          !dlg.querySelector('.xtools-snippet-insert small')?.innerText || dlg.scrollWidth > dlg.clientWidth) throw new Error('Snippet dialog');
+      search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      if (!document.activeElement.matches('.xtools-snippet-insert')) throw new Error('Snippet keyboard focus');
+      dlg.querySelector('li .xtools-icon-button').click();
+      const remove = dlg.querySelector('[data-action="remove"]');
+      remove.click();
+      if (!snippets.length || remove.textContent !== (lang === 'zh' ? '确认删除' : 'Confirm deletion')) throw new Error('Snippet delete confirmation');
+      dlg.querySelector('[data-close]').click();
+      if (document.activeElement !== openPrompts || openPrompts.getAttribute('aria-expanded') !== 'false') throw new Error('Snippet focus restore');
+    }
+    await promptScope.dispose();
+    if (openPrompts.isConnected || document.querySelector('.xtools-snippets')) throw new Error('Residual snippet UI');
+    const submissions = [];
+    let newChat = 'new-chat';
+    const transport = { fetch: async (url, init) => {
+      if (url.endsWith('/sessions')) return Response.json({ code: 0, data: { id: newChat } });
+      submissions.push(JSON.parse(init.body));
+      return Response.json({ code: 0, data: { prompt_id: url.split('/').at(-1), status: 'running' } });
+    } };
+    const savedFetch = transport.fetch;
+    let advisorPrompt, closed = 0, kapCalls = 0;
+    const tracking = [];
+    const fixtureKap = async (path, options) => {
+      kapCalls++;
+      if (path === '/meta') return { capabilities: { agent_close: true } };
+      if (path === '/models') return { items: [
+        { model: 'review', display_name: 'Reviewer', provider: 'managed:kimi-code', support_efforts: ['high'] },
+        { model: 'a', display_name: 'Twin', provider: 'alpha' },
+        { model: 'b', display_name: 'Twin', provider: 'beta' },
+        { model: 'c', display_name: 'Twin', provider: 'beta' },
+      ] };
+      if (path.endsWith(':btw')) return { agent_id: 'agent-1' };
+      if (path.endsWith('/agent-1:close')) { closed++; return { closed: true }; }
+      if (options.body?.agent_id === 'agent-1' && options.body.model === 'review') {
+        advisorPrompt = options.body.prompt_id ?? path.split('/').at(-1);
+        return { prompt_id: advisorPrompt, status: 'running' };
+      }
+      if (!path.includes('/turns?')) throw new Error('Unexpected advisor write');
+      const side = path.includes('/agent-1/');
+      return { turns: [{ turn_id: 'one', status: 'ended', outcome: 'completed', items: [
+        { type: 'user_message', prompt_ids: [side ? advisorPrompt : 'primary'] },
+        { type: 'assistant_message', text: side ? 'XTOOLS_REVISE\nCheck <b>text</b>' : 'done' },
+      ] }] };
+    };
+    let hostReady = false, advisorSession = 'fixture';
+    const hostTarget = (host, session) => hostReady && !host
+      ? { session, key: session || 'local', defaults: 'local', version: boot.desktopVersion } : undefined;
+    const advisors = mountAdvisors(window, app, {
+      scope, patches: createPatchManager(transport), language: () => document.documentElement.lang,
+      onTracking: enabled => tracking.push(enabled),
+      hostTarget, context: () => hostTarget(undefined, advisorSession),
+      local: fixtureKap, origin: () => location.origin, schedule: () => queueMicrotask(advisors.paint),
+    });
+    advisors.paint();
+    if (advisors.pickerReady || !composer.querySelector('.xtools-advisor-trigger:disabled + .send') ||
+        sideComposer.querySelector('.xtools-advisor-trigger')) throw new Error('Expected an advisor in the main composer only');
+    hostReady = true;
+    const toolbar = composer.querySelector('.toolbar-right');
+    toolbar.insertAdjacentHTML('afterbegin', '<button class="model-pill">Executor</button>');
+    advisors.paint();
+    const trigger = composer.querySelector('.model-pill + .xtools-advisor-trigger');
+    const prompt = () => transport.fetch(location.origin + '/api/v1/sessions/fixture/prompts/primary', { method: 'PUT', body: '{}' });
+    await prompt();
+    if (!advisors.pickerReady || kapCalls || tracking.length || savedFetch !== transport.fetch || trigger?.dataset.enabled !== 'false' ||
+        advisors.pickerEvidence !== 'picker-no-advisor') {
+      throw new Error('Advisor should start with a visible, inactive picker only');
+    }
+    function chooseAdvisorOption(form, value) {
+      const menu = form.querySelector('option[value="' + value + '"]').parentElement;
+      menu.value = value;
+      menu.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    function checkOnDemand(form, language) {
+      chooseAdvisorOption(form, 'smart');
+      const hint = form.querySelector('.xtools-advisor-hint');
+      const button = form.querySelector('button[type="submit"]');
+      const interval = form.querySelector('input[max="100"]');
+      if (hint.hidden || !hint.textContent.includes(language === 'zh' ? '主动提问' : 'execution model') ||
+          /\d/.test(hint.textContent) || !interval.disabled || !interval.parentElement.hidden ||
+          button.textContent !== (language === 'zh' ? '保存并插入说明' : 'Save and insert instructions')) {
+        throw new Error('On-demand advisor still shows a schedule or hides draft insertion');
+      }
+    }
+    for (const [language, label] of [['zh', '不选顾问'], ['en', 'No advisor']]) {
+      document.documentElement.lang = language;
+      advisors.paint();
+      trigger.click();
+      await tick();
+      const form = document.querySelector('.xtools-advisor-dialog[open] form');
+      const model = form?.querySelector('select');
+      if (model?.value !== '' || model.selectedOptions[0].text !== label || !trigger.title.includes(label) ||
+          !form.querySelector('fieldset[disabled][hidden]') || !form.checkValidity() || advisors.tracking ||
+          trigger.getAttribute('aria-expanded') !== 'true' ||
+          (trigger.getBoundingClientRect().top >= 300 && form.closest('dialog').dataset.side !== 'above')) {
+        throw new Error('Unexpected initial advisor selection for ' + language);
+      }
+      if (language === 'zh') {
+        chooseAdvisorOption(form, 'review');
+        checkOnDemand(form, language);
+        form.closest('dialog').querySelector('header button').click();
+      }
+    }
+    const config = document.querySelector('.xtools-advisor-dialog[open] form');
+    const advanced = config.querySelector('.xtools-advisor-advanced');
+    const permission = config.querySelector('.xtools-advisor-consent input');
+    const choose = value => chooseAdvisorOption(config, value);
+    choose('review');
+    const picker = config.querySelector('select');
+    if (picker.selectedOptions[0].text !== 'Reviewer' || !picker.title.includes('managed:kimi-code') ||
+        !permission.parentElement.textContent.includes('Kimi Code') || !permission.parentElement.querySelector('small') ||
+        config.querySelectorAll('label.xtools-advisor-row').length !== 2 ||
+        new Set([...picker.options].map(o => o.text)).size !== picker.options.length ||
+        advanced.open || !advanced.querySelector('option[value="high"]') ||
+        config.querySelectorAll('select:not(details select)').length !== 2 ||
+        !config.querySelector('option[value="manual"]').selected) throw new Error('Complex or ambiguous advisor defaults');
+    checkOnDemand(config, 'en');
+    choose('steps');
+    const every = advanced.querySelector('input[min="2"][max="100"]');
+    if (every.disabled || every.parentElement.hidden) throw new Error('Missing step controls');
+    every.value = '1';
+    if (config.checkValidity() || !advanced.open) throw new Error('Invalid hidden limits should open advanced settings');
+    every.value = '7';
+    every.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!config.querySelector('fieldset > p').textContent.includes('7')) throw new Error('Stale advisor schedule hint');
+    checkOnDemand(config, 'en');
+    const extra = advanced.querySelector('option[value="b"]').parentElement;
+    extra.value = 'b';
+    extra.dispatchEvent(new Event('change', { bubbles: true }));
+    if (!permission.parentElement.textContent.includes('beta') || !advanced.querySelector('summary').textContent.includes('Two advisors')) {
+      throw new Error('Hidden second provider');
+    }
+    permission.click();
+    extra.value = '';
+    extra.dispatchEvent(new Event('change', { bubbles: true }));
+    if (permission.checked) throw new Error('Provider changes must revoke consent');
+    advanced.open = false;
+    choose('finish');
+    if (config.checkValidity()) throw new Error('Missing advisor consent');
+    const hiddenControls = root => [...root.querySelectorAll('[hidden]')].every(el => getComputedStyle(el).display === 'none');
+    if (!hiddenControls(config)) throw new Error('Inactive advisor settings are visible');
+    permission.click();
+    config.requestSubmit();
+    await tick();
+    if (advisorPrompt || !advisors.tracking || advisors.pickerEvidence !== 'advisor-selected' ||
+        trigger.getAttribute('aria-expanded') !== 'false' || document.activeElement !== composer.querySelector('.ProseMirror')) {
+      throw new Error('Unexpected advisor state on save');
+    }
+    await prompt();
+    await new Promise(resolve => setTimeout(resolve, 900));
+    trigger.click();
+    const advice = document.querySelector('.xtools-advisor-text');
+    const input = document.querySelector('.xtools-advisor-dialog[open] .xtools-advisor-input');
+    if (!input?.querySelector('textarea') || !input.querySelector('button[hidden]') ||
+        !hiddenControls(input) || !document.querySelector('.xtools-advisor-models').textContent.includes('Reviewer')) {
+      throw new Error('Unexpected idle advisor controls or model label');
+    }
+    if (closed !== 1 || advice?.textContent !== 'Check <b>text</b>' || advice.childElementCount) {
+      throw new Error('Advisor lifecycle mismatch');
+    }
+    const draft = composer.querySelector('.ProseMirror');
+    draft.textContent = 'Review the patch';
+    input.closest('dialog').querySelector('header .xtools-workflow-actions button').click();
+    await tick();
+    const onDemand = document.querySelector('.xtools-advisor-dialog[open] form');
+    checkOnDemand(onDemand, 'en');
+    const beforeInsert = kapCalls;
+    onDemand.querySelector('.xtools-advisor-consent input').click();
+    onDemand.requestSubmit();
+    await tick();
+    if (document.activeElement !== draft || !draft.textContent.startsWith('Review the patch') ||
+        !draft.textContent.includes('[[XT_ADVISOR]]') || sideComposer.querySelector('.ProseMirror').textContent ||
+        kapCalls !== beforeInsert) throw new Error('Advisor instructions must only append to the main draft');
+    trigger.click();
+    document.querySelector('.xtools-advisor-input .xtools-workflow-actions button').click();
+    if (draft.textContent.split('[[XT_ADVISOR]]').length !== 2) throw new Error('Duplicate advisor instructions');
+    advisors.open();
+    await tick();
+    const updated = document.querySelector('.xtools-advisor-dialog[open] form');
+    const model = updated.querySelector('select');
+    if (model.value !== 'review' || updated.closest('dialog').hasAttribute('data-side') || updated.querySelector('details').open) {
+      throw new Error('Expected a compact, centered configuration from Features');
+    }
+    model.value = '';
+    model.dispatchEvent(new Event('change', { bubbles: true }));
+    if (!updated.checkValidity()) throw new Error('Opting out should not require consent');
+    updated.requestSubmit();
+    await tick();
+    const before = kapCalls;
+    advisors.reset();
+    advisors.paint();
+    await prompt();
+    if (trigger.dataset.enabled !== 'false' || advisors.pickerEvidence !== 'picker-no-advisor' || advisors.tracking || savedFetch !== transport.fetch ||
+        tracking.join() !== 'true,false' || before !== kapCalls) throw new Error('Advisor opt-out did not persist');
+    draft.textContent = 'Leave this draft alone';
+    trigger.click();
+    await tick();
+    const defaults = document.querySelector('.xtools-advisor-dialog[open] form');
+    chooseAdvisorOption(defaults, 'review');
+    checkOnDemand(defaults, 'en');
+    const remember = defaults.querySelector('fieldset > .xtools-advisor-check:not(.xtools-advisor-consent) input');
+    remember.click();
+    if (defaults.querySelector('[type="submit"]').textContent !== 'Save' ||
+        !defaults.querySelector('.xtools-advisor-hint').textContent.includes('compaction')) throw new Error('Missing host guide opt-in');
+    defaults.querySelector('.xtools-advisor-consent input').click();
+    defaults.requestSubmit();
+    await tick();
+    if (draft.textContent !== 'Leave this draft alone' || !composer.querySelector('.xtools-advisor-guide')) {
+      throw new Error('Host instructions must not rewrite the composer');
+    }
+    const landing = () => { advisorSession = undefined; advisors.paint(); };
+    const create = async () => {
+      const reply = await transport.fetch(location.origin + '/api/v1/sessions', { method: 'POST', body: '{}' });
+      advisorSession = (await reply.json()).data.id;
+    };
+    const send = async id => {
+      const body = { content: [{ type: 'text', text: draft.textContent }], metadata: { display_text: draft.textContent } };
+      await transport.fetch(location.origin + '/api/v1/sessions/' + advisorSession + '/prompts/' + id,
+        { method: 'PUT', body: JSON.stringify(body) });
+      await tick();
+      const submitted = submissions.at(-1);
+      if (submitted.metadata.display_text !== draft.textContent || submitted.content[0].text !== draft.textContent) {
+        throw new Error('Changed user text');
+      }
+      return submitted.content.length;
+    };
+    composer.style.width = '298px';
+    landing();
+    const guide = () => composer.querySelector('.xtools-advisor-guide');
+    for (const [lang, label] of [['zh', '首条消息'], ['en', 'first message']]) {
+      document.documentElement.lang = lang;
+      advisors.paint();
+      const row = guide();
+      row.querySelector('summary').click();
+      if (!row.querySelector('summary').innerText.includes(label) || !row.querySelector('p').innerText.includes('[[XT_ADVISOR]]') ||
+          !row.querySelector('button[aria-label]') || row.scrollWidth > row.clientWidth ||
+          sideComposer.querySelector('.xtools-advisor-guide')) throw new Error('Guide preview or locale mismatch');
+    }
+    await create();
+    if (await send('first') !== 2 || guide() || await send('second') !== 1) throw new Error('Expected a single initial guide');
+    const compact = JSON.stringify({ session_id: advisorSession, agent_id: 'main', payload: {
+      type: 'item.ended', turn_id: 't', item: { type: 'system', kind: 'compaction', item_id: 'c' },
+    } });
+    advisors.observe(compact);
+    await tick();
+    if (!guide()?.innerText.includes('Context compacted') || await send('third') !== 2) throw new Error('Missing restored guide');
+    advisors.observe(compact);
+    if (await send('fourth') !== 1) throw new Error('Unexpected repeated guide');
+    landing();
+    guide().querySelector('button').click();
+    await tick();
+    if (guide() || document.activeElement !== draft) throw new Error('Guide dismissal lost the draft or focus');
+    newChat = 'skipped-chat';
+    await create();
+    if (await send('skip') !== 1 || draft.textContent !== 'Leave this draft alone' || closed !== 1) {
+      throw new Error('Cancelled guide, draft or manual feedback mismatch');
+    }
+    await scope.dispose();
+    if (document.querySelector('.xtools-advisor-trigger, .xtools-advisor-dialog, .xtools-advisor-strip') ||
+        savedFetch !== transport.fetch) throw new Error('Residual advisor UI or hook');
     result.textContent = 'passed';
   } catch (error) { result.textContent = error.message; }
 }
@@ -207,6 +568,14 @@ export async function verifyBrowser(directory, resources, contract) {
           <button class="ui-menu-item" role="button">Add</button></div></div></div>
         <pre id="result">loading</pre><script type="module" src="/test.js"></script></body></html>`);
     }
+    if (path === '/native.css') {
+      res.setHeader('content-type', 'text/css; charset=utf-8');
+      return res.end(readdirSync(assets).filter(name => /^(?:style|icons)-[\w-]+\.css$/.test(name)).map(load).join('\n'));
+    }
+    if (path === '/src/styles.css') {
+      res.setHeader('content-type', 'text/css; charset=utf-8');
+      return res.end(readFileSync(new URL('../src/styles.css', import.meta.url)));
+    }
     let js;
     try {
       if (path === '/test.js') js = '(' + exercise.toString() + ')(' + JSON.stringify(manifest) + ',' + JSON.stringify(boot) + ')';
@@ -217,7 +586,7 @@ export async function verifyBrowser(directory, resources, contract) {
       } else if (/^\/src\/[\w-]+\.mjs$/.test(path)) {
         js = readFileSync(new URL('..' + path, import.meta.url), 'utf8');
         if (path.endsWith('/feature-runtime.mjs')) js = js.replace('return { start, close, control, async preferences',
-          'return { manager, renderStandalone, workspaceView, nativeUi, start, close, control, async preferences');
+          'return { manager, renderStandalone, workspaceView, workspacePage, nativeUi, start, close, control, async preferences');
       }
     } catch {}
     if (!js) return res.writeHead(404).end();

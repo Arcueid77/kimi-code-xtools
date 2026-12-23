@@ -530,6 +530,31 @@ export function createRemoteAdapter(window, {
     return envelope.data;
   }
 
+  async function requestAdvisor(host, path, { signal, body, method }) {
+    const origin = kapOrigin();
+    const owner = sessions;
+    function check() {
+      signal?.throwIfAborted();
+      if (!origin || !owner || sessions !== owner || owner.signal.aborted ||
+          !eligible().some(entry => entry.id === host)) throw new Error('remote-advisor-unavailable');
+    }
+    check();
+    const route = path.split('/')[2]?.split(':')[0];
+    if (!['/meta', '/models'].includes(path) && (!path.startsWith('/sessions/') || remoteIdOrigin(route)?.host !== host)) {
+      throw new Error('cross-device-id');
+    }
+    const response = await proxy(host, path, new Request(origin + api + path, {
+      signal, method: method ?? (body ? 'POST' : 'GET'),
+      headers: body ? { 'content-type': 'application/json' } : undefined, body: body && JSON.stringify(body),
+    }));
+    const envelope = await response.json().catch(() => null);
+    check();
+    if (!response.ok || envelope?.code !== 0 || envelope.data === undefined) {
+      throw Object.assign(new Error('remote-advisor-unavailable'), { code: envelope?.code });
+    }
+    return envelope.data;
+  }
+
   async function readSessionData(path, signal, host) {
     const origin = kapOrigin();
     if (!origin) throw new Error('desktop-unavailable');
@@ -925,6 +950,7 @@ export function createRemoteAdapter(window, {
     projectBrowser,
     importTargets,
     requestImport,
+    requestAdvisor,
     readQuota: (signal) => readSessionData('/oauth/usage', AbortSignal.any([signal, AbortSignal.timeout(6000)])),
     releaseStatus: control.releaseStatus,
     checkForUpdate: control.checkForUpdate,

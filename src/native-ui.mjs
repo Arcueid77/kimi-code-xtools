@@ -20,6 +20,36 @@ export function* nativeInstances(root, name, within) {
   }
 }
 
+// Small DOM-only additions can't rely on a Vue provider. Keep a consistent 16px stroke and no extra tab stops.
+const glyphs = {
+  advisor: 'M6 4h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H9l-5 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3Z M8 11l3 3 5-6',
+  model: 'm12 3 9 5-9 5-9-5 9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5',
+  time: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M12 7v5l3 2',
+  adjust: 'M3 7h3m6 0h9M3 17h9m6 0h3 M12 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z M18 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
+  insert: 'M4 5h16M4 11h10M4 17h6m7-3v7m-3.5-3.5h7',
+  send: 'M12 20V4m-7 7 7-7 7 7',
+  close: 'M6 6l12 12M18 6 6 18',
+  plus: 'M5 12h14M12 5v14',
+  edit: 'm15 5 4 4M4 20l4.5-1L20 7.5a2 2 0 0 0 0-3.5l-.5-.5a2.5 2.5 0 0 0-3.5.5L5 15.5Z',
+  bookmark: 'M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-5Z',
+  search: 'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
+  down: 'm6 9 6 6 6-6',
+};
+
+export function lineIcon(doc, name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'xtools-line-icon');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  const path = doc.createElementNS(ns, 'path');
+  path.setAttribute('d', glyphs[name]);
+  svg.append(path);
+  return svg;
+}
+
 export function createNativeUi(window, root, manifest) {
   let api;
   let pending;
@@ -76,6 +106,17 @@ export function createNativeUi(window, root, manifest) {
     },
     get historyRenderer() { return api?.Markdown && { component: api.Markdown, vnode: api.vnode }; },
   };
+}
+
+// Use the native tooltip on icon buttons and an explicitly named compact button on older builds.
+export function iconButton(api, name, label, { tooltip = label, fallback = label, ...props }) {
+  const native = api.IconButton && api.Icon;
+  return api.vnode(native ? api.IconButton : api.Button, {
+    type: 'button', 'aria-label': label, ...props,
+    ...(native ? { size: 'sm', label, tooltip } : {
+      size: 'xs', variant: 'secondary', title: tooltip, class: [props.class, 'xtools-quiet xtools-icon-fallback'],
+    }),
+  }, { default: () => icon(api, name, 'md') ?? fallback });
 }
 
 export function icon(api, name, size = 'sm', props = {}) {
