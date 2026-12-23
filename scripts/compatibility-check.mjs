@@ -55,7 +55,7 @@ export function verifyRoutes(rows) {
 }
 
 export function verifyContract(row) {
-  for (const key of ['workspace', 'refresh', 'terminal', 'controls', 'composer', 'steer', 'folderDrop', 'undo', 'cancel',
+  for (const key of ['workspace', 'refresh', 'terminal', 'tray', 'controls', 'composer', 'steer', 'folderDrop', 'undo', 'cancel',
     'sessionUi', 'transport', 'metrics', 'preview']) {
     assert.ok(row[key], row.version + ' missing ' + key);
   }
@@ -76,8 +76,8 @@ function generate(rows) {
     `验证 ${rows.length ** 2} 组发送路由，每组覆盖排队和插队。终端接入仅指安装版匹配到唯一入口。便携版不改入口。`,
     `The ${rows.length ** 2} simulated pairs cover queue and steer. The terminal column denotes a unique installer hook. Launchers leave the app untouched.`,
     '',
-    '检查同时覆盖原生组件与 Store、消息路由、事件订阅、指标字段、文件与 Diff 预览入口。隔离浏览器使用模拟请求验证目录拖入解析、撤回历史、主机状态变化和重复挂载。',
-    'The checks include native components and stores, message routing, subscriptions, metrics, and file and diff preview hooks. Browser fixtures exercise drop parsing, undo, host transitions, and remounting with simulated I/O.',
+    '检查覆盖原生组件与 Store、消息路由、事件订阅、指标字段、文件与 Diff 预览入口，以及终端和托盘接口。隔离浏览器对所有功能执行兼容探测，用模拟请求验证目录拖入、撤回历史、主机状态变化和重复挂载。',
+    'Checks cover native components and stores, message routing, subscriptions, metrics, file and diff previews, terminal and tray APIs. Browser fixtures probe every feature and exercise folder drops, undo, host transitions and remounting with simulated I/O.',
     '',
     '这些结果覆盖静态接口和隔离测试。真实设备投递、SSH 登录、跨平台桌面操作及性能验收范围见[支持说明](support.md)。',
     'These results cover interface checks and isolated tests. See [support](support.md) for live device, SSH, platform and performance limits.',
@@ -99,9 +99,16 @@ export async function inspectInstaller(bytes, file, browser = false) {
   const dir = await mkdtemp(join(tmpdir(), 'xtools-resources-'));
   try {
     await writeFile(join(dir, 'resources.7z'), bytes.subarray(offset, end));
-    execFileSync(process.env.XTOOLS_7Z || '7z', ['x', '-y', 'resources.7z', 'resources/app.asar',
-      'resources/desktop-dist/assets/*.js', ...(browser ? ['resources/desktop-dist/assets/*.css'] : [])],
-    { cwd: dir, timeout: 120_000, windowsHide: true, stdio: 'pipe' });
+    const files = ['resources/app.asar', 'resources/desktop-dist/assets/*.js'];
+    if (browser) files.push('resources/desktop-dist/assets/*.css');
+    const options = { cwd: dir, timeout: 120_000, windowsHide: true, stdio: 'pipe' };
+    try {
+      execFileSync(process.env.XTOOLS_7Z || '7z', ['x', '-y', 'resources.7z', ...files], options);
+    } catch (error) {
+      // Windows ships bsdtar. Only fall back when the default extractor is absent.
+      if (process.platform !== 'win32' || process.env.XTOOLS_7Z || error.code !== 'ENOENT') throw error;
+      execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-xf', 'resources.7z', ...files], options);
+    }
     const resources = join(dir, 'resources');
     const contract = inspectResources(resources);
     if (browser) {
@@ -128,7 +135,7 @@ async function verifyInstallers(rows) {
       const input = await installerBytes(relative, size);
       const observed = await inspectInstaller(input, record, true);
       assert.deepEqual(observed, { version, ...expected });
-      await summary(`✓ ${version} · official package, native stores, drop, undo, reconnect, bilingual selection and remount`);
+      await summary(`✓ ${version} · official package, feature probes, native stores, drop, undo, reconnect, bilingual selection and remount`);
     } catch (error) {
       if (!canary) throw error;
       console.warn('::warning::Canary probe: ' + error.message.split('\n')[0]);

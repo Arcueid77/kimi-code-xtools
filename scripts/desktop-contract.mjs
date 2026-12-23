@@ -57,7 +57,8 @@ export function inspectResources(resources) {
     preview: ['dv-lines-wrap', 'td-body', 'fp-body'].every(key => main.includes(key)) && shared?.includes('__name:"Markdown"') === true,
     folderDrop, undo, cancel: main.includes('cancelSession(') && main.includes('}:cancel`') && controller.includes('include_background'),
     steer: controller.includes('method:`POST`,path:`/sessions/{session_id}/steer`'),
-    terminal: Boolean(patchTerminalEntry(main)), workspace: controls?.workspaceViews ? 'accessor' :
+    terminal: preload.includes('createNativeTerminal') && Boolean(patchTerminalEntry(main)),
+    tray: preload.includes('setTrayAttention'), workspace: controls?.workspaceViews ? 'accessor' :
       shared?.includes('workspacesView') ? 'store' : null, controls: Boolean(controls),
     composer: main.includes('ConversationPane') && main.includes('composer') };
 }

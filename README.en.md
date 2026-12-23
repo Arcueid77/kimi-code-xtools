@@ -11,7 +11,7 @@
 | **Try it first** | `*-windows-x64-portable.zip` | Quit Desktop, extract the entire archive and open `Launch.cmd`. No administrator access needed. Desktop files stay intact. |
 | **Automatic repair or native remote terminals** | `*-windows-x64.zip` | Extract the archive, run `Install.cmd` and reopen Desktop. This changes the startup entry and starts a helper at sign-in. Run `Uninstall.cmd` to restore the original entry. |
 
-**Desktop compatibility**　The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, and 1.7.2. Unverified builds require confirmation. See **XTools → Features** for individual checks and **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
+**Desktop compatibility**　The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, and 1.8.0. Unverified builds require confirmation. See **XTools → Features** for individual checks and **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
 
 Open **XTools** below **Search** in the sidebar. **Quick start** in Overview takes you to a tool or its feature switch.
 

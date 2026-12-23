@@ -7,6 +7,7 @@ export const desktopPolicy = {
     { version: '1.7.0', hash: '72a21b7482881522775a51da6686f85b138def25f83cf2bf355a39caa415623b' },
     { version: '1.7.1', hash: 'e06fd1895516188aa0fdf9c50ff32f3eccb6a98a162e88c7d449e49e18be07fe' },
     { version: '1.7.2', hash: 'd050413e9f6ff0d2a265c2dff662a13ddfd45ffd998a2cf81ae3beea149a1040' },
+    { version: '1.8.0', hash: 'ca70dda63a214ad4b32a86f64fb22d60908c26429307547d8169d31930b47591' },
   ],
   blocked: [],
 };

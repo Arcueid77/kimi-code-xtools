@@ -122,6 +122,34 @@ async function exercise(manifest, boot) {
     list.className = 'sessions';
     panel.append(list);
     app.append(panel);
+    // Inspect every feature, including those disabled by default, without
+    // starting them. Keep the real Pinia stores and component implementations.
+    for (const load of [native.testFiles, native.testAuth, native.testSessionViews]) load();
+    const desktopApi = { ...desktop };
+    if (boot.terminal) desktopApi.createNativeTerminal = () => {};
+    if (boot.tray) desktopApi.setTrayAttention = () => {};
+    let simulateDesktop = false;
+    const probeWindow = new Proxy(window, {
+      get(target, key) {
+        if (key === 'kimiDesktop') return desktopApi;
+        if (key === 'location' && simulateDesktop) return { href: 'app://renderer/?kimi_origin=http://127.0.0.1' };
+        return target[key];
+      },
+    });
+    const catalog = createFeatureRuntime(probeWindow, app, { ...boot, nativeUi: manifest }, settings);
+    await catalog.nativeUi.load();
+    simulateDesktop = true;
+    catalog.control.workflowStatus = async () => ({ secure: true });
+    for (const id of Object.keys(settings.features)) {
+      const result = await catalog.implementations[id].probe();
+      const workspaceAction = id === 'chat.rewind' || id === 'chat.folder-drop';
+      const expected = workspaceAction ? (boot.desktopVersion.includes('canary') ? 'unsupported' : 'superseded')
+        : id === 'remote.core' ? 'degraded' : 'supported';
+      if (result.state !== expected || (id === 'remote.core' && result.reason !== 'waiting-for-bridge')) {
+        throw new Error(id + ' probe: ' + result.state + ' ' + result.reason);
+      }
+    }
+    await catalog.close();
     const otherHost = remoteHost('account', 'other');
     const devices = [{ id: 'device', name: 'Demo', hostId, selected: true, status: 'online' },
       { id: 'other', name: 'Other', hostId: otherHost, selected: true, status: 'online' }];
@@ -689,7 +717,7 @@ export async function verifyBrowser(directory, resources, contract) {
   const manifest = nativeControls(main, load);
   const file = manifest.MenuItem.file;
   const source = load(file);
-  const boot = { desktopVersion: contract.version, bundleHash: contract.hash };
+  const boot = { desktopVersion: contract.version, bundleHash: contract.hash, terminal: contract.terminal, tray: contract.tray };
   const provider = /\.provide\(([\w$]+),([\w$]+)=>([\w$]+)\(\2\)\?\.component\)/.exec(main);
   if (provider && manifest.Icon) {
     const bindings = nativeImports(main).filter(item => item.file === manifest.Icon.file);
@@ -711,6 +739,7 @@ export async function verifyBrowser(directory, resources, contract) {
     return source.match(new RegExp('function ([\\w$]+)\\(\\)\\{return ' + symbol + '\\(([\\w$]+)\\)\\}'));
   }
   const exports = [store('workspaces')[1] + ' as testWorkspaces', store('workspaces')[2] + ' as testPinia',
+    store('files')[1] + ' as testFiles', store('auth')[1] + ' as testAuth', store('sessionViews')[1] + ' as testSessionViews',
     store('sessions')[1] + ' as testSessions', store('hosts')[1] + ' as testHosts', reduce + ' as testReduce'];
   const init = /let ([\w$]+)=null;function ([\w$]+)\(e\)\{\1=e\}function [\w$]+\(\)\{if\(\1===null\)throw new Error\("\[@moonshot-ai\/app-client\] client api not initialized/.exec(source);
   if (init) exports.push(init[2] + ' as testInit');
@@ -744,7 +773,7 @@ export async function verifyBrowser(directory, resources, contract) {
       } else if (/^\/src\/[\w-]+\.mjs$/.test(path)) {
         js = readFileSync(new URL('..' + path, import.meta.url), 'utf8');
         if (path.endsWith('/feature-runtime.mjs')) js = js.replace('return { start, close, control, async preferences',
-          'return { manager, renderStandalone, workspaceView, workspacePage, nativeUi, start, close, control, async preferences');
+          'return { implementations, manager, renderStandalone, workspaceView, workspacePage, nativeUi, start, close, control, async preferences');
       }
     } catch {}
     if (!js) return res.writeHead(404).end();

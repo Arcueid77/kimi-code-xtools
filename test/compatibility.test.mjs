@@ -52,12 +52,16 @@ test('verified native folder drops and turn undo require the actual Desktop capa
         assert.equal(workspaceActionProbe(action, unknown, context).state, 'unsupported');
       }
     }
-    for (const capability of ['folderDrop', 'undo', 'cancel', 'sessionUi', 'transport', 'metrics', 'preview']) {
+    for (const capability of ['folderDrop', 'undo', 'cancel', 'sessionUi', 'transport', 'metrics', 'preview', 'terminal', 'tray']) {
       assert.throws(() => verifyContract({ ...row, [capability]: false }), /missing/);
     }
   }
-  const build = { desktopVersion: '1.7.2', bundleHash: 'd050413e9f6ff0d2a265c2dff662a13ddfd45ffd998a2cf81ae3beea149a1040' };
+  const build = { desktopVersion: '1.8.0', bundleHash: 'ca70dda63a214ad4b32a86f64fb22d60908c26429307547d8169d31930b47591' };
   assert.equal(desktopSupport(build), 'matched');
+  for (const canary of rows.filter(row => row.version.startsWith('1.8.0-canary.'))) {
+    assert.equal(desktopSupport({ ...build, bundleHash: canary.hash }), 'unverified');
+    assert.equal(desktopSupport({ ...build, desktopVersion: canary.version }), 'unverified');
+  }
   for (const missing of [{ desktop: {} }, { workspaces: {} }, { api: {} }]) {
     assert.equal(workspaceActionProbe(actions[0], build, { ...context, ...missing }).state, 'unsupported');
   }

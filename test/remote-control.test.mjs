@@ -175,11 +175,11 @@ test('the bridge permits Desktop 1.7.1 PUT preflight and writes only on the auth
   body.delivery = 'queue';
   assert.equal((await put(path)).status, 200);
   assert.deepEqual(submitted[1], ['POST', '/devices/office/api/v1/sessions/same/prompts', { content: [], prompt_id: 'p_01-A' }]);
-  for (version of ['kimi-code-desktop/1.7.1', 'kimi-code-desktop/1.7.2']) {
+  for (version of ['kimi-code-desktop/1.7.1', 'kimi-code-desktop/1.7.2', 'kimi-code-desktop/1.8.0']) {
     assert.equal((await put(path)).status, 200);
     assert.equal(submitted.at(-1)[0], 'PUT');
   }
-  assert.equal(submitted.length, 4);
+  assert.equal(submitted.length, 5);
 });
 
 function fixtureWindow() {
