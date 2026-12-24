@@ -76,14 +76,36 @@ function sleep(ms, signal) {
   });
 }
 
-export function createAdvisorKap({ session, host, local, remote, version, uuid = () => crypto.randomUUID(), pause = sleep }) {
+export function createAdvisorKap({ session, host, local, remote, version, guard, uuid = () => crypto.randomUUID(), pause = sleep }) {
   const scoped = remoteIdOrigin(session);
   if ((session && !validId(session)) || (scoped && (host !== scoped.host || !validId(scoped.id))) ||
       (!scoped && session && host) || (!scoped && /^xrc[_.]/.test(session))) throw reviewError('host');
   const prefix = session ? '/sessions/' + encodeURIComponent(session) : undefined;
   function request(path, options = {}) {
     if (!path || (!prefix && !['/models', '/meta'].includes(path))) throw reviewError('session');
+    guard?.(path.endsWith(':close'));
     return host ? remote(host, path, options) : local(path, options);
+  }
+  async function readAnswer(agent, id, signal, recover = false) {
+    if (!validId(agent) || agent === 'main' || !validId(id)) throw reviewError('unconfirmed');
+    const path = prefix + '/agents/' + encodeURIComponent(agent) + '/turns?page_size=4';
+    let failures = 0, missing = 0;
+    for (let delay = 220; ; delay = Math.min(1800, delay * 1.45)) {
+      await pause(delay, signal);
+      signal.throwIfAborted();
+      let page;
+      try {
+        page = await request(path, { signal });
+        failures = 0;
+      } catch (error) {
+        // Retry reads only. A failed PUT/POST may already have been charged.
+        if (signal.aborted || error?.code === 40401 || error?.reviewCode === 'stale' || ++failures >= 5) throw error;
+        continue;
+      }
+      const answer = reviewAnswer(page, id);
+      if (answer) return answer;
+      if (recover && !page.turns.some(turn => matchesPrompt(turn, id)) && ++missing >= 4) throw reviewError('unconfirmed');
+    }
   }
   const build = /^(?:kimi-code-desktop\/)?1\.(\d+)\.(\d+)(?:$|[-+])/.exec(version ?? '');
   const modern = build && (Number(build[1]) > 7 || (Number(build[1]) === 7 && Number(build[2]) >= 1));
@@ -113,7 +135,10 @@ export function createAdvisorKap({ session, host, local, remote, version, uuid =
       const data = await request(prefix + '/agents/main/turns?page_size=12', { signal });
       return data?.turns;
     },
-    async review(target, prompt, signal) {
+    // Recovery is read-only. Never use a persisted ID to create, submit to,
+    // or close a side agent. Only the original creator owns its cleanup.
+    recover({ agent, prompt }, signal) { return readAnswer(agent, prompt, signal, true); },
+    async review(target, prompt, signal, onSide) {
       signal.throwIfAborted();
       // Let a short, bounded create finish even if cancelled so a late agent ID
       // can still be closed. Never touch the main agent or a user's other tabs.
@@ -124,13 +149,9 @@ export function createAdvisorKap({ session, host, local, remote, version, uuid =
       try {
         signal.throwIfAborted();
         const id = uuid();
+        onSide?.({ agent, prompt: id });
         await submit(prompt, { model: target.id, agent_id: agent, ...(target.effort ? { thinking: target.effort } : {}) }, signal, id, false);
-        for (let delay = 220; ; delay = Math.min(1800, delay * 1.45)) {
-          await pause(delay, signal);
-          const page = await request(base + '/turns?page_size=4', { signal });
-          const answer = reviewAnswer(page, id);
-          if (answer) return answer;
-        }
+        return await readAnswer(agent, id, signal);
       } finally {
         // A vanished agent is already closed. Surface all other cleanup
         // failures to the user and never auto-forward an uncertain result.

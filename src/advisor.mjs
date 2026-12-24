@@ -155,8 +155,8 @@ export function reviewTargets(settings, catalog, reason, spent, point) {
   return targets;
 }
 
-// Arm only from an actual outgoing main prompt in this window. No global
-// history scans or automatic actions on opening a chat, reconnect or reload.
+// Capture the owner before sending. The selected chat can change during both
+// the history check and the round trip to KAP.
 export function trackAdvisorPrompts(patches, origin, onPrompt, { beginCreation, active, prepare } = {}) {
   function route(input, init) {
     try {
@@ -252,7 +252,7 @@ export function trackAdvisorPrompts(patches, origin, onPrompt, { beginCreation, 
       }
       if (!eligible || !owner?.checking) return send(owner);
       return owner.checking.then(() => {
-        const current = active(target.session);
+        const current = owner.refresh ? owner.refresh() : active(target.session);
         if (!current || current.target.key !== owner.target.key || init.signal?.aborted) return next();
         return send(current);
       });

@@ -32,7 +32,7 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
   'attention.mjs', 'session-markdown.mjs', 'request-events.mjs', 'request-page.mjs', 'quota-card.mjs', 'session-tools.mjs', 'bookmarks.mjs',
   'file-references.mjs', 'preview-tools.mjs', 'history-images.mjs', 'sidebar-tools.mjs', 'request-metrics.mjs', 'runtime-bootstrap.mjs',
   'diagnostic-insights.mjs', 'editor-flow.mjs', 'local-search.mjs', 'appearance.mjs', 'workflow-page.mjs',
-  'advisor.mjs', 'advisor-kap.mjs', 'advisor-engine.mjs', 'advisor-instructions.mjs', 'advisor-panel.mjs',
+  'advisor.mjs', 'advisor-kap.mjs', 'advisor-engine.mjs', 'advisor-sessions.mjs', 'advisor-instructions.mjs', 'advisor-panel.mjs',
   'secret-redaction.mjs', 'cli-sources.mjs', 'prompt-snippets.mjs', 'config-repair.mjs', 'compatibility.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',

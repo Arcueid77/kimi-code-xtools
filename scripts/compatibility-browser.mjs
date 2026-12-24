@@ -371,6 +371,7 @@ async function exercise(manifest, boot) {
     const transport = { fetch: async (url, init) => {
       if (url.endsWith('/sessions')) return Response.json({ code: 0, data: { id: newChat } });
       submissions.push(JSON.parse(init.body));
+      if (url.endsWith('/ask-only')) await delayedReceipt.promise;
       if (url.endsWith('/reject-once') && submissions.at(-1).content.length === 2 && !transport.rejected) {
         transport.rejected = true;
         return Response.json({ code: 40001 }, { status: 400 });
@@ -383,7 +384,7 @@ async function exercise(manifest, boot) {
     } };
     const savedFetch = transport.fetch;
     let advisorPrompt, closed = 0, kapCalls = 0;
-    let asking;
+    let asking, delayedReceipt;
     const tracking = [];
     const fixtureKap = async (path, options) => {
       kapCalls++;
@@ -396,7 +397,10 @@ async function exercise(manifest, boot) {
         { model: 'c', display_name: 'Twin', provider: 'beta' },
         { model: 'long', display_name: 'Long model label that will not fit in a compact picker', provider: 'alpha' },
       ] };
-      if (path.endsWith(':btw')) return { agent_id: 'agent-1' };
+      if (path.endsWith(':btw')) {
+        if (asking && path !== '/sessions/existing-a:btw') throw new Error('Advisor switched chats');
+        return { agent_id: 'agent-1' };
+      }
       if (path.endsWith('/agent-1:close')) { closed++; return { closed: true }; }
       if (options.body?.agent_id === 'agent-1' && options.body.model === 'review') {
         advisorPrompt = options.body.prompt_id ?? path.split('/').at(-1);
@@ -716,13 +720,45 @@ async function exercise(manifest, boot) {
     checkState('active', true);
     const sentBefore = submissions.length;
     asking = Promise.withResolvers();
-    await send('ask-only');
+    delayedReceipt = Promise.withResolvers();
+    const askingPrompt = send('ask-only');
+    landing();
+    delayedReceipt.resolve();
+    await askingPrompt;
+    await resume('existing-b');
     await new Promise(resolve => setTimeout(resolve, 400));
+    checkState('skipped');
+    if (!advisors.busy || composer.querySelector('.xtools-advisor-text')) throw new Error('Lost background advisor');
+    await resume('existing-a');
     checkState('consulting', true);
     if (!trigger.title.includes('Consulting advisor')) throw new Error('Missing consulting status');
+    landing();
     asking.resolve();
     await new Promise(resolve => setTimeout(resolve, 400));
+    await resume('existing-a');
     checkState('active', true);
+    for (const [lang, label] of [['zh', '顾问意见待转交'], ['en', 'Advice ready to send']]) {
+      document.documentElement.lang = lang;
+      advisors.paint();
+      const banner = composer.querySelector('.xtools-advisor-strip:not(.xtools-advisor-guide)');
+      if (!banner?.innerText.includes(label) || banner.scrollWidth > banner.clientWidth) throw new Error('Missing pending handoff');
+    }
+    trigger.click();
+    if (document.querySelector('.xtools-advisor-text')?.textContent !== 'Check <b>text</b>') throw new Error('Lost background record');
+    recent.set('prior-question', [{ turn_id: 'old', status: 'ended', outcome: 'completed', items: [
+      user, { type: 'assistant_message', item_id: 'older', text: '[[XT_ADVISOR]] Check the previous result' },
+    ] }]);
+    await resume('prior-question');
+    for (const [lang, label] of [['zh', '重新咨询'], ['en', 'Ask again']]) {
+      document.documentElement.lang = lang;
+      advisors.paint();
+      const retry = composer.querySelector('[data-advisor-retry="review"]');
+      if (retry?.innerText !== label || retry.parentNode.scrollWidth > retry.parentNode.clientWidth) {
+        throw new Error('Missing retry or overflow: ' + lang);
+      }
+    }
+    trigger.click();
+    if (!document.querySelector('.xtools-advisor-dialog[open] [data-advisor-retry="review"]')) throw new Error('Missing review retry');
     if (closed !== 2 || submissions.length !== sentBefore + 1) throw new Error('Unexpected automatic consultation or feedback');
     await scope.dispose();
     if (document.querySelector('.xtools-advisor-trigger, .xtools-advisor-dialog, .xtools-advisor-strip') ||

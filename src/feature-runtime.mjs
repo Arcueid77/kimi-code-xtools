@@ -576,13 +576,14 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     return store('kimi.sessions')?.activeSessionId;
   }
 
-  function advisorTarget(host, session) {
+  function advisorTarget(host, session, allowOffline = false) {
     const identity = requestIdentity();
     if (!identity?.account || store('kimi.auth')?.switchingWorkspaceKey) return;
-    const device = host && remote.describe().devices.find(row => row.hostId === host && row.selected && row.status === 'online');
+    const device = host && remote.describe().devices.find(row => row.hostId === host && row.selected &&
+      (row.status === 'online' || (allowOffline && row.version)));
     if (host && (!device || remoteHostOrigin(host)?.account !== identity.account)) return;
     const key = id => JSON.stringify([identity.account, identity.space, host || null, id || null]);
-    return { session, host, name: device?.name, key: key(session), defaults: key(),
+    return { session, host, name: device?.name, key: key(session), defaults: key(), offline: Boolean(host && device.status !== 'online'),
       version: host ? device.version : boot.desktopVersion };
   }
 
@@ -595,7 +596,9 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     const host = session ? scoped?.host : workspaceView().visible?.hostId;
     if (session && ((!scoped && (!isLocal(session) || /^xrc[_.]/.test(session))) ||
         (source.hostId && source.hostId !== host))) return;
-    const target = advisorTarget(host, session);
+    // Keep the review history and retry controls visible during an outage.
+    // KAP requests still require the selected host to be online.
+    const target = advisorTarget(host, session, Boolean(session));
     if (target && typeof source?.model === 'string') target.model = source.model;
     return target;
   }
