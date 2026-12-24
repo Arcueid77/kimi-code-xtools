@@ -18,6 +18,7 @@ const rendererOrigin = 'app://renderer';
 const authProtocol = 'xtools.bearer.';
 const requestLimit = 24 * 1024 * 1024;
 const uploadLimit = 104 * 1024 * 1024;
+const providerRefresh = '/providers:refresh';
 const harmlessReads = new Set(['/meta', '/healthz', '/auth', '/models', '/providers', '/oauth/region',
   '/oauth/usage', '/config', '/workspaces', '/sessions', '/fs:home', '/fs:browse', '/fs:list', '/fs:stat',
   '/fs:search', '/fs:suggest', '/fs:git_status', '/fs:pull_request', '/fs:diff']);
@@ -43,8 +44,11 @@ export function promptRoute(version, method, pathname, body) {
   };
 }
 
-function isAllowed(pathname, verb) {
+function isAllowed(pathname, verb, search = '') {
   if (pathname === '/ws') return verb === 'UPGRADE';
+  // Desktop refreshes the selected host's catalog with a parameterless POST.
+  // Provider configuration, credentials and OAuth actions stay local.
+  if (pathname === providerRefresh) return verb === 'POST' && !search;
   if (verb === 'PUT') return Boolean(promptSubmission(verb, pathname));
   if (/^\/sessions(?:[/:]|$)/.test(pathname)) return ['GET', 'POST', 'DELETE', 'PATCH'].includes(verb);
   if (verb === 'GET' && (harmlessReads.has(pathname) || /^\/workspaces\/[^/]+\/(?:git-branches|trust|skills)$/.test(pathname))) return true;
@@ -283,7 +287,7 @@ export async function startRemoteBridge({
           ...current.inventory, updatedAt: current.at });
       }
       const target = parseRemote(req.url);
-      if (!isAllowed(target.pathname, req.method)) throw new RemoteError('operation-unsupported', 405);
+      if (!isAllowed(target.pathname, req.method, target.search)) throw new RemoteError('operation-unsupported', 405);
       const project = req.method === 'POST' && (target.pathname === '/workspaces' ||
         (target.pathname === '/fs:mkdir' && target.search === '?xtools=project'));
       const standalone = target.pathname === '/fs:mkdir' && !project;
@@ -303,8 +307,9 @@ export async function startRemoteBridge({
       if (Number(size) > uploadLimit) throw new RemoteError('payload-too-large', 413);
       if (size !== undefined) headers['content-length'] = size;
       const signal = AbortSignal.any([lifetime.signal, disconnect.signal, AbortSignal.timeout(upload ? 30_000 : 25_000)]);
-      const request = size !== undefined ? { body: req, duplex: 'half' } :
-        { body: await bodyOf(req, project ? 16384 : standalone ? 8192 : upload ? uploadLimit : requestLimit) };
+      const limit = target.pathname === providerRefresh ? 0 :
+        project ? 16384 : standalone ? 8192 : upload ? uploadLimit : requestLimit;
+      const request = size !== undefined ? { body: req, duplex: 'half' } : { body: await bodyOf(req, limit) };
       if (standalone) {
         let input;
         try { input = JSON.parse(request.body); } catch { throw new RemoteError('remote-import-directory', 400); }

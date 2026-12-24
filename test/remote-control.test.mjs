@@ -254,6 +254,81 @@ function fixtureWindow() {
   };
 }
 
+test('Desktop 1.8 refreshAllProviders uses the selected RC host, without opening provider management routes', async t => {
+  const stateDir = await mkdtemp(join(await realpath(tmpdir()), 'xtools-provider-refresh-'));
+  const requests = [];
+  let enabled = true, online = true;
+  const summary = {
+    changed: [{ provider_id: 'example', provider_name: 'Example', added: ['new'], removed: [] }],
+    unchanged: ['other'], failed: [{ provider: 'unavailable', reason: 'timeout' }],
+  };
+  const relay = {
+    clear() {},
+    async devices() { return { devices: [{ id: 'office', online }, { id: 'studio', online: true }] }; },
+    async request(_account, path, { method, body, headers }) {
+      requests.push({ method, path, body, headers });
+      return Response.json({ code: 0, data: method === 'POST' ? summary : { items: [] } });
+    },
+  };
+  const bridge = await startRemoteBridge({ stateDir, relay, allowed: id => enabled || id !== 'remote.sessions',
+    loadAccount: async () => ({ account: 'account', region: 'mainland-cn' }) });
+  const { window, calls } = fixtureWindow();
+  const native = window.fetch;
+  const local = 'http://127.0.0.1:4000/api/v1';
+  const endpoint = 'http://127.0.0.1:' + bridge.endpoint.port;
+  window.fetch = (input, init) => {
+    const url = new URL(input.url ?? input);
+    if (url.pathname.endsWith('/fs:content')) return Response.json(bridge.endpoint);
+    if (url.origin === endpoint) return fetch(input, { ...init, headers: { ...init.headers, origin: 'app://renderer' } });
+    return native(input, init);
+  };
+  const adapter = installRemoteAdapter(window);
+  t.after(async () => {
+    await adapter.dispose();
+    await bridge.close();
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  await adapter.refresh(true);
+  adapter.select('office', true);
+  const proxy = host => local + '/hosts/' + host + '/proxy/api/v1';
+  const refresh = root => window.fetch(root + '/providers:refresh', {
+    method: 'POST', headers: { authorization: 'Bearer local-fixture' },
+  });
+  const response = await refresh(proxy(remoteA));
+  const result = await response.json();
+  assert.equal(result.code, 0, result.request_id + ': ' + result.msg);
+  assert.deepEqual(result.data, summary);
+  for (const path of ['/models', '/config', '/providers', '/auth']) {
+    assert.equal((await window.fetch(proxy(remoteA) + path)).status, 200);
+  }
+  const posts = requests.filter(r => r.method === 'POST');
+  assert.deepEqual(posts.map(r => r.path), ['/devices/office/api/v1/providers:refresh']);
+  assert.equal(posts[0].body, undefined);
+  assert.equal(posts[0].headers.authorization, undefined);
+  assert.deepEqual(requests.filter(r => /\/(models|config|providers|auth)$/.test(r.path)).map(r => r.path),
+    ['models', 'config', 'providers', 'auth'].map(name => '/devices/office/api/v1/' + name));
+  await refresh(local);
+  await refresh(proxy('native-ssh'));
+  assert.deepEqual(calls.filter(([method]) => method === 'POST').map(([, path]) => path), [
+    '/api/v1/providers:refresh', '/api/v1/hosts/native-ssh/proxy/api/v1/providers:refresh',
+  ]);
+  assert.equal((await (await refresh(proxy(remoteB))).json()).msg, 'device-not-selected');
+  const headers = { origin: 'app://renderer', authorization: 'Bearer ' + bridge.endpoint.secret };
+  const route = endpoint + '/rc/account/office/providers';
+  for (const suffix of ['', ':refresh_oauth', ':refresh?extra=1', ':fetch_models', ':import_registry', '/example:refresh']) {
+    assert.equal((await fetch(route + suffix, { method: 'POST', headers })).status, 405, suffix);
+  }
+  assert.equal((await fetch(route + ':refresh', { headers })).status, 405);
+  assert.equal((await fetch(route + '/example', { headers })).status, 405);
+  assert.equal((await fetch(route + ':refresh', { method: 'POST', headers, body: '{}' })).status, 413);
+  enabled = false;
+  assert.equal((await refresh(proxy(remoteA))).status, 403);
+  enabled = true;
+  online = false;
+  assert.equal((await (await refresh(proxy(remoteA))).json()).msg, 'device-offline');
+  assert.equal(requests.filter(r => r.method === 'POST').length, 1);
+});
+
 test('advisor traffic including side chat writes stays on the selected device and fails closed on disconnect', async () => {
   const { window, calls, disconnectOffice } = fixtureWindow();
   const adapter = installRemoteAdapter(window);
