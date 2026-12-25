@@ -42,26 +42,92 @@ export function reviewerUsage(turn) {
   return { input, output, total: input + output };
 }
 
-export function matchesPrompt(turn, id) {
-  return turn.items?.some(item => item.type === 'user_message' && Array.isArray(item.prompt_ids) && item.prompt_ids.includes(id));
+function hasPrompt(item, id) {
+  return item?.type === 'user_message' && Array.isArray(item.prompt_ids) && item.prompt_ids.includes(id);
 }
 
-export function reviewAnswer(page, promptId) {
+export function matchesPrompt(turn, id) {
+  return Array.isArray(turn?.items) && turn.items.some(item => hasPrompt(item, id));
+}
+
+const maxAdvice = 12000;
+function answerBody(text, partial = false) {
+  const raw = text.trim();
+  if (partial && ('XTOOLS_OK'.startsWith(raw) || 'XTOOLS_REVISE'.startsWith(raw))) return { text: '' };
+  const verdict = raw.match(/^(XTOOLS_OK|XTOOLS_REVISE)[ \t]*(?:\r?\n|$)/)?.[1];
+  const content = raw.slice(verdict?.length ?? 0).trim();
+  return {
+    verdict: verdict === 'XTOOLS_OK' ? 'ok' : verdict === 'XTOOLS_REVISE' ? 'revise' : 'unknown',
+    text: content.slice(0, maxAdvice), truncated: content.length > maxAdvice,
+  };
+}
+
+export function reviewAnswer(page, promptId, preview) {
   if (!Array.isArray(page?.turns)) throw reviewError('unsupported');
   // A fork can include many completed turns, even when this prompt hasn't started.
   const turn = page.turns.findLast(entry => matchesPrompt(entry, promptId));
-  if (!turn || turn.status !== 'ended') return;
-  if (turn.outcome !== 'completed' || turn.error || turn.end_reason) throw reviewError('failed');
-  const text = turn.items.filter(item => item.type === 'assistant_message' && typeof item.text === 'string')
-    .at(-1)?.text.trim();
-  if (!text) throw reviewError('empty');
-  const verdict = text.match(/^(XTOOLS_OK|XTOOLS_REVISE)[ \t]*(?:\r?\n|$)/)?.[1];
-  const content = text.slice(verdict?.length ?? 0).trim();
-  if (!content) throw reviewError('empty');
-  return {
-    verdict: verdict === 'XTOOLS_OK' ? 'ok' : verdict === 'XTOOLS_REVISE' ? 'revise' : 'unknown',
-    text: content.slice(0, 12000), truncated: content.length > 12000, usage: reviewerUsage(turn),
-  };
+  if (!turn) return;
+  const start = turn.items.findLastIndex(item => item.type === 'user_message');
+  if (!hasPrompt(turn.items[start], promptId)) throw reviewError('stale');
+  const reply = turn.items.findLast((item, i) => i > start && item.type === 'assistant_message' && typeof item.text === 'string');
+  if (turn.status !== 'ended') {
+    if (turn.status === 'running') preview?.(turn.turn_id, reply);
+    return;
+  }
+  if (turn.outcome !== 'completed' || turn.error || turn.end_reason || reply?.error) throw reviewError('failed');
+  const answer = answerBody(reply?.text ?? '');
+  if (!answer.text) throw reviewError('empty');
+  return { ...answer, usage: reviewerUsage(turn) };
+}
+
+// A side chat may already have a native event subscription. Use it when available,
+// otherwise show the running snapshots from the existing reads. Neither can
+// authorize a handoff. Only reviewAnswer's completed result can do that.
+function reviewPreview(id, publish) {
+  const limit = maxAdvice + 32; // Allow room for the leading verdict.
+  let turn, item, stream = '', last = '';
+  function display(raw) {
+    const { text } = answerBody(raw.slice(0, limit), true);
+    if (text !== last) { last = text; publish(text); }
+  }
+  function snapshot(turnId, reply) {
+    if (turn && turn !== turnId) return;
+    turn = turnId;
+    if (!reply || reply.error) return;
+    // Never append deltas to a polled snapshot: the two may overlap.
+    if (item && item === reply.item_id && stream.startsWith(reply.text)) return;
+    // A snapshot may be ahead of the socket. Stop appending until a fresh
+    // item starts rather than duplicating its already displayed prefix.
+    item = undefined;
+    display(reply.text);
+  }
+  function observe(event) {
+    if (event.type === 'turn.started') {
+      const items = event.turn?.items;
+      if (Array.isArray(items) && hasPrompt(items.findLast(x => x.type === 'user_message'), id)) turn = event.turn.turn_id;
+      return;
+    }
+    if ((event.type === 'item.started' || event.type === 'item.ended') && event.item?.type === 'user_message') {
+      if (hasPrompt(event.item, id)) turn = event.turn_id;
+      else if (event.turn_id === turn) { turn = item = undefined; display(''); }
+      return;
+    }
+    if (!turn || turn !== event.turn_id) return;
+    if (event.type === 'item.started' || event.type === 'item.ended') {
+      const value = event.item;
+      if (value?.type !== 'assistant_message' || !value.item_id || value.error) return;
+      item = event.type === 'item.started' ? value.item_id : undefined;
+      stream = typeof value.text === 'string' ? value.text.slice(0, limit) : '';
+      display(stream);
+    } else if (item && event.item_id === item) {
+      if (event.type === 'item.removed') { item = undefined; display(''); }
+      else if (event.type === 'item.delta' && event.field === 'text' && typeof event.delta === 'string' && stream.length < limit) {
+        stream += event.delta.slice(0, limit - stream.length);
+        display(stream);
+      }
+    }
+  }
+  return { snapshot, observe };
 }
 
 function sleep(ms, signal) {
@@ -81,6 +147,7 @@ export function createAdvisorKap({ session, host, local, remote, version, guard,
   if ((session && !validId(session)) || (scoped && (host !== scoped.host || !validId(scoped.id))) ||
       (!scoped && session && host) || (!scoped && /^xrc[_.]/.test(session))) throw reviewError('host');
   const prefix = session ? '/sessions/' + encodeURIComponent(session) : undefined;
+  const previews = new Map();
   function request(path, options = {}) {
     if (!path || (!prefix && !['/models', '/meta'].includes(path))) throw reviewError('session');
     guard?.(path.endsWith(':close'));
@@ -102,7 +169,8 @@ export function createAdvisorKap({ session, host, local, remote, version, guard,
         if (signal.aborted || error?.code === 40401 || error?.reviewCode === 'stale' || ++failures >= 5) throw error;
         continue;
       }
-      const answer = reviewAnswer(page, id);
+      signal.throwIfAborted();
+      const answer = reviewAnswer(page, id, previews.get(agent)?.snapshot);
       if (answer) return answer;
       if (recover && !page.turns.some(turn => matchesPrompt(turn, id)) && ++missing >= 4) throw reviewError('unconfirmed');
     }
@@ -118,6 +186,7 @@ export function createAdvisorKap({ session, host, local, remote, version, guard,
     return data;
   }
   return {
+    observe(agent, event) { previews.get(agent)?.observe(event); },
     async catalog(signal) {
       // Older servers can fork a side chat but have no route for removing it.
       // Revalidate before each batch, including after a host update or reconnect.
@@ -137,8 +206,12 @@ export function createAdvisorKap({ session, host, local, remote, version, guard,
     },
     // Recovery is read-only. Never use a persisted ID to create, submit to,
     // or close a side agent. Only the original creator owns its cleanup.
-    recover({ agent, prompt }, signal) { return readAnswer(agent, prompt, signal, true); },
-    async review(target, prompt, signal, onSide) {
+    async recover({ agent, prompt }, signal, onPreview) {
+      if (onPreview) previews.set(agent, reviewPreview(prompt, onPreview));
+      try { return await readAnswer(agent, prompt, signal, true); }
+      finally { previews.delete(agent); }
+    },
+    async review(target, prompt, signal, onSide, onPreview) {
       signal.throwIfAborted();
       // Let a short, bounded create finish even if cancelled so a late agent ID
       // can still be closed. Never touch the main agent or a user's other tabs.
@@ -150,9 +223,11 @@ export function createAdvisorKap({ session, host, local, remote, version, guard,
         signal.throwIfAborted();
         const id = uuid();
         onSide?.({ agent, prompt: id });
+        if (onPreview) previews.set(agent, reviewPreview(id, onPreview));
         await submit(prompt, { model: target.id, agent_id: agent, ...(target.effort ? { thinking: target.effort } : {}) }, signal, id, false);
         return await readAnswer(agent, id, signal);
       } finally {
+        previews.delete(agent);
         // A vanished agent is already closed. Surface all other cleanup
         // failures to the user and never auto-forward an uncertain result.
         try {

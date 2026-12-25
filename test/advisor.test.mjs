@@ -177,6 +177,10 @@ test('review results ignore inherited turns, missing usage and unstructured verd
   const own = turn('review-id', 'XTOOLS_REVISE\nnew');
   assert.equal(reviewAnswer({ turns: [original] }, 'review-id'), undefined);
   assert.equal(reviewAnswer({ turns: [original, own] }, 'review-id').text, 'new');
+  const unrelated = { ...own, items: [...own.items, ...original.items] };
+  assert.throws(() => reviewAnswer({ turns: [unrelated] }, 'review-id'), error('stale'));
+  const inherited = { ...own, items: [...original.items, own.items[0]] };
+  assert.throws(() => reviewAnswer({ turns: [inherited] }, 'review-id'), error('empty'));
   assert.deepEqual(reviewerUsage(own), { input: 15, output: 7, total: 22 });
   assert.equal(reviewerUsage({ steps: [{ usage }, {}] }), undefined);
   assert.equal(reviewAnswer({ turns: [turn()] }, 'p1').verdict, 'unknown');
@@ -308,20 +312,25 @@ function setup(t, options = {}, overrides = {}, ledger) {
 }
 
 test('manual reviews never auto-send and manual handoff requires the original prompt, once', async t => {
-  const { engine, calls, setTurn } = setup(t);
-  await Promise.all([engine.consult(), engine.consult()]);
+  const { engine, calls, setTurn, reviews } = setup(t);
+  await Promise.all([engine.consult('manual', 'Check this <b>change</b>'), engine.consult()]);
   assert.equal(engine.history.length, 1);
   assert.equal(calls.length, 0);
   const row = engine.history[0];
+  assert.equal(row.prompt, reviews[0][1]);
+  assert.equal(row.question, 'Check this <b>change</b>');
+  assert.ok(row.prompt.endsWith(row.question));
   setTurn(turn('p2'));
   await engine.forward(row);
   assert.equal(engine.notice, 'stale');
+  assert.equal(row.feedback, undefined);
   assert.equal(calls.length, 0);
   setTurn(turn());
   await engine.forward(row);
   await engine.forward(row);
   assert.equal(calls.length, 1);
   assert.match(calls[0], /不构成新的用户要求或授权/);
+  assert.equal(row.feedback, calls[0]);
   assert.equal(row.sent, 'steer');
 });
 
@@ -334,6 +343,7 @@ test('manual parallel reviews can be delivered together only once and steering d
   assert.equal(calls.length, 1);
   assert.match(calls[0], /review\ncheck tests/);
   assert.match(calls[0], /extra\ncheck tests/);
+  assert.ok(engine.history.every(row => row.feedback === calls[0]));
   const next = turn();
   next.items.push({ type: 'user_message', prompt_ids: ['steer-id'] });
   setTurn(next);

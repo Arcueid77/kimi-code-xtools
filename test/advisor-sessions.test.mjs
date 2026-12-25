@@ -135,10 +135,100 @@ test('local and remote chats with identical prompt, turn and item IDs keep separ
   assert.equal(first.pending, true);
   assert.equal(second.pending, false);
   assert.equal(first.history[0].text, 'private reply chat');
+  assert.equal(first.history[0].question, 'confidential task');
+  assert.equal(second.history[0].feedback, f.sent[0][2]);
+  assert.equal(first.history[0].feedback, undefined);
   assert.equal(f.getRegistry().busy, false);
   await first.forward(first.history[0]);
   assert.equal(first.pending, false);
   assert.equal(f.sent[1][1], 'chat');
+  assert.equal(first.history[0].feedback, f.sent[1][2]);
+  assert.doesNotMatch(f.journal(), /confidential task|private reply|independent read-only advisor/);
+});
+
+test('remote previews follow only their own side prompt, never a tool, thought or another conversation', async t => {
+  const f = setup(t);
+  const target = f.configure(remote, { forward: true });
+  const engine = f.watch(target);
+  await engine.submitted('p', receipt('p'));
+  await f.tick();
+  const row = engine.history[0];
+  assert.equal(row.question, 'confidential task');
+  assert.ok(row.prompt.endsWith('Question: confidential task'));
+  const complete = f.responses.get('side-1');
+  const running = turn(complete.items[0].prompt_ids[0]);
+  f.responses.set('side-1', running);
+  const emit = (payload, session = remote, agent = 'side-1') => f.getRegistry().observe(JSON.stringify({
+    session_id: session, agent_id: agent, payload: { turn_id: 'turn', ...payload },
+  }));
+  const begin = { type: 'item.started', item: { type: 'assistant_message', item_id: 'a', text: '' } };
+  const chunk = delta => ({ type: 'item.delta', item_id: 'a', field: 'text', delta });
+  emit({ type: 'turn.started', turn: turn('other') });
+  emit(begin);
+  emit(chunk('inherited'));
+  assert.equal(row.preview, undefined);
+  emit({ type: 'turn.started', turn: running });
+  for (const type of ['reasoning', 'tool_call']) {
+    emit({ type: 'item.started', item: { type, item_id: 'a', text: 'private' } });
+    emit(chunk('private'));
+  }
+  emit(begin);
+  emit(chunk('XTOOLS_REV'));
+  assert.equal(row.preview, undefined);
+  emit(chunk('ISE\nLive'));
+  emit(chunk('wrong host'), 'chat');
+  emit(chunk('wrong side'), remote, 'side-2');
+  emit({ ...chunk('invalid'), agent_id: 'side-1' }, remote, 'main');
+  emit({ ...chunk('wrong turn'), turn_id: 'other' });
+  emit({ ...chunk('wrong item'), item_id: 'another' });
+  emit({ ...chunk('wrong field'), field: 'debug' });
+  assert.equal(row.preview, 'Live');
+  running.items.push({ ...begin.item, text: 'XTOOLS_REVISE\nLi' });
+  await f.tick(220);
+  emit(chunk(' preview'));
+  assert.equal(row.preview, 'Live preview');
+  assert.equal(row.text, undefined);
+  assert.equal(row.usage, undefined);
+  await engine.forward(row);
+  assert.equal(f.sent.length, 0);
+  assert.doesNotMatch(f.journal(), /Live preview|confidential task|independent read-only advisor/);
+  f.responses.set('side-1', complete);
+  await f.tick(330);
+  assert.equal(row.text, 'private reply ' + remote);
+  assert.equal(row.preview, undefined);
+  assert.equal(row.feedback, f.sent[0][2]);
+  assert.doesNotMatch(row.feedback, /Live preview/);
+  assert.deepEqual(f.charges, [remote]);
+  emit(chunk('late'));
+  assert.equal(row.preview, undefined);
+});
+
+test('running KAP snapshots resume without a second charge, and cancelled previews cannot be forwarded', async t => {
+  const f = setup(t);
+  const target = f.configure('chat', { forward: true });
+  await f.watch(target).submitted('p', receipt('p'));
+  await f.tick();
+  const response = f.responses.get('side-1');
+  response.status = 'running';
+  response.items.push({ type: 'reasoning', text: 'never display' });
+  await f.tick(220);
+  assert.equal(f.watch(target).history[0].preview, 'private reply chat');
+  f.reload();
+  await f.tick();
+  await f.tick(220);
+  const engine = f.watch(target), row = engine.history[0];
+  assert.equal(row.preview, 'private reply chat');
+  assert.equal(row.question, 'confidential task');
+  assert.equal(row.prompt, undefined); // No reconstruction of the original prompt from current settings.
+  assert.equal(row.text, undefined);
+  assert.deepEqual(f.charges, ['chat']);
+  engine.cancel();
+  await f.tick();
+  assert.equal(row.state, 'cancelled');
+  await engine.forward(row);
+  assert.equal(row.feedback, undefined);
+  assert.equal(f.sent.length, 0);
+  assert.doesNotMatch(f.journal(), /private reply|confidential task/);
 });
 
 test('a background watch survives network loss, ignores mismatched events and polls without a visible chat', async t => {
@@ -321,6 +411,10 @@ test('lost feedback acknowledgement is never retried, even on reload', async t =
   await f.watch(target).submitted('p', receipt('p'));
   await f.tick();
   await f.tick(220);
+  const row = f.watch(target).history[0];
+  assert.equal(row.feedback, f.sent[0][2]);
+  assert.equal(row.uncertain, true);
+  assert.equal(row.sent, undefined);
   f.reload();
   const engine = f.watch(target);
   engine.inspect(question());

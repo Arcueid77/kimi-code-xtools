@@ -384,7 +384,7 @@ async function exercise(manifest, boot) {
     } };
     const savedFetch = transport.fetch;
     let advisorPrompt, closed = 0, kapCalls = 0;
-    let asking, delayedReceipt;
+    let asking, delayedReceipt, sidePrompt, streaming = false;
     const tracking = [];
     const fixtureKap = async (path, options) => {
       kapCalls++;
@@ -404,12 +404,19 @@ async function exercise(manifest, boot) {
       if (path.endsWith('/agent-1:close')) { closed++; return { closed: true }; }
       if (options.body?.agent_id === 'agent-1' && options.body.model === 'review') {
         advisorPrompt = options.body.prompt_id ?? path.split('/').at(-1);
+        sidePrompt = options.body.content[0].text;
         if (asking) await asking.promise;
         return { prompt_id: advisorPrompt, status: 'running' };
       }
       if (!path.includes('/turns?')) throw new Error('Unexpected advisor write');
       const side = path.includes('/agent-1/');
-      return { turns: [{ turn_id: 'one', status: 'ended', outcome: 'completed', items: [
+      if (side && streaming) return { turns: [{ turn_id: 'one', status: 'running', items: [
+        { type: 'user_message', prompt_ids: [advisorPrompt] },
+        { type: 'reasoning', text: 'hidden' },
+        { type: 'assistant_message', item_id: 'answer', text: 'XTOOLS_REVISE\nPartial <b>text</b>' },
+      ] }] };
+      return { turns: [{ turn_id: 'one', status: 'ended', outcome: 'completed',
+        usage: { input_other: 10, input_cache_creation: 1, input_cache_read: 4, output: 7 }, items: [
         { type: 'user_message', prompt_ids: [side ? advisorPrompt : asking ? 'ask-only' : 'primary'] },
         { type: 'assistant_message', item_id: 'answer', text: side ? 'XTOOLS_REVISE\nCheck <b>text</b>' :
           asking ? '[[XT_ADVISOR]] Is there a missing case?' : 'done' },
@@ -539,8 +546,35 @@ async function exercise(manifest, boot) {
         trigger.getAttribute('aria-expanded') !== 'false' || document.activeElement !== composer.querySelector('.ProseMirror')) {
       throw new Error('Unexpected advisor state on save');
     }
+    // Structural fixture for Desktop's PanelTabs contract. The original tabs
+    // and their DOM must survive both automatic and user-initiated viewing.
+    const previousTree = app._vnode;
+    const right = document.createElement('aside');
+    right.className = 'global-preview open';
+    right.innerHTML = '<div class="pt-shell" style="display:flex;flex-direction:column;width:310px;height:520px">' +
+      '<div><button class="ptb-tab-main" aria-selected="true">File</button><span class="ptb-tail"></span></div>' +
+      '<div class="pt-body"><textarea>Unsaved</textarea></div><div class="pfc-host"></div></div>';
+    const fileDraft = right.querySelector('textarea');
+    const fileTab = { id: 'file', type: 'file' };
+    const controls = {
+      panelTabs: { value: [fileTab] }, activeTab: { value: fileTab }, activeTabId: { value: 'file' }, panelVisible: { value: true },
+      showPanel() { this.panelVisible.value = true; right.classList.add('open'); },
+      hidePanel() { this.panelVisible.value = false; right.classList.remove('open'); },
+    };
+    function mountRight() {
+      app.append(right);
+      app._vnode = { children: [previousTree, { component: { type: { __name: 'PanelTabs' }, props: { panel: controls },
+        subTree: { type: 'aside', el: right } } }] };
+    }
+    const dock = () => right.querySelector('.xtools-advisor-sidebar');
+    const advisorToggle = () => right.querySelector('.ptb-tail .xtools-advisor-toggle');
+    mountRight();
     await prompt();
     await new Promise(resolve => setTimeout(resolve, 900));
+    if (!advisorToggle() || dock() || !controls.panelVisible.value || fileDraft.offsetWidth === 0) throw new Error('Advisor took over a native preview');
+    right.remove();
+    app._vnode = previousTree;
+    advisors.paint();
     trigger.click();
     const advice = document.querySelector('.xtools-advisor-text');
     const input = document.querySelector('.xtools-advisor-dialog[open] .xtools-advisor-input');
@@ -729,11 +763,58 @@ async function exercise(manifest, boot) {
     await new Promise(resolve => setTimeout(resolve, 400));
     checkState('skipped');
     if (!advisors.busy || composer.querySelector('.xtools-advisor-text')) throw new Error('Lost background advisor');
+    mountRight();
+    controls.hidePanel();
+    draft.focus();
     await resume('existing-a');
     checkState('consulting', true);
     if (!trigger.title.includes('Consulting advisor')) throw new Error('Missing consulting status');
-    landing();
+    const advisorPanel = dock();
+    if (!advisorPanel || !controls.panelVisible.value || fileDraft.offsetWidth || document.activeElement !== draft ||
+        document.querySelector('dialog:modal') || advisorToggle()?.getAttribute('aria-pressed') !== 'true') {
+      throw new Error('Expected an automatic non-modal advisor view without stealing focus');
+    }
+    advisorToggle().click();
+    advisors.paint();
+    if (dock() || controls.panelVisible.value || !advisors.busy) throw new Error('Advisor reopened or interrupted the consultation');
+    trigger.click();
+    right.querySelector('.ptb-tab-main').click();
+    advisors.paint();
+    if (dock() || !controls.panelVisible.value || !fileDraft.offsetWidth || fileDraft.value !== 'Unsaved' ||
+        controls.panelTabs.value[0] !== fileTab || controls.activeTabId.value !== 'file') throw new Error('Native preview lost its state');
+    advisorToggle().click();
+    if (advisorPanel !== dock()) throw new Error('Toolbar failed to reopen advisor');
+    const replyPreview = () => advisorPanel.querySelector('.xtools-advisor-records .xtools-advisor-text');
+    for (const [lang, label] of [['zh', '执行模型提问'], ['en', 'Execution model’s question']]) {
+      document.documentElement.lang = lang;
+      advisors.paint();
+      const request = advisorPanel.querySelector('.xtools-advisor-question');
+      if (request?.querySelector('strong')?.textContent !== label ||
+          request.querySelector('div').textContent !== 'Is there a missing case?' ||
+          request.querySelector('.xtools-advisor-original > div')?.textContent !== sidePrompt) {
+        throw new Error('Invalid advisor request preview: ' + lang);
+      }
+      if (!replyPreview()?.classList.contains('is-waiting') || advisorPanel.innerText.includes('0 Token')) {
+        throw new Error('Expected pending advisor reply and usage');
+      }
+      const list = advisorPanel.querySelector('.xtools-advisor-records');
+      if (!list.clientHeight || list.scrollWidth > list.clientWidth + 1 || advisorPanel.scrollWidth > advisorPanel.clientWidth + 1 ||
+          advisorPanel.clientWidth > 310 || advisorToggle().title !== (lang === 'zh' ? '顾问' : 'Advisor')) {
+        throw new Error('Narrow advisor sidebar overflow or wrong label: ' + lang);
+      }
+    }
+    const fullPrompt = advisorPanel.querySelector('.xtools-advisor-original');
+    fullPrompt.querySelector('summary').click();
+    streaming = true;
     asking.resolve();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    advisors.paint();
+    if (replyPreview()?.textContent !== 'Partial <b>text</b>' || replyPreview().childElementCount ||
+        !fullPrompt.isConnected || !fullPrompt.open || advisorPanel.querySelector('.xtools-advisor-records button') ||
+        advisorPanel.innerText.includes('hidden') || advisorPanel.scrollWidth > advisorPanel.clientWidth + 1) throw new Error('Unsafe live preview');
+    streaming = false;
+    landing();
+    if (dock() || advisorToggle() || !controls.panelVisible.value || !fileDraft.offsetWidth) throw new Error('Leaked advisor across chats');
     await new Promise(resolve => setTimeout(resolve, 400));
     await resume('existing-a');
     checkState('active', true);
@@ -743,8 +824,32 @@ async function exercise(manifest, boot) {
       const banner = composer.querySelector('.xtools-advisor-strip:not(.xtools-advisor-guide)');
       if (!banner?.innerText.includes(label) || banner.scrollWidth > banner.clientWidth) throw new Error('Missing pending handoff');
     }
+    composer.querySelector('.xtools-advisor-strip:not(.xtools-advisor-guide) button').click();
+    if (replyPreview()?.textContent !== 'Check <b>text</b>' || replyPreview().hasAttribute('data-preview') ||
+        dock() !== advisorPanel || !advisorPanel.innerText.includes('Input 15 · Output 7 Token')) throw new Error('Lost background record or usage');
+    controls.activeTabId.value = 'diff';
+    advisors.paint();
+    if (dock() || !controls.panelVisible.value) throw new Error('Advisor obscured a new native tab');
+    controls.activeTab.value = { type: 'browser' };
+    advisors.paint();
     trigger.click();
-    if (document.querySelector('.xtools-advisor-text')?.textContent !== 'Check <b>text</b>') throw new Error('Lost background record');
+    const fallback = document.querySelector('.xtools-advisor-dialog:modal');
+    if (dock() || advisorToggle() || !fallback) throw new Error('Expected modal fallback for native browser view');
+    fallback.querySelector('header .xtools-icon-button').click();
+    controls.activeTab.value = fileTab;
+    controls.activeTabId.value = 'file';
+    advisors.paint();
+    trigger.click();
+    fileTab.payload = { path: 'another.txt' };
+    advisors.paint();
+    if (dock() || !controls.panelVisible.value) throw new Error('Advisor obscured a reused native file tab');
+    trigger.click();
+    controls.hidePanel();
+    await tick();
+    if (dock() || controls.panelVisible.value) throw new Error('Native hide did not dismiss advisor');
+    trigger.click();
+    dock().querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    if (dock() || controls.panelVisible.value || document.activeElement !== trigger) throw new Error('Unexpected sidebar Escape behavior');
     recent.set('prior-question', [{ turn_id: 'old', status: 'ended', outcome: 'completed', items: [
       user, { type: 'assistant_message', item_id: 'older', text: '[[XT_ADVISOR]] Check the previous result' },
     ] }]);
@@ -758,10 +863,11 @@ async function exercise(manifest, boot) {
       }
     }
     trigger.click();
-    if (!document.querySelector('.xtools-advisor-dialog[open] [data-advisor-retry="review"]')) throw new Error('Missing review retry');
+    if (!dock()?.querySelector('[data-advisor-retry="review"]')) throw new Error('Missing review retry');
     if (closed !== 2 || submissions.length !== sentBefore + 1) throw new Error('Unexpected automatic consultation or feedback');
     await scope.dispose();
-    if (document.querySelector('.xtools-advisor-trigger, .xtools-advisor-dialog, .xtools-advisor-strip') ||
+    if (document.querySelector('.xtools-advisor-trigger, .xtools-advisor-dialog, .xtools-advisor-strip, .xtools-advisor-toggle, [data-xtools-advisor]') ||
+        controls.panelVisible.value ||
         savedFetch !== transport.fetch) throw new Error('Residual advisor UI or hook');
     result.textContent = 'passed';
   } catch (error) { result.textContent = error.message; }

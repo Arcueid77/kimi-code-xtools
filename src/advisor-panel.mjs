@@ -1,4 +1,4 @@
-import { lineIcon as glyph } from './native-ui.mjs';
+import { lineIcon as glyph, nativeInstances } from './native-ui.mjs';
 import { advisorSettings, limits, modes, preferences, roles, trackAdvisorPrompts } from './advisor.mjs';
 import { createAdvisorSessions } from './advisor-sessions.mjs';
 import { createAdvisorInstructions } from './advisor-instructions.mjs';
@@ -48,6 +48,11 @@ const copy = {
     sent: '已交给执行模型', sending: '正在转交', copy: '复制建议', copied: '已复制', copyFailed: '无法复制，请手动选择文字。',
     insert: '插入咨询说明', instruction: '插入到输入框后由你确认发送。', skipped: '已搁置', skip: '搁置', restore: '撤销搁置',
     review: '审阅', request: '执行模型咨询', truncated: '建议过长，已截断',
+    modelQuestion: '执行模型提问', yourQuestion: '你的提问', originalPrompt: '查看咨询原文',
+    noReviews: '咨询开始后，这里会显示提问和顾问答复。',
+    reply: '顾问答复', awaitingReply: '等待顾问返回正文…', partial: '未完成，仅供预览',
+    originalFeedback: '查看回传原文', attemptedFeedback: '查看尝试回传的内容', queuedFeedback: '已加入原会话队列',
+    inputTokens: '输入', outputTokens: '输出', pendingUsage: '等待用量',
     elapsed: '秒', used: '本轮已咨询', usage: '用量未知', dismissed: '收起提示', off: '不选顾问',
     ask: '本会话中，请自行判断是否需要咨询只读顾问。仅在确实需要时，单独回复一行「[[XT_ADVISOR]] 具体问题」并等待答复。自行核实建议，顾问不能代替用户授权。无需咨询时直接继续任务。',
   },
@@ -95,6 +100,11 @@ const copy = {
     sent: 'Sent to execution model', sending: 'Sending', copy: 'Copy advice', copied: 'Copied', copyFailed: 'Copy failed. Select the text manually.',
     insert: 'Insert advisor instructions', instruction: 'Review and send the instructions from the composer.', skipped: 'Dismissed', skip: 'Dismiss', restore: 'Restore',
     review: 'Review', request: 'Execution model asked', truncated: 'Advice truncated',
+    modelQuestion: 'Execution model’s question', yourQuestion: 'Your question', originalPrompt: 'View full prompt',
+    noReviews: 'Questions and replies will appear here when a consultation starts.',
+    reply: 'Advisor reply', awaitingReply: 'Waiting for the advisor’s reply…', partial: 'Incomplete preview',
+    originalFeedback: 'View sent message', attemptedFeedback: 'View attempted message', queuedFeedback: 'Queued in original chat',
+    inputTokens: 'Input', outputTokens: 'Output', pendingUsage: 'Usage pending',
     elapsed: 's', used: 'Calls this turn', usage: 'Usage unavailable', dismissed: 'Dismiss notice', off: 'No advisor',
     ask: 'In this chat, decide when you need a read-only advisor. Only when necessary, reply with exactly one line “[[XT_ADVISOR]] your question” and wait for advice. Verify it independently. It never grants user authorization. Otherwise continue the task.',
   },
@@ -346,6 +356,93 @@ function renderForm(window, box, context, data, t, apply) {
   return primary.select;
 }
 
+// PanelTabs only accepts built-in tab types. Use its visibility and resize
+// controls, leaving its tab list, selection and mounted contents intact.
+function advisorSidebar(window, app, scope, { open, close, schedule }) {
+  const doc = window.document;
+  const pane = ui(doc, 'section', '', 'xtools-prompt-dialog xtools-advisor-dialog xtools-advisor-sidebar');
+  pane.id = 'xtools-advisor-sidebar';
+  pane.setAttribute('aria-labelledby', 'xtools-advisor-title');
+  const toggle = button(doc, '', () => selected ? close() : open());
+  toggle.className = 'xtools-icon-button xtools-advisor-toggle';
+  toggle.append(glyph(doc, 'advisor'));
+  toggle.setAttribute('aria-controls', pane.id);
+  toggle.setAttribute('aria-pressed', 'false');
+  let host;
+  let selected;
+  const visibility = new window.MutationObserver(scope.guard(schedule));
+  function find() {
+    const shell = app.querySelector('.global-preview:not(.mobile) > .pt-shell');
+    if (!shell) return;
+    const instance = host?.shell === shell && !host.instance.isUnmounted
+      ? host.instance : nativeInstances(app, 'PanelTabs', shell).next().value;
+    const panel = instance?.props?.panel;
+    const tail = shell.querySelector('.ptb-tail');
+    if (!tail || !shell.querySelector(':scope > .pt-body') || typeof panel?.showPanel !== 'function' ||
+        typeof panel.hidePanel !== 'function' || typeof panel.panelVisible?.value !== 'boolean' ||
+        !panel.activeTabId || !Array.isArray(panel.panelTabs?.value)) return;
+    // A native browser view can draw above the renderer even if its DOM is hidden.
+    if (panel.activeTab?.value?.type === 'browser') return;
+    if (host?.instance === instance && host.panel === panel && host.tail === tail) return host;
+    return { shell, tail, instance, panel };
+  }
+  function current() {
+    return selected && host.shell.isConnected && !host.instance.isUnmounted && host.panel.panelVisible.value &&
+      host.panel.activeTabId.value === selected.id && host.panel.activeTab?.value?.payload === selected.payload;
+  }
+  function release(restore = true) {
+    if (!selected) return;
+    const hide = restore && current() && selected.opened;
+    selected = undefined;
+    visibility.disconnect();
+    delete host.shell.dataset.xtoolsAdvisor;
+    pane.remove();
+    toggle.setAttribute('aria-pressed', 'false');
+    if (hide) host.panel.hidePanel();
+  }
+  function sync(enabled, title) {
+    const next = enabled ? find() : undefined;
+    if (selected && (host !== next || !current() || pane.parentNode !== host.shell)) {
+      release(false);
+      close();
+    }
+    host = next;
+    if (!host) { toggle.remove(); return; }
+    toggle.title = title;
+    toggle.setAttribute('aria-label', title);
+    if (toggle.parentNode !== host.tail) host.tail.prepend(toggle);
+  }
+  function reveal(automatic) {
+    if (selected) return true;
+    if (!host?.shell.isConnected || host.shell.closest('[data-xtools-workspace-active]')) return false;
+    const { panel, shell } = host;
+    const opened = !panel.panelVisible.value;
+    if (automatic && ((!opened && panel.panelTabs.value.length) || doc.querySelector('dialog:modal'))) return false;
+    if (opened) panel.showPanel();
+    if (!panel.panelVisible.value) return false;
+    selected = { id: panel.activeTabId.value, payload: panel.activeTab?.value?.payload, opened };
+    shell.dataset.xtoolsAdvisor = '';
+    shell.append(pane);
+    toggle.setAttribute('aria-pressed', 'true');
+    visibility.observe(shell.parentElement, { attributes: true, attributeFilter: ['class', 'aria-hidden'] });
+    return true;
+  }
+  // Clicking the already active native tab need not change its selection.
+  scope.listen(app, 'click', event => {
+    if (!selected || !host.shell.contains(event.target) || !event.target.closest('.ptb-tab-main')) return;
+    release(false);
+    close();
+  }, true);
+  scope.listen(pane, 'keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || event.target.closest('select')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  });
+  scope.own(() => { release(); toggle.remove(); });
+  return { pane, sync, reveal, release, get active() { return Boolean(selected); }, get available() { return Boolean(host); } };
+}
+
 // The prompt bar belongs to the main chat only. Side chat composers have a
 // separate model and must never start another review of their parent.
 export function mountAdvisors(window, app, { scope, language, context, hostTarget, modelStore, patches, origin, portable, local, remote, schedule, onTracking }) {
@@ -388,6 +485,8 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   let guideKey;
   const ask = ui(doc, 'textarea');
   ask.rows = 2; ask.maxLength = 2000;
+  const sidebar = advisorSidebar(window, app, scope, { open: () => show('results', true), close, schedule });
+  const presented = new WeakSet();
   const consult = button(doc, '', () => {
     const question = ask.value.trim();
     if (!bound?.valid() || !bound.settings.primary) return;
@@ -416,6 +515,8 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   const mainEditor = () => entry.closest('.composer')?.querySelector('.ProseMirror[contenteditable="true"]');
   const errorLabel = key => key === 'timeout' ? tr().timeoutError : tr()[key] ?? tr().unavailable;
   function close() {
+    const restoreFocus = sidebar.pane.contains(doc.activeElement);
+    sidebar.release();
     if (dialog.open) dialog.close();
     entry.setAttribute('aria-expanded', 'false');
     fromComposer = false;
@@ -425,6 +526,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     records.replaceChildren();
     content.replaceChildren();
     renderKey = panel = note = undefined;
+    if (restoreFocus && entry.isConnected) entry.focus({ preventScroll: true });
   }
   dialog.oncancel = e => { e.preventDefault(); close(); };
   function positionDialog() {
@@ -497,6 +599,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   }
   function detach() {
     close();
+    sidebar.sync(false);
     bound = undefined;
     updateTracking();
     stripKey = bannerHidden = guideKey = undefined;
@@ -614,16 +717,22 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     show('results');
     notice.after(ui(doc, 'p', text, 'xtools-advisor-text'));
   }
-  function show(tab, anchor = fromComposer) {
+  function show(tab, anchor = fromComposer, automatic = false) {
     if (!bound?.valid()) return;
-    loading?.abort();
     const t = tr();
     const { target, settings: values, engine } = bound;
+    const next = values.primary && target.session ? tab ?? 'results' : 'config';
+    const docked = anchor && (sidebar.active || next === 'results' && sidebar.reveal(automatic));
+    if (automatic && !docked) return;
+    if (docked && dialog.open) dialog.close();
+    if (!docked) sidebar.release();
+    const surface = docked ? sidebar.pane : dialog;
+    loading?.abort();
     locale = language();
     note = renderKey = undefined;
-    panel = values.primary && target.session ? tab ?? 'results' : 'config';
+    panel = next;
     fromComposer = anchor;
-    dialog.dataset.panel = panel;
+    surface.dataset.panel = panel;
     title.textContent = t.title;
     dismiss.setAttribute('aria-label', t.close);
     dismiss.title = t.close;
@@ -661,18 +770,20 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       }
       controls.append(stop, consult);
       input.append(ask, controls);
-      content.append(subtitle, input, records);
+      if (docked) content.append(subtitle, records, input);
+      else content.append(subtitle, input, records);
     }
-    dialog.replaceChildren(header, notice, content);
+    surface.replaceChildren(header, notice, content);
     renderStatus(engine);
-    if (!dialog.open) dialog.showModal();
+    if (!docked && !dialog.open) dialog.showModal();
     entry.setAttribute('aria-expanded', String(fromComposer));
     positionDialog();
-    dialog.scrollTop = 0;
-    if (panel === 'results' && !engine.busy) ask.focus();
+    surface.scrollTop = 0;
+    if (panel === 'results' && !engine.busy && !automatic) ask.focus({ preventScroll: true });
   }
   function label(row) {
     const t = tr();
+    if (row.sent === 'queue' || row.sent === 'queued') return t.queuedFeedback;
     return row.uncertain ? t.unconfirmed : row.sent ? t.sent : row.sending ? t.sending : row.skipped ? t.skipped :
       row.state === 'ready' ? t[row.verdict] : errorLabel(row.state);
   }
@@ -691,12 +802,33 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   function renderRecords(engine) {
     const t = tr();
     const key = JSON.stringify(engine.history.map(row => [row.started, label(row), row.duration])) + engine.busy + engine.retryKind;
-    if (key === renderKey) return;
+    if (key === renderKey) {
+      // Keep focus, selection and open disclosures intact during streaming.
+      for (const body of records.querySelectorAll('[data-preview]')) {
+        const preview = engine.history[Number(body.dataset.preview)]?.preview;
+        const value = preview || t.awaitingReply;
+        if (body.textContent !== value) body.textContent = value;
+        body.classList.toggle('is-waiting', !preview);
+      }
+      return;
+    }
     renderKey = key;
-    const open = new Set([...records.querySelectorAll('details[open]')].map(x => x.dataset.row));
+    const expanded = new Map([...records.querySelectorAll('details')].map(x => [x.dataset.row, x.open]));
+    function original(id, title, text) {
+      const details = ui(doc, 'details', '', 'xtools-advisor-original');
+      details.dataset.row = id;
+      details.open = expanded.get(id) ?? false;
+      const toggle = ui(doc, 'summary', title);
+      toggle.append(glyph(doc, 'down'));
+      details.append(toggle, ui(doc, 'div', text));
+      return details;
+    }
     records.replaceChildren();
     if (engine.retryKind) records.append(retryButton(engine));
-    if (!engine.history.length) return;
+    if (!engine.history.length) {
+      if (sidebar.active && !engine.retryKind) records.append(ui(doc, 'p', t.noReviews, 'xtools-advisor-empty'));
+      return;
+    }
     const batch = engine.latestBatch;
     if (!engine.busy && batch.length > 1 && batch.every(row => row.text && !row.sent && !row.uncertain && !row.truncated && !row.skipped)) {
       records.append(button(doc, t.sendBoth, () => {
@@ -705,16 +837,36 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     }
     for (const [index, row] of engine.history.entries()) {
       const item = ui(doc, 'details');
-      item.dataset.row = row.started + '/' + row.model;
-      item.open = index === 0 || open.has(item.dataset.row);
+      const id = row.batch + '/' + row.started + '/' + row.model;
+      item.dataset.row = id;
+      item.open = expanded.get(id) ?? index === 0;
       const top = ui(doc, 'summary');
-      top.append(ui(doc, 'strong', row.model), ' · ', ui(doc, 'span', label(row)));
+      top.append(glyph(doc, 'down'), ui(doc, 'strong', row.model), ui(doc, 'span', label(row)));
       item.dataset.verdict = row.verdict ?? row.state;
       item.append(top);
-      const usage = row.usage ? '↑ ' + row.usage.input.toLocaleString() + '   ↓ ' + row.usage.output.toLocaleString() + ' Token' : t.usage;
-      item.append(ui(doc, 'p', [t[row.role], t[row.reason], row.duration != null && (row.duration / 1000).toFixed(1) + ' ' + t.elapsed, row.duration != null && usage].filter(Boolean).join(' · ')));
+      const usage = row.usage ? t.inputTokens + ' ' + row.usage.input.toLocaleString() + ' · ' +
+        t.outputTokens + ' ' + row.usage.output.toLocaleString() + ' Token' : t.usage;
+      item.append(ui(doc, 'p', [t[row.role], !row.question && t[row.reason],
+        row.duration != null && (row.duration / 1000).toFixed(1) + ' ' + t.elapsed, row.duration != null && usage].filter(Boolean).join(' · ')));
+      if (row.question || row.prompt) {
+        const request = ui(doc, 'div', '', 'xtools-advisor-question');
+        if (row.question) request.append(ui(doc, 'strong', row.reason === 'request' ? t.modelQuestion : t.yourQuestion),
+          ui(doc, 'div', row.question));
+        if (row.prompt) request.append(original(id + '/prompt', t.originalPrompt, row.prompt));
+        item.append(request);
+      }
+      if (row.text || row.preview || row.state === 'running') {
+        const incomplete = !row.text && row.state !== 'running';
+        item.append(ui(doc, 'strong', incomplete ? t.reply + ' · ' + t.partial : t.reply, 'xtools-advisor-reply'));
+        const body = ui(doc, 'div', row.text || row.preview || t.awaitingReply, 'xtools-advisor-text');
+        if (row.state === 'running') {
+          body.dataset.preview = index;
+          body.classList.toggle('is-waiting', !row.preview);
+        }
+        item.append(body);
+      }
+      if (row.feedback) item.append(original(id + '/feedback', row.uncertain ? t.attemptedFeedback : t.originalFeedback, row.feedback));
       if (row.text) {
-        item.append(ui(doc, 'div', row.text, 'xtools-advisor-text'));
         if (row.truncated) item.append(ui(doc, 'p', t.truncated));
         const controls = ui(doc, 'div', '', 'xtools-workflow-actions');
         if (!row.sent && !row.uncertain && !row.truncated && !row.skipped) {
@@ -753,20 +905,24 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   function renderStatus(engine) {
     const t = tr();
     const time = engine.busy ? ' · ' + Math.floor((Date.now() - engine.started) / 1000) + ' ' + t.elapsed : '';
-    const status = engine.busy ? 'running' : note ?? engine.notice ?? (engine.pending && 'handoff');
+    const sending = engine.history.some(row => row.sending);
+    const status = sending ? 'sending' : engine.busy ? 'running' : note ?? engine.notice ?? (engine.pending && 'handoff');
     const spent = engine.spent;
     const smart = panel === 'results' && bound.settings.mode === 'smart';
+    const pending = engine.history.some(row => row.state === 'running');
+    const usage = pending ? t.pendingUsage : spent?.unknown ? t.usage : spent?.tokens.toLocaleString() + ' Token';
     const message = [status ? errorLabel(status) + time : smart ? stateLabel(advisorState(), t) : engine.watching && waiting(), panel === 'results' && spent &&
-      t.used + ' ' + spent.calls + '/' + bound.settings.calls + ' · ' + (spent.unknown ? t.usage : spent.tokens.toLocaleString() + ' Token')].filter(Boolean).join('   /   ');
+      t.used + ' ' + spent.calls + '/' + bound.settings.calls + ' · ' + usage].filter(Boolean).join('   /   ');
     if (notice.textContent !== message) notice.textContent = message;
     if (panel === 'results') {
       consult.disabled = engine.busy;
+      consult.hidden = engine.busy;
       stop.hidden = !engine.busy && !engine.watching;
       stop.textContent = engine.busy ? t.cancel : t.stopWatching;
       renderRecords(engine);
     }
   }
-  entry.onclick = () => show(undefined, true);
+  entry.onclick = () => sidebar.active ? close() : show(undefined, true);
   const resize = window.ResizeObserver && new window.ResizeObserver(([size]) => {
     entry.dataset.compact = String(size.contentRect.width < 600);
     if (fromComposer) positionDialog();
@@ -781,7 +937,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   scope.listen(doc, 'visibilitychange', () => { if (!doc.hidden) sessions.wake(); });
   scope.listen(window, 'pagehide', () => sessions.dispose(true), { capture: true });
   scope.interval(window, sessions.restore, 2500);
-  scope.interval(window, () => { if (bound?.engine.busy && dialog.open) renderStatus(bound.engine); }, 1000);
+  scope.interval(window, () => { if (bound?.engine.busy && panel) renderStatus(bound.engine); }, 250);
   scope.own(() => { detach(); sessions.dispose(); });
 
   function paintGuide(composer, target, config, t) {
@@ -855,7 +1011,16 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     }
     paintGuide(composer, target, config, t);
     if (!bound) return;
+    sidebar.sync(Boolean(config.primary && target.session), t.title);
+    if (sidebar.available) entry.removeAttribute('aria-haspopup');
+    else entry.setAttribute('aria-haspopup', 'dialog');
+    entry.setAttribute('aria-controls', sidebar.available ? sidebar.pane.id : dialog.id);
     const batch = engine.latestBatch;
+    // Once per consultation, never reclaim a panel the user has switched away from.
+    if (batch.some(item => item.state === 'running') && !presented.has(batch[0])) {
+      presented.add(batch[0]);
+      if (!panel && composer?.getClientRects().length) show('results', true, true);
+    }
     const row = batch.find(r => r.uncertain || r.state !== 'ready') ??
       batch.find(r => !r.skipped && !r.sent && r.verdict !== 'ok') ?? batch.find(r => r.sent) ?? batch[0];
     const message = engine.busy ? t.running : engine.notice ? errorLabel(engine.notice) : engine.pending ? t.handoff :
@@ -865,7 +1030,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     else {
       if (stripKey !== key) {
         stripKey = key;
-        const view = button(doc, t.title + ' · ' + message, () => show());
+        const view = button(doc, t.title + ' · ' + message, () => show('results', true));
         const action = button(doc, engine.busy ? t.cancel : '', () => {
           if (engine.busy) engine.cancel();
           else { bannerHidden = key; strip.remove(); }
@@ -881,7 +1046,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       }
       if (strip.parentNode !== composer) composer.prepend(strip);
     }
-    if (dialog.open) {
+    if (panel) {
       if (language() !== locale) show(panel);
       else renderStatus(engine);
     }

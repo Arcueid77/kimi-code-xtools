@@ -120,11 +120,15 @@ export function createAdvisorSessions({ storage, settings, hostTarget, guides, l
       for (const slot of slots.values()) slot.engine.wake();
     },
     observe(raw) {
-      if (typeof raw !== 'string' || !/turn\.(?:ended|updated)|turns\.removed|item\.ended/.test(raw) || !this.listening) return;
+      if (typeof raw !== 'string') return;
+      const mainEvent = /turn\.(?:ended|updated)|turns\.removed|item\.ended/.test(raw);
+      if (mainEvent) {
+        if (!this.listening) return;
+      } else if (!this.busy || !/turn\.started|item\.(?:started|delta|removed)/.test(raw)) return;
       let frame;
       try { frame = JSON.parse(raw); } catch { return; }
       const session = frame?.payload?.session_id ?? frame?.session_id;
-      if (!session) return;
+      if (!session || (!mainEvent && (frame.payload?.agent_id ?? frame.agent_id) === 'main')) return;
       for (const slot of slots.values()) {
         if (slot.target.session === session && slot.matches()) slot.engine.observe(frame, session);
       }

@@ -81,12 +81,17 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
         (entries[0].request && (entries[0].request !== current.request || !instructionsActive(turn))) ||
         entries.some(row => row.state !== 'ready' || !row.text || row.sent || row.sending ||
           row.uncertain || row.truncated || row.skipped)) throw reviewError('stale');
-    for (const row of entries) row.sending = true;
+    const feedback = adviceMessage(entries, language());
+    for (const row of entries) {
+      row.sending = true;
+      row.feedback = feedback;
+    }
+    changed();
     endWatch(); // Never review our own follow-up even if it starts a fresh turn.
     const original = entries[0].request && entries[0].request === record?.request && record;
     if (original) mark('forwarding');
     try {
-      const receipt = await kap.forward(adviceMessage(entries, language()), signal);
+      const receipt = await kap.forward(feedback, signal);
       for (const row of entries) row.sent = receipt.accepted_as ?? receipt.status ?? 'sent';
       if (original && original === record) mark('done');
     } catch {
@@ -145,9 +150,13 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
       if (!targets.length || targets.some(target => !target)) throw reviewError('interrupted');
       const batch = (history[0]?.batch ?? 0) + 1;
       const started = now();
+      // These texts stay in this window's bounded history, never in mark().
+      // A resumed request may have been sent in a different language.
       const rows = targets.map(t => ({
         batch, started, anchor: point.anchor, request: reason === 'request' ? point.request : undefined,
         model: t.id, role: t.role, reason, state: 'running',
+        question: question.slice(0, 2000),
+        prompt: recovery ? undefined : reviewPrompt({ role: t.role, question, reason, language: language() }),
       }));
       history.unshift(...rows);
       history.splice(20);
@@ -157,16 +166,20 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
       notify('running');
       await Promise.all(rows.map(async (row, i) => {
         const stop = AbortSignal.any([signal, AbortSignal.timeout(settings.timeout * 1000)]);
+        const preview = text => {
+          if (valid() && !stop.aborted && row.state === 'running') row.preview = text;
+        };
         try {
-          const answer = recovery ? await kap.recover(recovery[i], stop) :
-            await kap.review(targets[i], reviewPrompt({ role: row.role, question, reason, language: language() }), stop, side => {
+          const answer = recovery ? await kap.recover(recovery[i], stop, preview) :
+            await kap.review(targets[i], row.prompt, stop, side => {
               check(stop);
               if (claim && claim === record) {
                 Object.assign(claim.sides[i], side);
                 mark('review');
               }
-            });
+            }, preview);
           check(stop);
+          delete row.preview;
           Object.assign(row, answer, { state: 'ready' });
           if (answer.usage) spent.tokens += answer.usage.total;
           else spent.unknown = true;
@@ -399,8 +412,13 @@ export function createAdvisorEngine({ kap, active, preferences, language, change
       try { frame = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return; }
       const event = frame?.payload?.type ? frame.payload : frame;
       if (!event) return;
-      if ((event.agent_id ?? frame.agent_id) !== 'main' || (event.session_id ?? frame.session_id) !== session ||
-          (frame.session_id && frame.session_id !== session) || (frame.agent_id && frame.agent_id !== 'main')) return;
+      const agent = event.agent_id ?? frame.agent_id;
+      if (!agent || (event.session_id ?? frame.session_id) !== session ||
+          (frame.session_id && frame.session_id !== session) || (frame.agent_id && frame.agent_id !== agent)) return;
+      if (agent !== 'main') {
+        if (job && valid()) kap.observe?.(agent, event);
+        return;
+      }
       const turn = event.turn?.turn_id ?? event.turn_id;
       if (watcher?.turn && turn && watcher.turn !== turn) return;
       if (event.type === 'turns.removed' && watcher?.turn && Array.isArray(event.turn_ids) &&
