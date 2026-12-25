@@ -29,7 +29,7 @@ function setup(t) {
     removeItem: key => values.delete(key) };
   const settings = advisorSettings(storage);
   const state = { account: 'account', online: true, active: true, charges: [], reads: [], sent: [],
-    turns: new Map(), responses: new Map(), failures: 0, creates: 0, sideFailures: 0 };
+    turns: new Map(), pages: new Map(), responses: new Map(), failures: 0, creates: 0, sideFailures: 0 };
   const hostTarget = (device, session) => {
     if (device && !state.online) return;
     const key = id => JSON.stringify([state.account, 'space', device, id]);
@@ -65,6 +65,7 @@ function setup(t) {
     if (path.includes('/main/turns')) {
       state.reads.push(id);
       if (state.failures-- > 0) throw new Error('network offline');
+      if (path.endsWith('page_size=12') && state.pages.has(id)) return { turns: state.pages.get(id) };
       return { turns: [state.turns.get(id)] };
     }
     if (state.sideFailures-- > 0) throw new Error('side unavailable');
@@ -301,7 +302,9 @@ test('reload during a delayed PUT receipt requires KAP proof of the same last ma
   await f.tick();
   await f.tick(220);
   assert.deepEqual(f.charges, ['a']);
-  assert.equal(f.watch(b).notice, 'stale');
+  assert.equal(f.watch(b).notice, undefined);
+  assert.equal(f.watch(b).watching, false);
+  assert.equal(f.watch(b).history.length, 0);
   assert.equal(f.watch(a).pending, true);
 });
 
@@ -343,6 +346,170 @@ test('an earlier interruption cannot cancel a queued prompt, but a matching canc
   f.reload();
   await f.tick();
   assert.deepEqual(f.charges, []);
+});
+
+const progress = (id, ...items) => ({ turn_id: id, status: 'ended', outcome: 'completed', items });
+const task = progress('task', { type: 'notification', notification_type: 'task' });
+const tools = progress('tools', { type: 'tool_call', name: 'Shell' });
+
+test('background turns preserve the original remote request across switches, reload and forwarding', async t => {
+  const f = setup(t);
+  const target = f.configure(remote, { forward: true });
+  const engine = f.watch(target);
+  const original = turn('p');
+  f.turns.set(remote, original);
+  await engine.submitted('p', receipt('p'));
+  await f.tick();
+  assert.equal(f.reads.length, 1);
+  f.watch(f.configure('other'));
+  f.turns.set(remote, task);
+  f.pages.set(remote, [original, task]);
+  await f.tick(12000);
+  assert.equal(engine.watching, true);
+  assert.equal(engine.notice, undefined);
+  assert.equal(f.creates, 0);
+  const system = progress('follow-up', { type: 'user_message', origin: { kind: 'system' }, prompt_ids: [] },
+    { type: 'assistant_message', item_id: 'wrong', text: '[[XT_ADVISOR]] unrelated' });
+  f.turns.set(remote, system);
+  f.pages.set(remote, [original, task, system]);
+  await f.tick(12000);
+  assert.equal(f.creates, 0);
+  f.reload();
+  const resumed = f.watch(target);
+  const asked = question();
+  asked.items.splice(1, 0, { type: 'user_message', origin: { kind: 'hook' }, prompt_ids: [] });
+  asked.items.push({ type: 'notification' });
+  f.pages.set(remote, [asked, task, system]);
+  await f.tick();
+  assert.equal(resumed.history[0].question, 'confidential task');
+  f.turns.set(remote, tools);
+  f.pages.set(remote, [asked, task, system, tools]);
+  await f.tick(220);
+  assert.equal(resumed.history[0].expired, undefined);
+  assert.deepEqual(f.sent.map(row => row.slice(0, 2)), [[host, remote]]);
+  f.reload();
+  await f.tick(12000);
+  assert.deepEqual(f.charges, [remote]);
+  assert.equal(f.sent.length, 1);
+});
+
+test('a watch ends quietly on a different user, interruption or superseding steer before any consultation', async t => {
+  const f = setup(t);
+  for (const next of [turn('new', 'done', 'new-turn'), { ...turn('p'), status: 'ended', outcome: 'interrupted' },
+    progress('turn', ...turn('p').items, ...question('next').items), progress('turn', { type: 'user_message', prompt_ids: ['p', 'next'] })]) {
+    const id = 'quiet-' + f.reads.length;
+    const target = f.configure(id);
+    const engine = f.watch(target);
+    f.turns.set(id, turn('p'));
+    await engine.submitted('p', receipt('p'));
+    await f.tick();
+    assert.equal(engine.watching, true);
+    f.turns.set(id, next);
+    await f.tick(12000);
+    f.watch(f.configure('elsewhere'));
+    assert.equal(f.watch(target).notice, undefined);
+    assert.equal(engine.watching || engine.pending || engine.hasCurrentBatch, false);
+    assert.equal(engine.history.length, 0);
+  }
+  assert.deepEqual(f.charges, []);
+});
+
+test('successive steers and out-of-order receipts keep only the latest confirmed prompt and budget', async t => {
+  const f = setup(t);
+  const session = f.configure('chat', { forward: true });
+  const engine = f.watch(session);
+  f.turns.set('chat', turn('p'));
+  await engine.submitted('p', receipt('p'));
+  await f.tick();
+  const late = Promise.withResolvers();
+  const sending = engine.submitted('s1', late.promise);
+  const steer = id => Response.json({ code: 0, data: { ...accepted(id), accepted_as: 'steer' } });
+  await engine.submitted('s2', steer('s2'));
+  late.resolve(steer('s1'));
+  await sending;
+  f.turns.set('chat', progress('turn', ...turn('p').items, ...question('s1').items,
+    { type: 'user_message', placement: 'steer', prompt_ids: ['s2'] },
+    { type: 'assistant_message', item_id: 'new', text: '[[XT_ADVISOR]] last question' }));
+  await f.tick();
+  await f.tick(220);
+  assert.equal(engine.history[0].question, 'last question');
+  assert.equal(engine.spent.calls, 1);
+  assert.equal(f.sent.length, 1);
+  // A new steer within the same turn cannot present the previous result as its own.
+  await engine.submitted('s3', steer('s3'));
+  f.turns.set('chat', turn('s3', 'normal reply'));
+  await f.tick();
+  assert.equal(engine.hasCurrentBatch, false);
+  assert.equal(engine.notice, undefined);
+  assert.equal(engine.spent.calls, 1);
+  assert.deepEqual(f.charges, ['chat']);
+});
+
+test('a background tail cannot hide a newer user request or authorize a stale handoff', async t => {
+  const f = setup(t);
+  const engine = f.watch(f.configure('chat', { forward: true }));
+  await engine.submitted('p', receipt('p'));
+  await f.tick();
+  f.turns.set('chat', tools);
+  f.pages.set('chat', [question(), task, turn('new', 'done', 'other'), tools]);
+  await f.tick(220);
+  const row = engine.history[0];
+  assert.equal(engine.notice, 'stale');
+  assert.equal(row.expired, true);
+  assert.equal(engine.pending, false);
+  assert.equal(engine.retryKind, undefined);
+  f.turns.set('chat', question());
+  await engine.forward(row);
+  assert.deepEqual(f.sent, []);
+  f.reload();
+  await f.tick();
+  assert.deepEqual(f.charges, ['chat']);
+});
+
+test('insufficient background history cannot expire a pending answer or permit forwarding it', async t => {
+  const f = setup(t);
+  const target = f.configure('chat');
+  const engine = f.watch(target);
+  await engine.submitted('p', receipt('p'));
+  await f.tick();
+  await f.tick(220);
+  const row = engine.history[0];
+  f.turns.set('chat', task);
+  engine.inspect([task]);
+  await engine.forward(row);
+  f.pages.set('chat', [question()]); // the larger page is behind the latest read
+  await engine.forward(row);
+  const incomplete = progress('turn', ...question().items, { type: 'user_message',
+    placement: 'steer', origin: { kind: 'user' }, prompt_ids: [] });
+  f.pages.set('chat', [incomplete, task]);
+  engine.inspect([incomplete, task]);
+  await engine.forward(row);
+  assert.equal(engine.notice, 'unverified');
+  assert.equal(row.expired, undefined);
+  assert.equal(engine.pending, true);
+  assert.deepEqual(f.sent, []);
+  f.pages.set('chat', [question(), task]);
+  await engine.forward(row);
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(f.charges, ['chat']);
+});
+
+test('a replacement during a paid consultation invalidates the request without inventing an expired answer', async t => {
+  const f = setup(t);
+  const engine = f.watch(f.configure('chat', { forward: true }));
+  await engine.submitted('p', receipt('p'));
+  await f.tick();
+  assert.equal(engine.busy, true);
+  f.turns.set('chat', turn('next', 'no question'));
+  await engine.submitted('next', receipt('next'));
+  await f.tick(220);
+  await f.tick(320);
+  assert.equal(engine.history[0].state, 'invalidated');
+  assert.equal(engine.history[0].expired, undefined);
+  assert.equal(engine.notice, undefined);
+  assert.equal(engine.pending, false);
+  assert.deepEqual(f.sent, []);
+  assert.deepEqual(f.charges, ['chat']);
 });
 
 test('a stale or compacted prompt cannot receive automatic feedback after the side chat returns', async t => {
@@ -400,7 +567,8 @@ test('missing side results have a visible retry, revalidated against the origina
   f.turns.set('chat', question('later'));
   lost.retry();
   await f.tick();
-  assert.equal(lost.notice, 'stale');
+  assert.equal(lost.notice, 'invalidated');
+  assert.equal(lost.retryKind, undefined);
   assert.equal(f.charges.length, 2);
 });
 

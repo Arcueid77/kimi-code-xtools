@@ -850,6 +850,35 @@ async function exercise(manifest, boot) {
     trigger.click();
     dock().querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     if (dock() || controls.panelVisible.value || document.activeElement !== trigger) throw new Error('Unexpected sidebar Escape behavior');
+    const advisorBanner = () => composer.querySelector('.xtools-advisor-strip:not(.xtools-advisor-guide)');
+    const dismissNotice = () => advisorBanner().querySelector('.xtools-icon-button').click();
+    const original = { turn_id: 'one', status: 'ended', outcome: 'completed', items: [
+      { type: 'user_message', prompt_ids: ['ask-only'] },
+      { type: 'assistant_message', item_id: 'answer', text: '[[XT_ADVISOR]] Is there a missing case?' },
+    ] };
+    const task = { turn_id: 'task', status: 'ended', outcome: 'completed', items: [{ type: 'notification' }] };
+    recent.set('existing-a', [original, task]);
+    dismissNotice();
+    await resume('existing-b');
+    document.documentElement.lang = 'zh';
+    await resume('existing-a');
+    if (advisorBanner() || !trigger.title.includes('顾问意见待转交')) throw new Error('Dismissed handoff reappeared or task changed owner');
+    await resume('existing-b');
+    recent.set('existing-a', [original, { turn_id: 'new', status: 'running',
+      items: [{ type: 'user_message', prompt_ids: ['other-user-input'] }] }, task]);
+    await resume('existing-a');
+    if (!advisorBanner()?.innerText.includes('建议已过期') || trigger.title.includes('顾问意见待转交')) {
+      throw new Error('A new expiration event must replace the dismissed handoff');
+    }
+    trigger.click();
+    if (dock().querySelectorAll('.xtools-advisor-records button').length !== 1 ||
+        !dock().querySelector('[data-verdict="expired"]')) throw new Error('Expired advice still offers handoff');
+    trigger.click();
+    dismissNotice();
+    await resume('existing-b');
+    document.documentElement.lang = 'en';
+    await resume('existing-a');
+    if (advisorBanner()) throw new Error('Dismissed expiry returned after navigation');
     recent.set('prior-question', [{ turn_id: 'old', status: 'ended', outcome: 'completed', items: [
       user, { type: 'assistant_message', item_id: 'older', text: '[[XT_ADVISOR]] Check the previous result' },
     ] }]);

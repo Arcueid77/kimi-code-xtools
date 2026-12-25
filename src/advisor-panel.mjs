@@ -40,6 +40,7 @@ const copy = {
     save: '保存', disable: '仅关闭本会话', clear: '清除主机默认值', consult: '立即咨询', question: '想请顾问检查什么？（可选）',
     ready: '审阅完成', ok: '检查通过', revise: '建议修正', unknown: '待查看', empty: '顾问未返回可用的建议。',
     failed: '审阅失败，请检查模型与上下文窗口。', emptyChat: '请先发送一条消息。', stale: '对话已变化，建议已过期，请重新审阅。',
+    invalidated: '原咨询请求已失效，本次咨询已停止。', unverified: '暂时无法核对原请求，未发送。请稍后重试。', expiredAdvice: '建议已过期',
     catalog: '主机没有可用模型。', changed: '模型、供应商或思考强度已变化，请重新选择。', unsupported: '此主机不支持创建并关闭只读侧边对话，请升级 Kimi Code。',
     cleanup: '无法确认顾问对话已关闭，请在该主机检查侧边对话。',
     limit: '本轮剩余次数不足。请检查并行顾问数或调整上限。', budget: '本轮用量已达上限或上次用量未知。', timeoutError: '审阅超时',
@@ -92,6 +93,8 @@ const copy = {
     save: 'Save', disable: 'Disable for this chat', clear: 'Clear host default', consult: 'Ask now', question: 'What should the advisor check? (optional)',
     ready: 'Review complete', ok: 'Passed', revise: 'Changes suggested', unknown: 'Review available', empty: 'No usable advice was returned.',
     failed: 'Review failed. Check model access and context size.', emptyChat: 'Send a message first.', stale: 'The chat has changed. Review again before sending.',
+    invalidated: 'The original question is no longer current. Consultation stopped.',
+    unverified: 'Could not verify the original request. Nothing was sent. Try again later.', expiredAdvice: 'Advice expired',
     catalog: 'No models available on this host.', changed: 'Model, provider or reasoning effort changed. Select again.', unsupported: 'This host cannot create and close read-only side chats. Update Kimi Code.',
     cleanup: 'Could not confirm cleanup. Check side chats on this host.',
     limit: 'Not enough consultations left this turn. Check the number of advisors and the limit.', budget: 'Usage limit reached or previous usage unavailable.', timeoutError: 'Review timed out',
@@ -503,7 +506,6 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   let stopTracking;
   let renderKey;
   let stripKey;
-  let bannerHidden;
   let panel;
   let note;
   let loading;
@@ -602,7 +604,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     sidebar.sync(false);
     bound = undefined;
     updateTracking();
-    stripKey = bannerHidden = guideKey = undefined;
+    stripKey = guideKey = undefined;
     strip.remove();
     guide.remove();
     entry.remove();
@@ -630,13 +632,15 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
           ['active', 'pending', 'queued', 'uncertain'].includes(guides.status(target))) {
         slot.read = new AbortController();
         const signal = AbortSignal.any([slot.read.signal, AbortSignal.timeout(1500)]);
+        const noticeId = slot.engine.noticeId;
         let turns;
         slot.checking = guides.check(target, async () => {
           turns = await kap.recent(signal);
           if (!signal.aborted && slot.active()) return turns;
         }).finally(() => {
           slot.checking = undefined;
-          if (!signal.aborted && slot.active() && Array.isArray(turns)) slot.engine.inspect(turns.at(-1));
+          // A history read started before a review must not invalidate its result.
+          if (!signal.aborted && slot.active() && slot.engine.noticeId === noticeId && Array.isArray(turns)) slot.engine.inspect(turns);
           if (slot.active()) schedule();
         });
       }
@@ -781,12 +785,13 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     surface.scrollTop = 0;
     if (panel === 'results' && !engine.busy && !automatic) ask.focus({ preventScroll: true });
   }
-  function label(row) {
-    const t = tr();
-    if (row.sent === 'queue' || row.sent === 'queued') return t.queuedFeedback;
-    return row.uncertain ? t.unconfirmed : row.sent ? t.sent : row.sending ? t.sending : row.skipped ? t.skipped :
-      row.state === 'ready' ? t[row.verdict] : errorLabel(row.state);
+  function labelKey(row) {
+    if (row.expired) return 'expiredAdvice';
+    if (row.sent === 'queue' || row.sent === 'queued') return 'queuedFeedback';
+    return row.uncertain ? 'unconfirmed' : row.sent ? 'sent' : row.sending ? 'sending' : row.skipped ? 'skipped' :
+      row.state === 'ready' ? row.verdict : row.state;
   }
+  const label = row => errorLabel(labelKey(row));
   function retryButton(engine) {
     const t = tr();
     const kind = engine.retryKind;
@@ -830,7 +835,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       return;
     }
     const batch = engine.latestBatch;
-    if (!engine.busy && batch.length > 1 && batch.every(row => row.text && !row.sent && !row.uncertain && !row.truncated && !row.skipped)) {
+    if (!engine.busy && batch.length > 1 && batch.every(row => row.text && !row.expired && !row.sent && !row.uncertain && !row.truncated && !row.skipped)) {
       records.append(button(doc, t.sendBoth, () => {
         if (bound?.engine === engine && window.confirm(t.confirm)) { note = undefined; void engine.forwardBatch(); }
       }));
@@ -842,7 +847,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       item.open = expanded.get(id) ?? index === 0;
       const top = ui(doc, 'summary');
       top.append(glyph(doc, 'down'), ui(doc, 'strong', row.model), ui(doc, 'span', label(row)));
-      item.dataset.verdict = row.verdict ?? row.state;
+      item.dataset.verdict = row.expired ? 'expired' : row.verdict ?? row.state;
       item.append(top);
       const usage = row.usage ? t.inputTokens + ' ' + row.usage.input.toLocaleString() + ' · ' +
         t.outputTokens + ' ' + row.usage.output.toLocaleString() + ' Token' : t.usage;
@@ -869,14 +874,14 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       if (row.text) {
         if (row.truncated) item.append(ui(doc, 'p', t.truncated));
         const controls = ui(doc, 'div', '', 'xtools-workflow-actions');
-        if (!row.sent && !row.uncertain && !row.truncated && !row.skipped) {
+        if (!row.expired && !row.sent && !row.uncertain && !row.truncated && !row.skipped) {
           const send = button(doc, t.send, () => {
             if (bound?.engine === engine && window.confirm(t.confirm)) { note = undefined; void engine.forward(row); }
           });
           send.disabled = engine.busy;
           controls.append(send);
         }
-        if (!row.sent) controls.append(button(doc, row.skipped ? t.restore : t.skip, () => { row.skipped = !row.skipped; schedule(); }));
+        if (!row.expired && !row.sent) controls.append(button(doc, row.skipped ? t.restore : t.skip, () => { row.skipped = !row.skipped; schedule(); }));
         controls.append(button(doc, t.copy, async () => {
           try { await window.navigator.clipboard.writeText(row.text); note = 'copied'; }
           catch { note = 'copyFailed'; }
@@ -1023,17 +1028,20 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     }
     const row = batch.find(r => r.uncertain || r.state !== 'ready') ??
       batch.find(r => !r.skipped && !r.sent && r.verdict !== 'ok') ?? batch.find(r => r.sent) ?? batch[0];
-    const message = engine.busy ? t.running : engine.notice ? errorLabel(engine.notice) : engine.pending ? t.handoff :
-      row && (!engine.watching || row.started >= engine.watchingSince) && label(row);
-    const key = JSON.stringify([message, row?.started, engine.busy, engine.retryKind, language()]);
-    if (!config.primary || !composer || !message || bannerHidden === key) strip.remove();
+    const statusKey = engine.busy ? 'running' : engine.notice ?? (engine.pending ? 'handoff' :
+      row && engine.hasCurrentBatch && labelKey(row));
+    const event = JSON.stringify([engine.noticeId, statusKey, row?.batch, engine.retryKind]);
+    const key = JSON.stringify([event, language()]);
+    if (!config.primary || !composer || !statusKey || bound.dismissedBanner === event) strip.remove();
     else {
       if (stripKey !== key) {
         stripKey = key;
-        const view = button(doc, t.title + ' · ' + message, () => show('results', true));
+        const owner = bound;
+        const view = button(doc, t.title + ' · ' + errorLabel(statusKey), () => show('results', true));
         const action = button(doc, engine.busy ? t.cancel : '', () => {
+          if (bound !== owner || stripKey !== key || !owner.valid()) return;
           if (engine.busy) engine.cancel();
-          else { bannerHidden = key; strip.remove(); }
+          else { owner.dismissedBanner = event; strip.remove(); }
         });
         if (!engine.busy) {
           action.className = 'xtools-icon-button';

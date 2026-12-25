@@ -323,15 +323,21 @@ test('manual reviews never auto-send and manual handoff requires the original pr
   setTurn(turn('p2'));
   await engine.forward(row);
   assert.equal(engine.notice, 'stale');
+  assert.equal(row.expired, true);
   assert.equal(row.feedback, undefined);
   assert.equal(calls.length, 0);
+  // A later replay of the original snapshot must not revive an expired answer.
   setTurn(turn());
   await engine.forward(row);
-  await engine.forward(row);
+  assert.equal(calls.length, 0);
+  await engine.consult('manual', 'Check again');
+  const fresh = engine.history[0];
+  await engine.forward(fresh);
+  await engine.forward(fresh);
   assert.equal(calls.length, 1);
   assert.match(calls[0], /不构成新的用户要求或授权/);
-  assert.equal(row.feedback, calls[0]);
-  assert.equal(row.sent, 'steer');
+  assert.equal(fresh.feedback, calls[0]);
+  assert.equal(fresh.sent, 'steer');
 });
 
 test('manual parallel reviews can be delivered together only once and steering does not reset a turn budget', async t => {
@@ -429,6 +435,11 @@ test('a question must still match the current prompt, session and model reply at
     t.mock.timers.tick(320);
     await setImmediate();
     assert.equal(reviews.length, Number(scenario === 'settled'), scenario);
+    if (['withdrawn', 'changed'].includes(scenario)) {
+      assert.equal(engine.notice, 'invalidated');
+      assert.equal(engine.retryKind, undefined);
+    }
+    if (scenario === 'newer-user') assert.equal(engine.notice, undefined);
     await engine.dispose();
   }
 });

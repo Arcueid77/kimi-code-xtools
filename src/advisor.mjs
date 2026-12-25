@@ -102,6 +102,13 @@ export function advisorQuestion(item) {
   if (question && !/^(?:具体问题|your question)$/i.test(question)) return question;
 }
 
+// KAP also renders system triggers as user_message, with no client prompt IDs.
+// An unrecognised origin or a steer still being assigned an ID is a boundary.
+export function clientMessage(item) {
+  return item?.type === 'user_message' && !(Array.isArray(item.prompt_ids) && !item.prompt_ids.length &&
+    ['system', 'hook', 'retry', 'goal'].includes(item.origin?.kind));
+}
+
 // This is only a routing preference for a question the model already asked.
 function repeatedErrors(messages) {
   let count = 0;
@@ -117,7 +124,7 @@ function repeatedErrors(messages) {
 
 export function checkpoint(turn) {
   const messages = turn?.items ?? [];
-  const reply = messages.at(-1);
+  const reply = messages.findLast(item => item.type !== 'notification');
   const question = advisorQuestion(reply);
   const finished = turn?.status === 'ended' && turn.outcome === 'completed' && !turn.error && !turn.end_reason;
   const request = question && (finished || reply.ended_at || reply.status) ? reply.item_id : undefined;
@@ -125,7 +132,7 @@ export function checkpoint(turn) {
     id: turn?.turn_id, steps: turn?.steps?.filter(s => s.ended_at).length ?? 0,
     running: turn?.status === 'running', finished, request, question,
     repeatedErrors: Boolean(request) && repeatedErrors(messages),
-    anchor: JSON.stringify([turn?.turn_id, messages.filter(x => x.type === 'user_message').map(x => x.prompt_ids)]),
+    anchor: JSON.stringify([turn?.turn_id, messages.filter(clientMessage).map(x => x.prompt_ids)]),
   };
 }
 
