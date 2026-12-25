@@ -1,5 +1,11 @@
 # 更新记录
 
+## v1.4.0
+
+- 支持 Kimi Code Desktop 1.8.0 正式版。切换会话后，按需顾问继续审阅，意见只回传到原会话。
+- 修复远程刷新模型列表时报 `50301` 的问题。可按主机展开或折叠全部项目会话。
+- Windows 安装版优先通过静态清单检查 Stable 和 Beta 更新，降低 GitHub API 限流的影响。[版本说明](docs/releases/v1.4.0.md)
+
 ## v1.4.0-beta.6
 
 - 修复 Kimi Code Desktop 1.8.0 远程会话中刷新模型列表时报 `operation-unsupported`（`50301`）的问题。刷新和后续查询都使用当前选中的远程主机。[版本说明](docs/releases/v1.4.0-beta.6.md)
