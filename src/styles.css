@@ -597,6 +597,21 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
 .xtools-prompt-dialog { overscroll-behavior: contain; backdrop-filter: var(--p-menu-backdrop); }
 .xtools-prompt-dialog header > h2 { font-weight: var(--weight-section-label); }
 .xtools-prompt-dialog :is(input, textarea):focus-visible { border-color: var(--color-accent); }
+.xtools-project-files { inline-size: min(46rem, calc(100% - 2rem)); }
+.xtools-project-files :is(p, pre) { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.xtools-project-files p { color: var(--color-text-muted); font-size: var(--text-sm); }
+.xtools-project-files pre {
+  max-height: 50vh; overflow: auto; background: var(--color-well);
+  padding: var(--space-3); border-radius: var(--radius-md); font-size: var(--text-sm);
+}
+.xtools-project-file-list { overflow: auto; max-height: 48vh; }
+.xtools-project-file-list button {
+  display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 32px;
+  padding: var(--space-2); border: none; background: transparent; border-radius: var(--radius-sm);
+  text-align: start; color: inherit; cursor: pointer; font: inherit; overflow-wrap: anywhere;
+}
+.xtools-project-file-list button:is(:hover, :focus-visible, [aria-selected="true"]) { background: var(--color-hover); }
+.xtools-project-file-list button:disabled { opacity: .55; cursor: default; }
 .xtools-snippets { inline-size: min(29rem, calc(100% - 2rem)); }
 .xtools-snippet-tools { display: flex; align-items: center; gap: var(--space-2); margin-block: var(--space-3) var(--space-2); }
 .xtools-snippets .xtools-snippet-tools .xtools-filter { flex: 1; margin: 0; min-width: 0; }

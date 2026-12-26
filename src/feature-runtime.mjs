@@ -30,6 +30,7 @@ import { createQuotaCard } from './quota-card.mjs';
 import { createDiagnosticInsights } from './diagnostic-insights.mjs';
 import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
+import { installDraftFiles, draftProject } from './project-file-panel.mjs';
 import { installFileReferences, suggestReferenceFiles } from './file-references.mjs';
 import { installPreviewTools } from './preview-tools.mjs';
 import { installHistoryImages, supportsHistoryImages } from './history-images.mjs';
@@ -366,6 +367,13 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       running: (session) => views?.isMainTurnActive?.(session.id, session.mainTurnActive) ||
         session.busy || ['turn', 'background'].includes(session.activity),
     });
+  }
+
+  function selectedDraftProject() {
+    const project = draftProject(workspaceView(), activeSession(), sessionIdAtPath(window.location.pathname));
+    if (!project || !hostReady(project.host)) return;
+    const host = project.host && store('kimi.hosts')?.hostFor?.(project.host);
+    return { ...project, label: host?.name || host?.host || project.host };
   }
 
   function fileReferenceContext() {
@@ -1177,6 +1185,15 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       start({ scope }) {
         app.setAttribute('data-xtools-wide-reader', '');
         scope.own(() => app.removeAttribute('data-xtools-wide-reader'));
+      },
+    },
+    'chat.draft-files': {
+      probe: () => kapOrigin(window) && window.HTMLDialogElement?.prototype?.showModal
+        ? storeProbe('kimi.workspaces', [], 'native-workspaces') : { state: 'unsupported', reason: 'missing-local-kap' },
+      start({ scope }) {
+        draw(scope, 'draft-files', installDraftFiles(window, app, { scope, language, kap, remote, context: selectedDraftProject,
+          inDraft: () => !workspacePage.isOpen && !activeSession() && !sessionIdAtPath(window.location.pathname),
+        }), ['kimi.sessions', 'kimi.workspaces', 'kimi.hosts']);
       },
     },
     'chat.file-references': {

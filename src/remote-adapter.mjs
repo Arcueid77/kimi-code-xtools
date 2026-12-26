@@ -460,6 +460,10 @@ export function createRemoteAdapter(window, {
     }
 
     return {
+      files(id, root, options, signal) {
+        if (remoteIdOrigin(id)?.host !== host) throw new Error('invalid-directory');
+        return request('/xtools/project-files', { ...options, root, workspace_id: id }, signal);
+      },
       async browse(path, signal) {
         directory = undefined;
         const root = projectPath(path);

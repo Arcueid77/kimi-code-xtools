@@ -19,7 +19,7 @@ export function nativeHeaders(window) {
   return {};
 }
 
-export async function localKap(window, fetch, path, { body, signal, timeout = 12_000, method } = {}) {
+export async function localKap(window, fetch, path, { body, signal, timeout = 12_000, method, raw = false } = {}) {
   signal?.throwIfAborted();
   const origin = kapOrigin(window);
   if (!origin || !path.startsWith('/') || path.startsWith('//')) throw new Error('local-kap-unavailable');
@@ -29,6 +29,7 @@ export async function localKap(window, fetch, path, { body, signal, timeout = 12
     headers: { ...nativeHeaders(window), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
   });
+  if (raw && path.startsWith('/fs:content?') && !body && !method) return response;
   const envelope = await response.json().catch(() => null);
   if (!response.ok || envelope?.code !== 0 || envelope.data === undefined) {
     const error = new Error('local-kap-unavailable');

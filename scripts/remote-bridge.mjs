@@ -10,6 +10,7 @@ import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, setUpdateChanne
 import { acquireProcessLock, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 import { standaloneRoot } from '../src/workspace.mjs';
+import { accessProjectFiles } from '../src/project-files.mjs';
 import { promptSubmission } from '../src/remote-identity.mjs';
 import { projectFolder, projectKey, projectPath, windowsPath } from '../src/remote-project.mjs';
 
@@ -261,6 +262,34 @@ export async function startRemoteBridge({
     } finally { projectWrites.delete(key); }
   }
 
+  // Keep arbitrary host file reads out of the public proxy allowlist.
+  async function projectFiles(target, input, signal) {
+    const { account } = await authorizedDevice(target);
+    const check = () => {
+      signal.throwIfAborted();
+      if (lastAccount !== account.account) throw new RemoteError('account-changed', 401);
+      if (!allowed('remote.sessions') || !allowed('chat.draft-files')) throw new RemoteError('feature-disabled', 403);
+    };
+    const kap = async (path, { body, raw } = {}) => {
+      check();
+      const response = await relay.request(account, relayPath(target.device, path), {
+        method: body ? 'POST' : 'GET', signal, ...(body && { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+      });
+      check();
+      if (raw) return response;
+      const envelope = await response.json();
+      if (!response.ok || envelope.code !== 0) throw new RemoteError('permission-denied', 403);
+      return envelope.data;
+    };
+    const projects = await kap('/workspaces');
+    const workspace = projects?.items?.find(item => item.id === input?.workspace_id && !item.host_id);
+    if (!workspace || !input.workspace_id || !projectKey(workspace.root) ||
+        projectKey(workspace.root) !== projectKey(input.root)) throw new RemoteError('invalid-directory', 403);
+    const data = await accessProjectFiles(kap, workspace.root, input, signal);
+    check();
+    return data;
+  }
+
   function allowPut(path) {
     try { return isAllowed(parseRemote(path).pathname, 'PUT'); }
     catch { return false; }
@@ -287,6 +316,11 @@ export async function startRemoteBridge({
           ...current.inventory, updatedAt: current.at });
       }
       const target = parseRemote(req.url);
+      if (target.pathname === '/xtools/project-files' && req.method === 'POST' && !target.search) {
+        const signal = AbortSignal.any([lifetime.signal, disconnect.signal, AbortSignal.timeout(12_000)]);
+        const data = await projectFiles(target, JSON.parse(await bodyOf(req, 16384)), signal);
+        return json(res, 200, { code: 0, data });
+      }
       if (!isAllowed(target.pathname, req.method, target.search)) throw new RemoteError('operation-unsupported', 405);
       const project = req.method === 'POST' && (target.pathname === '/workspaces' ||
         (target.pathname === '/fs:mkdir' && target.search === '?xtools=project'));
