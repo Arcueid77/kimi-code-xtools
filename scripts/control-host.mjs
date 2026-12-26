@@ -219,7 +219,11 @@ export async function startControlHost({
           return json(res, 403, { error: 'feature-disabled' });
         }
         try {
-          return json(res, 200, await applyKimiConfigRepair({ configDir: configHome }));
+          const input = JSON.parse((await bodyOf(req, 1024))?.toString() || '{}');
+          if (typeof input?.revision !== 'string' || !/^[a-f0-9]{64}$/.test(input.revision)) {
+            return json(res, 409, { error: 'config-preview-required' });
+          }
+          return json(res, 200, await applyKimiConfigRepair({ configDir: configHome, revision: input.revision }));
         } catch (error) {
           if (error instanceof ConfigRepairError) return json(res, 409, { error: error.code });
           return json(res, 503, { error: 'config-repair-failed' });

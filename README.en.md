@@ -15,11 +15,11 @@
 
 Open **XTools** below **Search** in the sidebar. **Quick start** in Overview takes you to a tool or its feature switch.
 
-- **Find code or terminal output.** In **Features**, search for “text search”, turn on **Local text and terminal search** and look up a function name. Open a result to jump to its turn. During a reply, check ≈ TPS by the composer and hover after completion for first response and cache hit rate.
+- **Find code or terminal output.** In **Overview → Quick start**, select **Enable and search** and look up a function name. Open a result to jump to its turn. Below the composer, check time to first token, speed, context usage and cache hit rate at a glance.
 - **Continue a chat from another tool.** In **Import sessions**, search local history from [24 tools](docs/feature-management.md#本机-cli-会话交接), including Claude Code, Codex CLI, MiniMax Code, ZCode, WorkBuddy and CodeBuddy. Review the redacted handoff before creating a local or remote draft. Nothing is sent by default. The original session stays intact.
 - **Check pending approvals.** Sign in with the same account on both computers. Leave Desktop running with Remote Control on at the destination. Select the device in **Remote hosts**, then open **Attention** to find chats awaiting approval or a reply.
 
-Diagnostics, search and handoff previews run locally. Standard checks your Kimi device list after sign-in and connects to selected hosts. Choose **Compatible** for local use. Remote handoffs upload Markdown to the destination host. Check the preview before transferring it.
+Diagnostics, search and handoff previews run locally. The **Recommended** preset checks your Kimi device list after sign-in and connects to selected hosts. Choose **Local only** to turn off Remote Control. Remote handoffs upload Markdown to the destination host. Check the preview before transferring it.
 
 ## XTools in use
 
@@ -41,8 +41,8 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
   <tr>
     <td width="50%" valign="top">
       <strong>Generation speed and prompt snippets</strong><br>
-      See estimated TPS while a reply streams. Hover to check how speed was calculated, time to first token, and cache hit rate. Insert reusable prompts next to the composer.<br>
-      <a href="docs/images/composer-tps-prompts.png"><img src="docs/images/composer-tps-prompts.png" alt="Generation metrics popover and prompt snippet entry in the composer" width="520"></a>
+      Check generation speed and cache hits below the composer. Click the clock to pin details. Insert reusable prompts next to the + button.<br>
+      <a href="docs/images/composer-tps-prompts.png"><img src="docs/images/composer-tps-prompts.png" alt="Four metrics below the composer and the prompt snippet button" width="520"></a>
     </td>
     <td width="50%" valign="top">
       <strong>Requests and errors</strong><br>
@@ -75,13 +75,13 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
 | Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
 | Remote terminal | With the Windows installer, bind an SSH address under **Remote hosts → Manage → Terminal** and open the native terminal in a remote chat. |
-| Generation metrics | TPS appears to the left of the context ring. When the ring is hidden, TPS appears to the left of the model selector. Hover over TPS or focus it with the keyboard to see generation speed, first response, and cache hit rate. |
+| Generation metrics | See TTFT, speed (tok/s), context usage and cache hit rate below the composer. Hover for details or click the clock to pin them. Click the context count to open the native inspector when available. |
 | Start at sign-in | On Windows, open **XTools → Settings → Interface & editing** to start Kimi Code through the installed app or portable launcher when you sign in. This setting is off by default and applies only to your Windows account. |
 | Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
 | Requests & errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
 | Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. |
-| Copy conversations to another project | Right-click a sidebar chat and select **Preview handoff** to review user messages and Kimi replies. Choose a host and project, then **Create draft**. Use **Create and send** to send it to the model immediately. |
-| Import sessions | Open **XTools → Import sessions** to search local CLI sessions and review a redacted handoff. Import locally or choose an online host you have enabled. Remote imports use a Markdown attachment and leave a draft by default. |
+| Copy conversations to another project | Right-click a sidebar chat and select **Preview handoff** to review user messages and Kimi replies. Choose a host and project, then **Create draft**. **Create and send** checks the full text and attachment IDs again before sending. If the check fails, review the draft manually. |
+| Import sessions | Open **XTools → Import sessions** to search local CLI sessions and review a redacted handoff. File paths and tool summaries follow the selected turns and can be excluded separately. The preview flags shortened or omitted content. Choose this computer or an online host you have enabled. Remote imports use a Markdown attachment and leave a draft by default. |
 | Prompt snippets | Search and insert text from **Prompts**. You can omit snippets from settings exports. File and WebDAV imports keep local snippets unless you explicitly choose replacement. |
 | Execution model and advisors | The picker defaults to **No advisor**. **When the model asks** waits for an explicit question. Set it as the host default to include missing instructions with the next message, including after compaction. Preview or cancel before sending. Each chat keeps reviewing in the background. Return to read and send advice. After a reload, XTools checks unfinished requests. Manual, scheduled and completion reviews remain available. Reviews share context and use extra tokens. Automatic feedback to the original chat requires separate consent. |
 | On-demand history images | Read the text first. Up to four project images load as they scroll into view. For five or more, choose an image or **Load all**. Retry failed images or click a loaded image to preview the original. |
@@ -91,14 +91,14 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
 | File previews | Open file and line references in replies. Search with **Ctrl+F / Command+F** and jump to the next or previous match with **Enter / Shift+Enter**. Search added, deleted, and context lines in both Git diffs and conversation change diffs. Switch back to a file tab to resume reading. |
 | Projects and sessions | Project headers show counts for running sessions and sessions waiting for input. Drag regular sessions within a project or use **Alt+↑ / Alt+↓**. The reset button restores recent-activity order. In manual project sort mode, remote project order is saved per host and restored when its list reloads or the host reconnects. |
 | Diagnostics and usage | Filter cache drops, cold cache writes, and compaction. Overview shows native context estimates, observed compactions, quota curves, and daily activity by model. Observed per-device totals are optional. |
-| Editing and local search | Use the native **Undo message** action beside an eligible user message to restore the text to the composer. Enable plain-text and TXT attachment paste or local history search separately. Search covers messages, code, and terminal tool output retained by KAP. Page through matching turns or use **Scan more** to read more history. Local previews can open in an external editor. Supported clients handle folder drops natively. |
+| Editing and local search | Use the native **Undo message** action beside an eligible user message to restore the text to the composer. Enable plain-text and TXT attachment paste or local history search separately. Search covers messages, code, and terminal tool output retained by KAP. Search continues in batches while you browse results. Pause, resume or cancel at any time. Leaving the page pauses the scan. Local previews can open in an external editor. Supported clients handle folder drops natively. |
 | Appearance and integrations | Adjust spacing, user message color, conversation font, and weight. Local CSS, appearance scripts, outbound notifications, and WebDAV have separate switches. Windows updates offer Stable and Beta channels. |
 
 Confirming Undo removes the selected message and all later messages from the conversation. Handle file changes separately. Outbound notifications use anonymous status summaries. WebDAV sync includes portable settings, simple SSH aliases, and bookmark anchors. Outbound credentials use Windows DPAPI, macOS Keychain, or Linux Secret Service. [Feature controls and limits](docs/feature-management.md)
 
-During generation, the badge estimates `≈ TPS` from successive reasoning and answer chunks. A value carried over while waiting for output is labeled **Previous request**. After completion, XTools checks the streaming time against the same request’s output, including recorded timestamps for local history. If a complete stream was observed without API timing, the badge keeps an estimate.
+During generation, the strip estimates `≈ tok/s` from successive reasoning and answer chunks. A value carried over while waiting for output is labeled **Previous request**. After completion, XTools checks the streaming time against the same request’s output, including recorded timestamps for local history. If a complete stream was observed without API timing, the strip keeps an estimate.
 
-When local or remote output arrives in batches, **≈ 57.1 TPS · Avg** means output tokens divided by the full model step duration, including the wait for the first token. Hover to see the timing basis, first response, and cache hit rate. Failed or interrupted requests and incomplete samples show **Generation speed unavailable**.
+When local or remote output arrives in batches, **≈ 57.1 tok/s · Avg** means output tokens divided by the full model step duration, including the wait for the first token. Hover to see the timing basis, first response, and cache hit rate. Failed or interrupted requests and incomplete samples show **— tok/s**. Other available metrics remain visible.
 
 Request history retains up to 5,000 records from the past 30 days. Totals show known tokens and the number of samples with complete fields. First response from call start, first response from send time, and estimates each have their own timing basis. API-timed TPS uses the streaming time reported for a request, even for short replies. Model comparison requires an explicit requested and returned model pair from the same source.
 
@@ -178,7 +178,7 @@ Open **XTools → Features** to choose **Auto**, **On**, or **Off** for each fea
 
 Re-enabling Remote Control starts the bridge and reconnects the selected devices. Remote chats and attachments can be toggled in the current window.
 
-Use **Standard** for the recommended set, **Compatible** for local metrics and standalone chats, or **Full** for features that pass their probes. Device selections, SSH bindings, and existing terminal settings carry over.
+Choose **Recommended** for the defaults or **Local only** to turn off Remote Control. Individual changes and previous **Full** presets appear as **Custom** with their switches preserved. Device selections, SSH bindings, and existing terminal settings carry over.
 
 Re-run compatibility checks after a Desktop upgrade. From source, apply terminal changes with `npm run desktop:configure -- --terminal on` or `off`, then reopen Desktop.
 
@@ -214,9 +214,13 @@ Idle windows reload after installation. Windows that are generating or contain a
 | `npm run desktop:update -- status` | Show the installed Release, check status, or failure reason. |
 | `npm run desktop:update -- disable` | Disable scheduled checks and automatic installation. |
 
+### Configuration repair
+
+Under **Settings → Version & maintenance**, review deprecated `[loop_control]` keys before applying a change. XTools checks the file revision, validates the TOML and backs up the original. If you edited the file in the meantime, review the new preview before proceeding.
+
 ### Repair after Kimi Code updates
 
-The Windows installer keeps an offline copy outside the Desktop directory. When a Kimi Code update replaces the XTools entry or its assets, the helper restores the last installed version after the new Desktop assets settle. This recovery runs independently of GitHub Release checks.
+The Windows installer keeps an offline copy outside the Desktop directory. When a Kimi Code update replaces the XTools entry or its assets, the helper restores the last installed version only if the Desktop version and main bundle SHA-256 match a tested build. It pauses on unknown builds and blocks incompatible versions. This recovery runs independently of GitHub Release checks.
 
 If the status says the repair is waiting for a refresh, reopen Kimi Code or navigate to **New Session** before pressing Ctrl+R. See `npm run desktop:update -- status` for the installed Release and repair state.
 

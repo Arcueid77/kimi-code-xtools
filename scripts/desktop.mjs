@@ -23,21 +23,22 @@ const start = `<!-- ${extension}:start -->`;
 const end = `<!-- ${extension}:end -->`;
 const hostScript = /<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["'](\/assets\/main-[\w.-]+\.js)["'][^>]*>\s*<\/script>/i;
 const originalEntry = /<!-- kimi-code-xtools:entry ([A-Za-z0-9+/=]+) -->/;
-const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'styles.css',
+const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'tps-strip.mjs', 'styles.css',
   'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs', 'remote-project.mjs', 'remote-project-dialog.mjs',
   'cross-device-search.mjs', 'remote-terminal.mjs',
   'desktop-update.mjs', 'remote-session-url.mjs', 'project-groups.mjs', 'native-workspace-hosts.mjs',
   'remote-workspace-order.mjs', 'workspace-page.mjs', 'cli-import-page.mjs', 'cli-import-session.mjs', 'project-handoff.mjs',
-  'feature-config.mjs', 'feature-manager.mjs', 'patch-manager.mjs', 'local-control.mjs', 'feature-runtime.mjs', 'feature-page.mjs', 'native-ui.mjs',
+  'feature-config.mjs', 'feature-manager.mjs', 'patch-manager.mjs', 'local-control.mjs', 'feature-runtime.mjs', 'render-scheduler.mjs', 'feature-page.mjs', 'native-ui.mjs',
   'attention.mjs', 'session-markdown.mjs', 'request-events.mjs', 'request-page.mjs', 'quota-card.mjs', 'session-tools.mjs', 'bookmarks.mjs',
   'file-references.mjs', 'preview-tools.mjs', 'history-images.mjs', 'sidebar-tools.mjs', 'request-metrics.mjs', 'runtime-bootstrap.mjs',
   'diagnostic-insights.mjs', 'editor-flow.mjs', 'local-search.mjs', 'appearance.mjs', 'workflow-page.mjs',
   'advisor.mjs', 'advisor-kap.mjs', 'advisor-engine.mjs', 'advisor-sessions.mjs', 'advisor-instructions.mjs', 'advisor-panel.mjs',
+  'advisor-ui.mjs', 'advisor-settings.mjs', 'advisor-sidebar.mjs', 'advisor-records.mjs',
   'secret-redaction.mjs', 'cli-sources.mjs', 'prompt-snippets.mjs', 'config-repair.mjs', 'compatibility.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs',
-  'cli-import.mjs', 'cli-import-formats.mjs', 'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
+  'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs', 'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
 const execute = promisify(execFile);
 
 function hash(data) {
@@ -227,9 +228,10 @@ export function inspectDesktop(input) {
 
 export function checkDesktopSupport(identity, automatic) {
   const support = desktopSupport(identity);
-  if (support === 'incompatible') throw new Error('此版 XTools 与当前客户端不兼容。Incompatible Desktop build.');
-  if (automatic && support !== 'matched') {
-    throw new Error('当前客户端构建未验证，已保留原版。请手动确认安装。Unverified Desktop build. Manual approval required.');
+  if (support === 'incompatible' || (automatic && support !== 'matched')) {
+    throw Object.assign(new Error(support === 'incompatible'
+      ? '此版 XTools 与当前客户端不兼容。Incompatible Desktop build.'
+      : '当前客户端构建未验证，已保留原版。请手动确认安装。Unverified Desktop build. Manual approval required.'), { support });
   }
 }
 
@@ -272,8 +274,10 @@ function stageOfflineCache(base, app, bridge) {
     const target = createDirectory(directory, subdirectory);
     for (const { name, contents } of entries) writeOnce(target, name, contents);
   }
-  const dependency = createDirectory(createDirectory(directory, 'node_modules'), 'ws');
-  cpSync(bridge.dependency, dependency, { recursive: true, force: false });
+  const modules = createDirectory(directory, 'node_modules');
+  for (const [name, source] of Object.entries(bridge.dependencies)) {
+    cpSync(source, createDirectory(modules, name), { recursive: true, force: false });
+  }
   return { id, app, revision, bridgeBuild: bridge.revision,
     assets: assets.map(({ name, contents }) => ({ name, hash: hash(contents) })) };
 }
@@ -290,7 +294,9 @@ export async function installWindowsDesktop(input, {
   const result = await withProcessLock(join(base, 'install.pid'), async () => {
     if (await isSafeMode(base)) throw new Error('XTools 安全模式已开启。');
     const identity = inspectDesktop(input);
-    if (isWindowsDesktop(renderer.dir)) checkDesktopSupport(identity, release === 'auto');
+    // Cache recovery is unattended too, even when Release checks are disabled.
+    const automatic = Boolean(repair) || release === 'auto';
+    if (isWindowsDesktop(renderer.dir)) checkDesktopSupport(identity, automatic);
     const migrated = await readFeatures(base, { terminalInstalled: renderer.terminal });
     if (migrated.origin === 'default') await saveFeatures(base, migrated.settings);
     let cached;
@@ -311,7 +317,7 @@ export async function installWindowsDesktop(input, {
     const activeBridge = await installBridge({ base, startup });
     try {
       cached ??= stageOfflineCache(base, renderer.dir, activeBridge);
-      const info = { base, sourceDir: cacheSource(base, cached.id), bridgeBuild: activeBridge.revision, automatic: release === 'auto' };
+      const info = { base, sourceDir: cacheSource(base, cached.id), bridgeBuild: activeBridge.revision, automatic };
       // An explicitly requested local refresh uses the same idle-only handoff as
       // a repair. Never invent a release ID or replace the user's running process.
       if (refresh && !repair && !release) info.repairId = randomUUID();
@@ -365,7 +371,7 @@ async function applyWindowsRenderer(input, options, receipt) {
       return { ...status, cacheSaved: true };
     }
     const result = await readJson(receipt);
-    throw new Error(result?.error ?? 'Windows 管理员授权未完成，无法写入客户端安装目录。');
+    throw Object.assign(new Error(result?.error ?? 'Windows 管理员授权未完成，无法写入客户端安装目录。'), { support: result?.support });
   }
   const status = runDesktop('status', input);
   if (!matches(status)) throw new Error('管理员安装完成后未找到新版客户端入口。');
@@ -558,7 +564,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     }
     }
   } catch (error) {
-    if (receipt) await writeJson(receipt, { error: error.message }).catch(() => {});
+    if (receipt) await writeJson(receipt, { error: error.message, support: error.support }).catch(() => {});
     console.error(error.message);
     if (error.code === 'EACCES' || error.code === 'EPERM') {
       console.error('系统拒绝写入客户端目录。若 Kimi Code 安装在 Program Files，请从管理员终端运行安装命令。');

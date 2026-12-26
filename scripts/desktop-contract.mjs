@@ -52,8 +52,9 @@ export function inspectResources(resources) {
       stores.every(name => shared?.includes(`"kimi.${name}"`)) && main.includes('turn_index'),
     transport: ['connectEvents(', 'applyHostRecords(', '/proxy', 'abortPrompt('].every(key => main.includes(key)) &&
       ['/api/v1/ws', 'new XMLHttpRequest', 'applySnapshot:'].every(key => shared?.includes(key)) && controller.includes('/healthz'),
-    metrics: ['toolbar-right', 'ctx-group', 'model-pill'].every(key => main.includes(key)) &&
-      shared?.includes('turn.ended') === true && controller.includes('step.end') && controller.includes('llmStreamDurationMs'),
+    metrics: main.includes('composer-card') && shared?.includes('turn.ended') === true &&
+      shared.includes('contextTokens') && shared.includes('contextLimit') &&
+      controller.includes('step.end') && controller.includes('llmStreamDurationMs'),
     preview: ['dv-lines-wrap', 'td-body', 'fp-body'].every(key => main.includes(key)) && shared?.includes('__name:"Markdown"') === true,
     folderDrop, undo, cancel: main.includes('cancelSession(') && main.includes('}:cancel`') && controller.includes('include_background'),
     steer: controller.includes('method:`POST`,path:`/sessions/{session_id}/steer`'),

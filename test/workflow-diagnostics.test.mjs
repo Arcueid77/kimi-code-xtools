@@ -149,3 +149,18 @@ test('custom styles retain safe layout and colors while discarding network-beari
   }
   assert.equal(offlineCss({ CSSStyleSheet: Sheet }, 'fixture').trim(), '#app{color:red;margin:4px}');
 });
+
+test('a long chat does not starve short chats and repeated list cursors terminate', async () => {
+  const read = [];
+  const scan = createHistorySearch({
+    list: async ({ archived }) => archived ? { items: [] } : { items: [{ id: 'long' }, { id: 'short' }], next: { token: 'same' } },
+    turns: async (id, before) => {
+      read.push(id);
+      return { has_more: id === 'long' && !before, turns: [{ ordinal: before ? 1 : 2, turn_id: id, items: [] }] };
+    },
+  });
+  const result = await scan('test', new AbortController().signal);
+  assert.deepEqual(read, ['long', 'short', 'long']);
+  assert.equal(result.more, false);
+  assert.equal(result.skipped, 1);
+});

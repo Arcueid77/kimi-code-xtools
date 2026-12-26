@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { parse as parseToml } from 'smol-toml';
 import { open, lstat, readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { kimiDirectory } from './remote-auth.mjs';
@@ -440,6 +443,18 @@ function removeRangeForStatement(entry) {
   };
 }
 
+// Preserve comments and formatting with span edits, then independently verify
+// the complete TOML document, including quoted/escaped keys and other tables.
+function verifiedDocument(text) {
+  try {
+    return parseToml(text.replace(/^\uFEFF/, ''), { integersAsBigInt: true });
+  } catch {
+    throw new ConfigRepairError('invalid-toml-syntax');
+  }
+}
+
+function revisionOf(text) { return createHash('sha256').update(text).digest('hex'); }
+
 export function repairLoopControlToml(source) {
   const inspection = inspectLoopControlToml(source);
   if (inspection.unsupportedReason) {
@@ -460,12 +475,18 @@ export function repairLoopControlToml(source) {
     }
   }
 
-  const present = new Set(inspection.presentKeys);
+  const expected = verifiedDocument(source);
+  const section = expected.loop_control;
+  if (!section || Array.isArray(section) || typeof section !== 'object') throw new ConfigRepairError('unsupported-loop-control-format');
+  const present = new Set(Object.keys(section));
   const edits = [];
   const changes = [];
   for (const entry of inspection.entries) {
     const rule = deprecationByKey.get(entry.key);
+    if (!Object.hasOwn(section, rule.key)) throw new ConfigRepairError('unsupported-loop-control-format');
     const action = present.has(rule.replacement) ? 'remove' : 'rename';
+    if (action === 'rename') section[rule.replacement] = section[rule.key];
+    delete section[rule.key];
     changes.push({
       section: rule.section,
       key: rule.key,
@@ -494,7 +515,7 @@ export function repairLoopControlToml(source) {
   }
 
   const verified = inspectLoopControlToml(next);
-  if (verified.unsupportedReason || verified.found) {
+  if (verified.unsupportedReason || verified.found || !isDeepStrictEqual(verifiedDocument(next), expected)) {
     throw new ConfigRepairError('config-repair-verification-failed');
   }
   return { changed: next !== source, text: next, changes, issues: [] };
@@ -570,11 +591,13 @@ export async function inspectKimiConfig({ configDir = kimiDirectory(), maxBytes 
       return { exists: false, configPath, found: false, issues: [] };
     }
     const result = inspectLoopControlToml(file.text);
+    const plan = result.found && !result.unsupportedReason ? repairLoopControlToml(file.text) : null;
     return {
       exists: true,
+      revision: revisionOf(file.text),
       configPath: file.configPath,
       found: result.found,
-      issues: result.issues,
+      issues: plan?.changes ?? result.issues,
       ...(result.unsupportedReason ? { error: result.unsupportedReason } : {}),
     };
   } catch (error) {
@@ -588,7 +611,7 @@ export async function inspectKimiConfig({ configDir = kimiDirectory(), maxBytes 
   }
 }
 
-export async function applyKimiConfigRepair({ configDir = kimiDirectory(), now = () => new Date(), maxBytes = maxConfigBytes } = {}) {
+export async function applyKimiConfigRepair({ configDir = kimiDirectory(), revision, now = () => new Date(), maxBytes = maxConfigBytes } = {}) {
   const file = await readSafeConfigFile(configDir, maxBytes);
   if (!file.exists) {
     return { exists: false, repaired: false, changed: false, configPath: file.configPath, changes: [], issues: [] };
@@ -597,8 +620,19 @@ export async function applyKimiConfigRepair({ configDir = kimiDirectory(), now =
   if (!plan.changed) {
     return { exists: true, repaired: false, changed: false, configPath: file.configPath, changes: [], issues: [] };
   }
+  if (revision !== undefined && revisionOf(file.text) !== revision) {
+    return { exists: true, repaired: false, changed: false, reviewRequired: true };
+  }
   const backupPath = await writeTimestampedBackup(file.configPath, file.text, now());
-  await writeAtomic(file.configPath, plan.text);
+  try {
+    await writeAtomic(file.configPath, plan.text, async () => {
+      const current = await readSafeConfigFile(configDir, maxBytes);
+      if (!current.exists || current.text !== file.text) throw new ConfigRepairError('config-changed');
+    });
+  } catch (error) {
+    if (error.code !== 'config-changed') throw error;
+    return { repaired: false, changed: false, reviewRequired: true };
+  }
   return {
     exists: true,
     repaired: true,

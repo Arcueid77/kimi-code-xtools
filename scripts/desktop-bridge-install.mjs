@@ -14,7 +14,7 @@ import { liveSupervisor, stopSupervisor } from './maintenance-supervisor.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
-  'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'request-history.mjs', 'cli-import.mjs', 'cli-import-formats.mjs',
+  'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'request-history.mjs', 'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs',
   'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
 const helperSource = ['feature-config.mjs', 'request-metrics.mjs', 'workspace.mjs', 'remote-identity.mjs', 'secret-redaction.mjs',
   'local-control.mjs', 'compatibility.mjs', 'cli-sources.mjs', 'remote-project.mjs'];
@@ -40,17 +40,22 @@ export function npmCli() {
   return existsSync(bundled) ? realpathSync(bundled) : null;
 }
 
-function getWs() {
+export function dependencyRoots() {
   const require = createRequire(import.meta.url);
+  return { ws: dirname(require.resolve('ws/package.json')),
+    'smol-toml': dirname(dirname(require.resolve('smol-toml'))) };
+}
+
+function getDependencies() {
   try {
-    return dirname(require.resolve('ws/package.json'));
+    return dependencyRoots();
   } catch {
     const npm = npmCli();
     if (!npm) throw new Error('请从源码目录运行 npm ci，再安装 XTools。');
     execFileSync(process.execPath, [npm, 'ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'], {
       cwd: project, stdio: 'inherit', windowsHide: true,
     });
-    return dirname(require.resolve('ws/package.json'));
+    return dependencyRoots();
   }
 }
 
@@ -83,10 +88,10 @@ export async function installBridge({ base = profileDirectory(), startup = windo
   if (await isSafeMode(base)) throw new Error('XTools 安全模式已开启。');
   mkdirSync(base, { recursive: true, mode: 0o700 });
   if (realpathSync(base) !== base) throw new Error('XTools 后台目录指向其他位置。');
-  const ws = getWs();
+  const roots = getDependencies();
   const modules = helperFiles.map((file) => readFileSync(join(project, 'scripts', file)));
   const sources = helperSource.map((file) => readFileSync(join(project, 'src', file)));
-  const revision = createHash('sha256').update(Buffer.concat([...modules, ...sources, readFileSync(join(ws, 'package.json'))])).digest('hex').slice(0, 16);
+  const revision = createHash('sha256').update(Buffer.concat([...modules, ...sources, ...Object.values(roots).map(dir => readFileSync(join(dir, 'package.json')))])).digest('hex').slice(0, 16);
   const deployment = join(base, 'versions', revision);
   mkdirSync(deployment, { recursive: true, mode: 0o700 });
   if (realpathSync(deployment) !== deployment) throw new Error('XTools 后台版本路径无效。');
@@ -106,10 +111,14 @@ export async function installBridge({ base = profileDirectory(), startup = windo
     if (!existsSync(target)) writeFileSync(target, modules[index], { flag: 'wx', mode: 0o600 });
     else if (!readFileSync(target).equals(modules[index])) throw new Error(`XTools 后台文件内容不匹配：${file}`);
   }
-  const dependency = join(deployment, 'node_modules', 'ws');
-  mkdirSync(dependency, { recursive: true, mode: 0o700 });
-  if (realpathSync(dependency) !== dependency) throw new Error('XTools 后台依赖目录指向其他位置。');
-  cpSync(ws, dependency, { recursive: true, force: false });
+  const dependencies = {};
+  for (const [name, source] of Object.entries(roots)) {
+    const dependency = join(deployment, 'node_modules', name);
+    mkdirSync(dependency, { recursive: true, mode: 0o700 });
+    if (realpathSync(dependency) !== dependency) throw new Error('XTools 后台依赖目录指向其他位置。');
+    cpSync(source, dependency, { recursive: true, force: false });
+    dependencies[name] = dependency;
+  }
 
   const entry = join(helpers, 'maintenance-supervisor.mjs');
   const { loader, contents } = windowsLoader(base, entry, revision);
@@ -156,7 +165,7 @@ export async function installBridge({ base = profileDirectory(), startup = windo
     registered = true;
     await writeAtomic(loader, contents);
     changed = true;
-    return { revision, rollback, dependency };
+    return { revision, rollback, dependencies };
   } catch (error) {
     try { await rollback(); } catch (failure) {
       throw new Error(`${error.message} 恢复原后台失败：${failure.message}`);

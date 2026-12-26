@@ -26,14 +26,15 @@ export function searchTurn(turn, query, { includeTerminal = true } = {}) {
 }
 
 export function createHistorySearch({ list, turns }) {
-  let sessions = [], next, index = 0, before, archived = false, done = false, skipped = 0, checked = 0;
+  let sessions = [], next, archived = false, done = false, skipped = 0, checked = 0, turnCount = 0;
+  const visitedPages = new Set();
   const seen = new Set();
   // Keep completed reads if the view closes partway through this batch.
   let matches = [];
   return async (query, signal, pages = 12) => {
     for (let reads = 0; reads < pages && !done; reads++) {
       signal.throwIfAborted();
-      if (index >= sessions.length) {
+      if (!sessions.length) {
         const listPage = await list({ archived, cursor: next, signal });
         signal.throwIfAborted();
         sessions = listPage.items.filter(item => {
@@ -42,19 +43,25 @@ export function createHistorySearch({ list, turns }) {
           seen.add(item.id);
           return true;
         });
-        index = 0;
         next = listPage.next;
+        if (next) {
+          const pageKey = JSON.stringify([archived, next]);
+          if (visitedPages.has(pageKey)) { next = undefined; skipped++; }
+          else visitedPages.add(pageKey);
+        }
         if (!sessions.length && !next) {
           if (archived) done = true;
           archived = true;
         }
         continue;
       }
-      const session = sessions[index];
+      const session = sessions[0];
+      const before = session.beforeOrdinal;
       try {
         const page = await turns(session.id, before, signal);
         signal.throwIfAborted();
         if (!Array.isArray(page?.turns)) throw new Error('missing-turns');
+        turnCount += page.turns.length;
         let oldest = Infinity;
         for (const turn of page.turns) {
           if (!Number.isSafeInteger(turn.ordinal)) continue;
@@ -64,7 +71,9 @@ export function createHistorySearch({ list, turns }) {
             turn: turn.turn_id, turnNumber: turn.turn_number, ordinal: turn.ordinal });
         }
         if (page.has_more && Number.isFinite(oldest) && (before === undefined || oldest < before)) {
-          before = oldest;
+          // Interleave long conversations with the others in this list page.
+          sessions.shift();
+          sessions.push({ id: session.id, title: session.title, beforeOrdinal: oldest });
           continue;
         }
         if (page.has_more) skipped++;
@@ -73,28 +82,27 @@ export function createHistorySearch({ list, turns }) {
         skipped++;
       }
       checked++;
-      before = undefined;
-      index++;
-      if (index === sessions.length && !next) {
+      sessions.shift();
+      if (!sessions.length && !next) {
         if (archived) done = true;
         archived = true;
       }
     }
-    const batch = { matches, more: !done, skipped, checked };
+    const batch = { matches, more: !done, skipped, checked, turnCount };
     matches = [];
     return batch;
   };
 }
 
 const strings = {
-  zh: { title: '本机正文搜索', query: '关键词', find: '搜索', more: '继续扫描', loading: '正在读取本机历史…',
+  zh: { title: '本机正文搜索', query: '关键词', find: '搜索', more: '继续搜索', pause: '暂停', cancel: '取消搜索', turns: '已读取轮次', loading: '正在搜索…',
     previous: '上一页', next: '下一页', found: '命中轮次', done: '扫描结束', partial: '还有历史未扫描',
-    coverage: '搜索本机正文、代码块和 KAP 已保留的终端工具输出，逐批扫描普通和归档会话。',
+    coverage: '搜索本机正文、代码块和 KAP 已保留的终端工具输出，自动分批搜索普通和归档会话，离开本页会暂停。',
     rows: '已扫描会话', skipped: '读取失败或覆盖不完整', unavailable: '无法读取本机历史。',
     message: '正文', terminal: '终端', untitled: '会话', missing: '已打开会话，当前版本无法自动加载此轮次。' },
-  en: { title: 'Local text search', query: 'Search text', find: 'Search', more: 'Scan more', loading: 'Reading local history…',
+  en: { title: 'Local text search', query: 'Search text', find: 'Search', more: 'Resume search', pause: 'Pause', cancel: 'Cancel search', turns: 'Turns read', loading: 'Searching…',
     previous: 'Previous', next: 'Next', found: 'Matching turns', done: 'Scan finished', partial: 'More history to scan',
-    coverage: 'Scans local messages, code blocks and terminal tool output retained by KAP in batches, including archived chats.',
+    coverage: 'Scans local messages, code blocks and terminal tool output retained by KAP in batches, including archived chats. Leaving this page pauses the search.',
     rows: 'Chats scanned', skipped: 'Failed or incomplete', unavailable: 'Could not read local history.',
     message: 'Message', terminal: 'Terminal', untitled: 'Conversation', missing: 'Chat opened. This version could not load the matching turn automatically.' },
 };
@@ -106,6 +114,7 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
   root.hidden = true;
   const heading = document.createElement('h2'), form = document.createElement('form');
   const input = document.createElement('input'), submit = document.createElement('button'), more = document.createElement('button');
+  const cancel = document.createElement('button');
   const coverage = document.createElement('p'), status = document.createElement('p'), results = document.createElement('div');
   const pager = document.createElement('div'), position = document.createElement('span');
   const previous = document.createElement('button'), next = document.createElement('button');
@@ -121,14 +130,14 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
   input.maxLength = 160;
   input.required = true;
   submit.type = 'submit';
-  more.type = 'button';
+  more.type = cancel.type = 'button';
   more.hidden = true;
   submit.className = 'xtools-workspace-button xtools-workspace-primary';
-  more.className = 'xtools-workspace-button';
+  more.className = cancel.className = 'xtools-workspace-button';
   coverage.className = status.className = 'xtools-workspace-note';
   status.setAttribute('role', 'status');
   form.className = 'xtools-workflow-form';
-  form.append(input, submit, more);
+  form.append(input, submit, more, cancel);
   root.append(heading, coverage, form, status, pager, results);
   let query, cursor, scope, pending, highlightedRow, jumpTimer, navigation;
   let matches = [], page = 0, progress, failed = false, locale;
@@ -206,6 +215,7 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
     tick();
   }
 
+  let painted;
   function paint() {
     const label = words();
     const pages = Math.ceil(matches.length / pageSize);
@@ -215,12 +225,23 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
     next.disabled = page + 1 >= pages;
     pager.hidden = pages < 2;
     position.textContent = pages ? (page + 1) + ' / ' + pages : '';
-    more.hidden = Boolean(pending || !progress?.more);
+    submit.hidden = Boolean(pending);
+    more.hidden = cancel.hidden = !pending && !progress?.more;
+    more.textContent = pending ? label.pause : label.more;
+    cancel.textContent = label.cancel;
     status.textContent = [
       pending ? label.loading : failed ? label.unavailable : progress && (progress.more ? label.partial : label.done),
-      ...(progress ? [label.found + ' ' + matches.length, label.rows + ' ' + progress.checked, label.skipped + ' ' + progress.skipped] : []),
+      ...(progress ? [label.found + ' ' + matches.length, label.rows + ' ' + progress.checked, label.turns + ' ' + (progress.turnCount ?? 0), label.skipped + ' ' + progress.skipped] : []),
     ].filter(Boolean).join(' · ');
-    results.replaceChildren(...matches.slice(page * pageSize, (page + 1) * pageSize).map(hit => {
+    const shown = matches.slice(page * pageSize, (page + 1) * pageSize);
+    // Matches are append-only within a query. Keep any focused row mounted
+    // while later batches are filling the current page.
+    const append = painted?.label === label && painted.first === shown[0] && painted.size <= shown.length;
+    const offset = append ? painted.size : 0;
+    if (!append) results.replaceChildren();
+    if (append && offset === shown.length) return;
+    painted = { label, first: shown[0], size: shown.length };
+    results.append(...shown.slice(offset).map(hit => {
       const button = document.createElement('button'), title = document.createElement('strong'), match = document.createElement('mark');
       button.type = 'button';
       button.className = 'xtools-local-search-hit';
@@ -256,11 +277,17 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
     paint();
     const signal = AbortSignal.any([scope.signal, controller.signal]);
     try {
-      const value = await cursor(query, signal);
-      if (signal.aborted) return;
-      if (value.matches.length && matches.length === (page + 1) * pageSize) page++;
-      matches.push(...value.matches);
-      progress = value;
+      let batchSize = 3;
+      while (!signal.aborted) {
+        const value = await cursor(query, signal, batchSize);
+        if (signal.aborted) return;
+        matches.push(...value.matches);
+        progress = value;
+        if (!value.more) break;
+        paint();
+        batchSize = 12;
+        await new Promise(resolve => setTimeout(resolve, 16));
+      }
     } catch { if (!signal.aborted) failed = true; }
     finally { if (pending === controller) { pending = undefined; paint(); } }
   }
@@ -269,7 +296,13 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
   next.onclick = () => { if (!next.disabled) { page++; paint(); } };
   input.oninput = () => { if (query && input.value.trim() !== query) clearResults(); };
   form.onsubmit = (event) => { event.preventDefault(); void scan(true); };
-  more.onclick = () => void scan(false);
+  function pause() {
+    pending?.abort();
+    pending = undefined;
+    paint();
+  }
+  more.onclick = () => pending ? pause() : void scan(false);
+  cancel.onclick = () => { clearResults(); input.focus?.(); };
   function reset() {
     ++navigation;
     window.clearTimeout(jumpTimer);
@@ -285,8 +318,9 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
       scope.own(() => { reset(); scope = undefined; });
     },
     visible(visible) {
-      if (!visible && pending) { pending.abort(); pending = undefined; paint(); }
+      if (!visible && pending) pause();
     },
+    focus() { input.focus?.(); },
     clear: clearMark,
     reset,
     render() {
@@ -297,7 +331,6 @@ export function createLocalSearchPage(window, app, { language, list, turns, open
       input.setAttribute('aria-label', label.query);
       input.placeholder = label.query;
       submit.textContent = label.find;
-      more.textContent = label.more;
       coverage.textContent = label.coverage;
       paint();
     },

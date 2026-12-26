@@ -6,27 +6,19 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import * as zlib from 'node:zlib';
-import { redactSecrets } from '../src/secret-redaction.mjs';
+export { CliImportError } from './cli-handoff.mjs';
+import { CliImportError, clean, short, messages, handoff } from './cli-handoff.mjs';
+import { asList, decodeLine, sessionIdPattern, maxLineBytes, createAdapters } from './cli-adapters.mjs';
 import { cliSources } from '../src/cli-sources.mjs';
-import { branchIndex, claudeMessages, functionCalls, geminiLog, kimiWireIndex, transcriptFormats } from './cli-import-formats.mjs';
+import { branchIndex, geminiLog, kimiWireIndex, transcriptFormats } from './cli-import-formats.mjs';
+
+const adapters = createAdapters({ coworkDirectories, harnessDocument, clineDirectories, clineDocument, geminiDocument, kimiDirectories });
 
 export const cliImportFeature = 'chat.cli-import';
 const modes = ['auto', 'draft', 'attachment'];
 const sampleBytes = 128 * 1024;
-const maxLineBytes = 2 * 1024 * 1024;
 const maxScanBytes = 64 * 1024 * 1024;
-const maxDraftChars = 10_000;
-const maxHandoffChars = 80_000;
 const maxFiles = 2_000;
-const sessionIdPattern = /^[a-z0-9_-]{1,128}$/i;
-
-export class CliImportError extends Error {
-  constructor(code, status) {
-    super(code);
-    this.status = status;
-  }
-}
-
 function invalid() { return new CliImportError('invalid-cli-import', 400); }
 
 function intOption(value, fallback, min, max) {
@@ -100,10 +92,6 @@ async function openTranscript({ root, path }) {
   await handle.close();
 }
 
-function decodeLine(line) {
-  try { return JSON.parse(line.replace(/^\uFEFF/, '')); } catch { return undefined; }
-}
-
 async function readDocument({ handle, size }, limit, signal) {
   if (size < 1 || size > limit) return;
   const buffer = Buffer.alloc(size);
@@ -159,43 +147,6 @@ async function* jsonLines(input, skipped = false) {
     }
   }
   if (!skipped && bytes) yield decodeLine(Buffer.concat(parts, bytes).toString('utf8'));
-}
-
-function clean(value, max = 8_000, tally) {
-  if (typeof value !== 'string') return '';
-  const result = redactSecrets(value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
-    .replace(/<system-reminder\b[^>]*>[\s\S]*?(?:<\/system-reminder>|$)/gi, ''), tally).trim();
-  return result.length > max ? result.slice(0, max - 1).trimEnd() + '…' : result;
-}
-
-function short(value, max, tally) {
-  return clean(value, max, tally).replace(/\s+/g, ' ');
-}
-
-function codexMessage(row) {
-  const payload = row.payload ?? {};
-  if (row.type === 'response_item' && payload.type === 'message') return payload;
-  if (row.type === 'event_msg' && ['user_message', 'agent_message'].includes(payload.type)) {
-    return { role: payload.type === 'user_message' ? 'user' : 'assistant', content: payload.message, fallback: true };
-  }
-  if (row.type === 'response_item' && payload.type === 'reasoning') {
-    return { role: 'reasoning', reasoning: textParts(payload.summary) };
-  }
-}
-
-const asList = (value) => Array.isArray(value) ? value : [];
-const textParts = (value) => asList(value).map((item) => typeof item?.text === 'string' ? item.text : '').filter(Boolean).join('\n');
-
-function messages(row, adapter, thinking = false, tally) {
-  if (!row || row.isSidechain || row.isMeta) return;
-  const { role, content, reasoning, fallback = false } = adapter.message(row) ?? {};
-  if (!['user', 'assistant', 'reasoning'].includes(role)) return undefined;
-  const raw = role === 'reasoning' ? '' : typeof content === 'string' ? content : textParts(asList(content)
-    .filter((item) => ['text', 'input_text', 'output_text'].includes(item?.type)));
-  if (role === 'user' && /^\s*<(?:local-command-|command-name|environment_context|user_instructions|user-notice|subagent_notification)/i.test(raw)) return undefined;
-  const text = clean(raw, 8_000, tally);
-  const thought = thinking ? clean(reasoning, 2_000, tally) : '';
-  return text || thought ? { role, text, reasoning: thought, fallback } : undefined;
 }
 
 function describeRecords(file, meta, rows, { estimated = false, scale = 1 } = {}) {
@@ -263,107 +214,6 @@ async function describeTranscript(file, opened, signal, context, sessionId) {
       let index = 0;
       for await (const row of stream()) if (!branch || branch.accepts(row, index++)) yield row;
     } };
-}
-
-function inputObject(value) {
-  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
-  if (typeof value !== 'string' || value.length > maxLineBytes) return {};
-  const decoded = decodeLine(value);
-  return decoded && typeof decoded === 'object' && !Array.isArray(decoded) ? decoded : {};
-}
-
-function collectTools(row, adapter, activity, tally) {
-  const calls = adapter.calls(row);
-  for (const call of calls) {
-    const name = short(call.name, 72, tally);
-    if (!name) continue;
-    if (activity.tools.size < 40 || activity.tools.has(name)) activity.tools.set(name, (activity.tools.get(name) ?? 0) + 1);
-    const input = inputObject(call.arguments ?? call.input);
-    const candidates = [input.file_path, input.filePath, input.notebook_path, input.path, input.file, input.TargetFile];
-    const write = /(?:^|[_-])(?:write|edit|replace|delete|move|rename|patch)(?:$|[_-])|apply_patch|notebookedit|multiedit/i.test(name);
-    const read = /(?:^|[_-])(?:read|view)(?:$|[_-])/i.test(name);
-    if (write || read) {
-      const paths = write ? activity.modified : activity.read;
-      for (const path of candidates.map((item) => short(item, 400, tally)).filter(Boolean)) if (paths.size < 60) paths.add(path);
-    }
-    if (name === 'exec_command' && typeof input.cmd === 'string') {
-      const command = input.cmd.match(/^\s*(?:get-content|cat|type|head|tail)\s+(?:(?:-literalpath|-path|-n\s+\d+)\s+)?(?:"([^"\n]+)"|'([^'\n]+)'|([^\s|;&]+))\s*$/i);
-      if (command && activity.read.size < 60) activity.read.add(short(command[1] ?? command[2] ?? command[3], 400, tally));
-    }
-    if (name === 'apply_patch') {
-      const patch = typeof call.input === 'string' ? call.input : input.patch;
-      if (typeof patch === 'string') for (const match of patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)) {
-        if (activity.modified.size < 60) activity.modified.add(short(match[1], 400, tally));
-      }
-    }
-  }
-}
-
-const labels = {
-  zh: { title: '会话交接', source: '来源', dir: '原目录', id: '源会话', recent: '最近对话', user: '用户', assistant: '助手',
-    thinking: '已记录的推理', files: '文件路径摘要', read: '读取', modified: '修改', tools: '工具动作摘要', skipped: '已按轮次与长度范围截取。' },
-  en: { title: 'Session handoff', source: 'Source', dir: 'Original directory', id: 'Source session', recent: 'Recent conversation',
-    user: 'User', assistant: 'Assistant', thinking: 'Recorded reasoning', files: 'File paths', read: 'Read', modified: 'Modified', tools: 'Tool actions',
-    skipped: 'Excerpt limited by turn count or size.' },
-};
-
-async function handoff(entry, { includeToolsSummary, includeThinking, maxRecentTurns, mode, language, signal }) {
-  const { session } = entry;
-  const adapter = adapters[session.source];
-  const copy = labels[language];
-  const activity = { tools: new Map(), read: new Set(), modified: new Set() };
-  const redactions = new Map();
-  const turns = [];
-  let turn, previous, seen = 0;
-  for await (const row of entry.read()) {
-    signal?.throwIfAborted();
-    if (!row || row.isMeta || row.isSidechain) continue;
-    collectTools(row, adapter, activity, redactions);
-    const message = messages(row, adapter, includeThinking, redactions);
-    if (!message) continue;
-    if (previous?.role === message.role && previous.text === message.text && previous.fallback !== message.fallback) continue;
-    previous = message;
-    if (!turn || message.role === 'user') {
-      turn = [];
-      turns.push(turn);
-      seen++;
-      if (turns.length > maxRecentTurns) turns.shift();
-    }
-    if (message.text) turn.push('### ' + copy[message.role] + '\n\n' + message.text);
-    if (message.reasoning) turn.push('### ' + copy.thinking + '\n\n' + message.reasoning);
-    if (turn.length > 14) turn.splice(1, 1);
-  }
-  if (!turns.length) throw new CliImportError('empty-cli-session', 422);
-  const directory = clean(entry.cwd, 2048, redactions);
-  const summary = ['# ' + copy.title, '- ' + copy.source + ' ' + cliSources[session.source],
-    ...(directory ? ['- ' + copy.dir + ' ' + directory] : []), '- ' + copy.id + ' ' + session.sessionId];
-  if (activity.read.size || activity.modified.size) {
-    summary.push('', '## ' + copy.files, ...[...activity.read].filter(Boolean).map((path) => '- ' + copy.read + ' ' + path),
-      ...[...activity.modified].filter(Boolean).map((path) => '- ' + copy.modified + ' ' + path));
-  }
-  if (includeToolsSummary && activity.tools.size) {
-    summary.push('', '## ' + copy.tools, ...[...activity.tools].map(([name, count]) => '- ' + name + ' × ' + count));
-  }
-  summary.push('', '## ' + copy.recent);
-  let truncated = entry.truncated || seen > turns.length;
-  const textBlocks = turns.map((items) => items.join('\n\n'));
-  let budget = maxHandoffChars - summary.join('\n').length - 100;
-  const selected = [];
-  for (const block of textBlocks.reverse()) {
-    if (block.length + 2 > budget) {
-      truncated = true;
-      if (!selected.length && budget > 0) selected.push(block.slice(-budget));
-      break;
-    }
-    selected.push(block);
-    budget -= block.length + 2;
-  }
-  if (truncated) summary.push('', copy.skipped);
-  const text = summary.join('\n') + '\n\n' + selected.reverse().join('\n\n');
-  const recommendedMode = text.length > maxDraftChars ? 'attachment' : 'draft';
-  return { ...session, text, chars: text.length, bytes: Buffer.byteLength(text), includedTurns: selected.length,
-    truncated, recommendedMode, mode: mode === 'auto' ? recommendedMode : mode,
-    redactedCount: [...redactions.values()].reduce((total, count) => total + count, 0), redactedKinds: [...redactions.keys()].sort() };
 }
 
 async function* fileSessions(context, adapter) {
@@ -574,91 +424,6 @@ async function geminiDocument(file, opened, signal, _context, sessionId) {
     data.messages, { estimated });
   return session && { session, cwd, truncated: false, read: () => data.messages };
 }
-
-function opencodeMessage(row) {
-  if (!['user', 'assistant'].includes(row.role)) return;
-  const parts = asList(row.content);
-  return { role: row.role, content: typeof row.text === 'string' ? row.text : parts,
-    reasoning: textParts(parts.filter((part) => part?.type === 'reasoning')) };
-}
-
-const noCalls = () => [];
-const rolloutFile = (name) => /^rollout-.+\.jsonl$/i.test(name);
-const partMessages = {
-  message: opencodeMessage,
-  calls: (row) => row.role === 'assistant' ? asList(row.content).filter((part) => part?.type === 'tool')
-    .map((part) => ({ name: part.tool ?? part.name, input: part.state?.input ?? part.input })) : [],
-};
-const adapters = {
-  ...transcriptFormats,
-  cowork: { ...transcriptFormats.cowork, context: coworkDirectories },
-  dsh: { ...transcriptFormats.dsh, document: harnessDocument },
-  cline: {
-    locations: ({ home }) => [{ base: join(home, '.cline', 'data'), folder: 'tasks', depth: 1,
-      matches: (name, depth) => depth === 1 && name === 'ui_messages.json' }],
-    context: clineDirectories,
-    document: clineDocument,
-    message: (row) => ({ role: ['task', 'user_feedback'].includes(row.say) ? 'user' : 'assistant', content: row.text }),
-    calls: noCalls,
-  },
-  claude: {
-    ...claudeMessages,
-    locations: ({ home }) => [{ base: join(home, '.claude'), folder: 'projects', depth: 1,
-      matches: (name, depth) => depth === 1 && /^(?!agent-).+\.jsonl$/i.test(name) }],
-    metadata({ rows }) {
-      const row = rows.find((value) => typeof value.cwd === 'string' && value.cwd && sessionIdPattern.test(value.sessionId ?? '') && !value.isSidechain);
-      return row && { id: row.sessionId, cwd: row.cwd, timestamp: row.timestamp,
-        title: rows.findLast((value) => value.type === 'custom-title')?.customTitle || row.title };
-    },
-  },
-  codex: {
-    locations: ({ home, codexHome }) => [['sessions', 5], ['archived_sessions', 2]].map(([folder, depth]) =>
-      ({ base: codexHome || join(home, '.codex'), folder, depth, matches: rolloutFile })),
-    metadata({ head, rows }) {
-      const value = head.find((row) => row.type === 'session_meta')?.payload;
-      return typeof value?.cwd === 'string' && value.cwd ? { ...value,
-        title: rows.findLast((row) => row.type === 'custom-title')?.customTitle || value.title } : undefined;
-    },
-    message: codexMessage,
-    calls: (row) => row.type === 'response_item' && ['function_call', 'custom_tool_call'].includes(row.payload?.type) ? [row.payload] : [],
-  },
-  gemini: {
-    locations: ({ home }) => [{ base: join(home, '.gemini'), folder: 'tmp', depth: 2,
-      matches: (name, depth, directory) => depth === 2 && basename(directory) === 'chats' && /^session-.+\.jsonl?$/i.test(name) }],
-    document: geminiDocument,
-    message: (row) => ({
-      role: row.type === 'gemini' ? 'assistant' : row.type === 'user' ? 'user' : undefined,
-      content: typeof row.content === 'string' ? row.content : textParts(row.content),
-      reasoning: asList(row.thoughts).map((item) => item?.description || item?.subject || '').filter(Boolean).join('\n'),
-    }),
-    calls: (row) => row.type === 'gemini' ? asList(row.toolCalls).filter(Boolean)
-      .map(({ name, args }) => ({ name, input: args })) : [],
-  },
-  kimi: {
-    locations: ({ home, env }) => [{ base: env.KIMI_CODE_HOME || join(home, '.kimi-code'), folder: 'sessions', depth: 2, fixedFile: 'agents/main/wire.jsonl' },
-      { base: join(home, '.kimi'), folder: 'sessions', depth: 2,
-      matches: (name, depth, directory) => depth === 2 && name === 'context.jsonl' && sessionIdPattern.test(basename(directory)) }],
-    context: kimiDirectories,
-    metadata: ({ file, context }) => ({ id: basename(dirname(file.path)), cwd: context.get(basename(dirname(dirname(file.path)))) }),
-    message: (row) => ({ role: row.role, content: row.content,
-      reasoning: asList(row.content).filter((item) => item?.type === 'think').map((item) => item.think).join('\n') }),
-    calls: (row) => row.role === 'assistant' && Array.isArray(row.toolCalls) ? row.toolCalls.filter(Boolean) : functionCalls(row),
-  },
-  opencode: { database: 'opencode.db', ...partMessages },
-  zcode: { database: 'db.sqlite', ...partMessages },
-  mcode: { database: 'runtime-state.sqlite', message: (row) => row, calls: noCalls },
-  hermes: {
-    database: 'state.db',
-    message: (row) => row,
-    calls: functionCalls,
-  },
-  goose: {
-    database: 'sessions.db',
-    message: (row) => row,
-    calls: (row) => row.role === 'assistant' ? asList(row.content).flatMap((part) =>
-      part?.type === 'toolRequest' && part.toolCall?.status === 'success' && part.toolCall.value ? [part.toolCall.value] : []) : [],
-  },
-};
 
 const maxDatabaseBytes = 256 * 1024 * 1024;
 const maxDatabaseMessages = 720;
@@ -998,13 +763,13 @@ export function createCliImport({ home = homedir(), codexHome = home === homedir
       return { sessions: sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, count) };
     },
     async prepare(input, signal) {
-      const { source, sessionId, includeToolsSummary = true, includeThinking = false, mode = 'auto', language = 'zh' } = input ?? {};
+      const { source, sessionId, includeToolsSummary = true, includeFilePaths = true, includeThinking = false, mode = 'auto', language = 'zh' } = input ?? {};
       if (typeof source !== 'string' || !Object.hasOwn(cliSources, source) || typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId) ||
-          typeof includeToolsSummary !== 'boolean' || typeof includeThinking !== 'boolean' ||
-          !modes.includes(mode) || !Object.hasOwn(labels, language)) throw invalid();
+          typeof includeToolsSummary !== 'boolean' || typeof includeFilePaths !== 'boolean' || typeof includeThinking !== 'boolean' ||
+          !modes.includes(mode) || !['zh', 'en'].includes(language)) throw invalid();
       const maxRecentTurns = intOption(input?.maxRecentTurns, 12, 1, 60);
       for await (const entry of entries(source, signal, sessionId)) {
-        return await handoff(entry, { includeToolsSummary, includeThinking, maxRecentTurns, mode, language, signal });
+        return await handoff(entry, adapters[source], { includeToolsSummary, includeFilePaths, includeThinking, maxRecentTurns, mode, language, signal });
       }
       throw new CliImportError('cli-session-not-found', 404);
     },

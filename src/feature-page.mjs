@@ -7,7 +7,7 @@ const words = {
   zh: {
     search: '查找功能', noMatches: '没有匹配的功能。',
     usage: '诊断与用量', conversation: '会话与编辑', devices: '远程主机与提醒', preferences: '外观与配置',
-    profile: '预设', standard: '标准', compatible: '兼容', full: '完整', custom: '自定义',
+    profile: '预设', standard: '推荐', compatible: '本机增强', custom: '自定义',
     auto: '自动', on: '开启', off: '关闭', recommended: '恢复推荐设置', probe: '重新探测',
     disable: '全部关闭', explainRestart: '更改启动期功能后请重开客户端。', dependencies: '依赖',
     safe: '进入硬安全模式', export: '导出诊断', failedSafe: '请在安装包目录运行 .\\Install.cmd --safe on，源码版用 npm run desktop:safe -- on。',
@@ -50,7 +50,7 @@ const words = {
   en: {
     search: 'Find a feature', noMatches: 'No matching features.',
     usage: 'Diagnostics and usage', conversation: 'Chat and editing', devices: 'Remote hosts and alerts', preferences: 'Appearance and configuration',
-    profile: 'Preset', standard: 'Standard', compatible: 'Compatible', full: 'Full', custom: 'Custom',
+    profile: 'Preset', standard: 'Recommended', compatible: 'Local only', custom: 'Custom',
     auto: 'Auto', on: 'On', off: 'Off', recommended: 'Restore recommended', probe: 'Run compatibility checks',
     disable: 'Turn all off', explainRestart: 'Reopen Desktop after changing startup features.', dependencies: 'Requires',
     safe: 'Enter hard safe mode', export: 'Export diagnostics', failedSafe: 'Run .\\Install.cmd --safe on in the extracted installer folder or npm run desktop:safe -- on from source.',
@@ -98,7 +98,7 @@ const groupByModule = {
 };
 
 const featureKeywords = {
-  'metrics.generation': 'TPS 生成速度 首响应 缓存命中率 first response cache hit speed',
+  'metrics.generation': 'TPS tok/s TTFT 生成速度 首响应 首字等待 上下文占用 缓存命中率 first response context usage cache hit speed',
   'metrics.requests': '请求与错误 失败 request errors',
   'metrics.insights': '缓存骤降 上下文压缩 额度曲线 热力图 cache drops context compaction quota heatmap',
   'metrics.quota': '用量 剩余 10% usage',
@@ -175,7 +175,8 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     return control;
   }
 
-  const preset = select(profiles, (value) => { if (value !== 'custom') void api.preset(value); });
+  // Keep reading legacy "full" profiles without silently changing any flags.
+  const preset = select(profiles.filter(value => value !== 'full'), value => void api.preset(value));
   const profile = document.createElement('label');
   const profileLabel = document.createElement('span');
   profile.append(profileLabel, preset);
@@ -274,7 +275,7 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
     searchLabel.textContent = search.placeholder = copy.search;
     for (const [group, { heading }] of groups) heading.textContent = copy[group];
     profileLabel.textContent = copy.profile;
-    preset.value = value.settings.profile;
+    preset.value = value.settings.profile === 'full' ? 'custom' : value.settings.profile;
     for (const option of preset.options) option.textContent = copy[option.value];
     recommended.textContent = copy.recommended;
     probe.textContent = copy.probe;

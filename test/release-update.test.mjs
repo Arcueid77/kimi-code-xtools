@@ -14,7 +14,7 @@ import { checkInterval, downloadRelease, checkForRelease, checkForRepair, github
   previousInstallation, rollbackRelease,
   startReleaseMonitor } from '../scripts/release-updater.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
-import { cacheSource, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
+import { cacheSource, createRepairVerifier, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
 import { bridgeRequest, liveBridge, readJson, rendererBuild, updateDirectory, writeJson } from '../scripts/update-state.mjs';
 import { watchReleaseReload } from '../src/desktop-update.mjs';
 import { desktopPolicy } from '../src/compatibility.mjs';
@@ -872,7 +872,8 @@ test('verified local install can request an idle refresh without a Release ID', 
   assert.equal(status.repair.phase, 'pending-refresh');
   assert.equal((await releaseStatus(base, installed.bridgeBuild, installed.repairId)).repair.phase, 'refreshed');
   const cached = await readJson(offlineCachePath(base));
-  for (const name of ['advisor', 'advisor-engine', 'advisor-kap', 'advisor-panel']) {
+  for (const name of ['advisor', 'advisor-engine', 'advisor-kap', 'advisor-panel', 'advisor-settings', 'advisor-ui',
+    'advisor-sidebar', 'advisor-records', 'render-scheduler']) {
     assert.ok(cached.assets.some(asset => asset.name === name + '.mjs'));
   }
 });
@@ -887,7 +888,24 @@ test('restores a replaced Kimi renderer from the offline cache and records a pen
   const cache = await readJson(offlineCachePath(base));
   const source = cacheSource(base, cache.id);
   assert.ok(relative(app, source).startsWith('..'));
-  assert.ok((await readFile(join(source, 'node_modules', 'ws', 'package.json'))).length > 0);
+  for (const name of ['ws', 'smol-toml']) assert.ok((await readFile(join(source, 'node_modules', name, 'package.json'))).length > 0);
+  let reads = 0, time = 1, notify;
+  const verifier = createRepairVerifier({ now: () => time, read: file => { reads++; return readFile(file); },
+    observe: (_path, _opts, fn) => { notify = fn; return { on() {}, close() {} }; } });
+  context.after(() => verifier.close());
+  for (let i = 0; i < 5; i++) assert.equal((await probeRepair(base, verifier)).phase, 'healthy');
+  assert.equal(reads, cache.assets.length);
+  notify();
+  await probeRepair(base, verifier);
+  time += 900_001;
+  await probeRepair(base, verifier);
+  assert.equal(reads, 3 * cache.assets.length);
+  let fallbackReads = 0;
+  const fallback = createRepairVerifier({ observe() { throw new Error('unsupported'); },
+    read(path) { fallbackReads++; return readFile(path); } });
+  for (let i = 0; i < 2; i++) assert.equal((await probeRepair(base, fallback)).phase, 'healthy');
+  assert.equal(fallbackReads, 2 * cache.assets.length);
+  fallback.close();
   assert.equal((await probeRepair(base)).phase, 'healthy');
   const prior = await liveBridge(base);
 
@@ -899,6 +917,18 @@ test('restores a replaced Kimi renderer from the offline cache and records a pen
   await writeFile(join(app, 'assets', 'main-upgraded.js'), 'export const upgraded = true;');
   const { stamp } = await probeRepair(base);
   assert.equal((await probeRepair(base)).stamp, stamp);
+  const { version, hash } = desktopPolicy.tested[0];
+  const unknown = await checkForRepair(base, stamp, { install: () => assert.fail('unknown native build') });
+  assert.equal(unknown.phase, 'unverified');
+  for (const build of [{ desktopVersion: version, bundleHash: '0'.repeat(64) }, { desktopVersion: '99.0.0', bundleHash: hash }]) {
+    const paused = await checkForRepair(base, stamp, {
+      identify: async () => build, install: () => assert.fail('unverified recovery must not run'),
+    });
+    assert.equal(paused.phase, 'unverified');
+    assert.equal(await readFile(join(app, 'index.html'), 'utf8'), changed);
+    assert.equal((await liveBridge(base)).endpoint.pid, prior.endpoint.pid);
+  }
+  await unlink(join(updates, 'repair.json'));
   const worker = join(directory, 'repair-worker.mjs');
   const runs = join(directory, 'repairs.log');
   await writeFile(worker, `import { appendFile } from 'node:fs/promises';
@@ -907,9 +937,13 @@ import { installWindowsDesktop, runDesktop } from ${JSON.stringify(pathToFileURL
 const [, , base, mode, stamp] = process.argv;
 await appendFile(${JSON.stringify(runs)}, mode + '\\n');
 await checkForRepair(base, stamp, {
+  identify: async () => (${JSON.stringify({ desktopVersion: version, bundleHash: hash })}),
   install: (_base, cache, stamp, repairId) => installWindowsDesktop(cache.app, {
     base, startup: { register() {} }, repair: { cacheId: cache.id, stamp },
-    applyRenderer: (path, info) => runDesktop('install', path, {...info, repairId, releaseId: cache.releaseId}),
+    applyRenderer: (path, info) => {
+      if (!info.automatic) throw new Error('Cached repairs must use automatic renderer verification');
+      return runDesktop('install', path, {...info, repairId, releaseId: cache.releaseId});
+    },
   }),
 });`);
   const stop = startReleaseMonitor(base, worker, 50);

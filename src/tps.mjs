@@ -26,11 +26,6 @@ function estimateTokens(text) {
   return count;
 }
 
-function cacheHitRate(usage) {
-  const total = inputTokens(usage);
-  return total > 0 ? usage.input_cache_read * 100 / total : undefined;
-}
-
 export function generationSpeedUnavailable(locale) {
   return locale === 'zh' ? '生成速度不可测' : 'Generation speed unavailable';
 }
@@ -51,11 +46,11 @@ export function generationRate(sample) {
   if (tps !== undefined && tps <= maxMeasuredTps) return { kind: sample.estimatedMs ? 'stream' : 'average', tps, ms };
 }
 
-export function formatGenerationRate(rate, locale) {
+export function formatGenerationRate(rate, locale, unit = 'TPS') {
   if (!rate) return generationSpeedUnavailable(locale);
-  if (rate.kind === 'measured' || rate.kind === 'recorded') return formatMeasuredTps(rate.tps) + ' TPS';
+  if (rate.kind === 'measured' || rate.kind === 'recorded') return formatMeasuredTps(rate.tps) + ' ' + unit;
   const suffix = rate.kind === 'average' ? (locale === 'zh' ? ' · 均速' : ' · Avg') : '';
-  return '≈ ' + formatTps(rate.tps, locale) + ' TPS' + suffix;
+  return '≈ ' + formatTps(rate.tps, locale) + ' ' + unit + suffix;
 }
 
 function recordChunkTime(series, at, receivedAt) {
@@ -103,7 +98,8 @@ function makeSample(turnId, stepIndex, at, metrics, requestId, unsuccessful = fa
   const { usage, stream, first, sentFirst } = metrics;
   const tokens = stream?.output ?? usage.output;
   const response = firstResponse(metrics);
-  const cache = cacheHitRate(usage);
+  const input = inputTokens(usage);
+  const cache = input > 0 ? usage.input_cache_read * 100 / input : undefined;
   if (tokens === undefined && !response && cache === undefined && !unsuccessful) return null;
   // Take both endpoints and the count from one step. A turn can include many
   // requests and tool executions, so its timestamps are never a substitute.
@@ -112,7 +108,8 @@ function makeSample(turnId, stepIndex, at, metrics, requestId, unsuccessful = fa
     turnId, stepIndex, at, requestId, tokens, receivedStreamMs: stream?.value, unsuccessful,
     stepMs: duration > 0 && tokens > 0 ? duration : undefined, attemptMs: metrics.attempt?.value,
     first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated, firstKind: response?.kind,
-    cacheHitRate: cache,
+    inputTokens: input, cacheHitRate: cache,
+    cacheRead: usage.input_cache_read, cacheWrite: usage.input_cache_creation,
   };
 }
 
@@ -278,6 +275,8 @@ export function createTpsMeter(onChange, { clock = () => performance.now() } = {
         const unsuccessful = previous.unsuccessful || sample.unsuccessful;
         const merged = { ...preferred, at: Math.max(previous.at, sample.at),
           requestId: preferred.requestId ?? other.requestId, tokens: preferred.tokens ?? other.tokens,
+          inputTokens: preferred.inputTokens ?? other.inputTokens,
+          cacheRead: preferred.cacheRead ?? other.cacheRead, cacheWrite: preferred.cacheWrite ?? other.cacheWrite,
           first, sentFirst, firstTokenMs: response?.value, firstTokenEstimated: response?.estimated,
           firstKind: response?.kind, cacheHitRate: preferred.cacheHitRate ?? other.cacheHitRate, unsuccessful,
           stepMs: sample.stepMs ?? (conflictingOutput ? undefined : previous.stepMs),

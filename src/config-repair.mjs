@@ -10,6 +10,7 @@ const copy = {
     cancel: '暂不修复',
     confirm: '确认修复',
     fixing: '正在备份并修复配置…',
+    changed: '配置已变化，请重新核对后确认。', missing: '配置文件已移走，未写入任何内容。', clean: '已无需修复，文件未改动。',
     done: '完成',
     repaired: (backup) => `配置已修复${backup ? `，原配置已备份至 ${backup}` : ''}。请在空闲会话运行 /reload 或重启 Kimi Code 使其立即生效。`,
     failed: (reason) => `自动修复失败${reason ? `（${reason}）` : ''}，原配置文件未修改。`,
@@ -23,6 +24,8 @@ const copy = {
     cancel: 'Not now',
     confirm: 'Fix now',
     fixing: 'Backing up and repairing config…',
+    changed: 'Configuration changed. Review the new preview before confirming.',
+    missing: 'The file is no longer present. Nothing was written.', clean: 'No repair needed. The file was left unchanged.',
     done: 'Done',
     repaired: (backup) => `Configuration repaired${backup ? ` and backed up to ${backup}` : ''}. Run /reload in an idle chat or restart Kimi Code to apply immediately.`,
     failed: (reason) => `Automatic repair failed${reason ? ` (${reason})` : ''}. Your config file was not modified.`,
@@ -209,8 +212,24 @@ export function createConfigRepair(window, app, {
       notice.textContent = labels().fixing;
       onStatusChange(describe());
       try {
-        const result = await apply(scope.signal);
+        const result = await apply(scope.signal, report.revision);
         if (scope.signal.aborted || dialog !== modal) return;
+        if (result?.reviewRequired) {
+          closeDialog();
+          await runInspection();
+          const warning = dialog?.querySelector?.('[data-notice]');
+          if (warning) warning.textContent = labels().changed;
+          return;
+        }
+        if (result?.repaired !== true) {
+          if (result?.repaired !== false) throw new Error('config-repair-unavailable');
+          notice.textContent = result.exists === false ? labels().missing : labels().clean;
+          cancel.hidden = confirm.hidden = true;
+          done.hidden = false;
+          done.focus?.();
+          setStatus('clean', result);
+          return;
+        }
         const repairedKeys = (result?.changes?.length ? result.changes : report.issues).map((item) => item.key);
         dismissMatchingConfigWarnings(warningsStore(), repairedKeys);
         notice.dataset.tone = 'success';

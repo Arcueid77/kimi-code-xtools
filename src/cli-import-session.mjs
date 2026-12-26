@@ -136,6 +136,50 @@ async function uploadHandoff(window, kap, text, host) {
   return { kind: 'file', fileId: file.id, name: file.name, size: file.size, mediaType: file.media_type };
 }
 
+// The 1.8 editor uses a ProseMirror attachment node with a draft-local attId.
+// Resolve it against this session's native snapshot, never against a filename.
+function draftContent(doc) {
+  if (doc?.type !== 'doc' || !Array.isArray(doc.content)) return;
+  const ids = [];
+  const lines = [];
+  for (const block of doc.content) {
+    if (block.type !== 'paragraph') return;
+    let line = '';
+    for (const node of block.content ?? []) {
+      if (node.type === 'text' && typeof node.text === 'string') line += node.text;
+      else if (node.type === 'hard_break') line += '\n';
+      else if (node.type === 'attachment' && node.attrs?.kind === 'file' && !node.attrs.comment) ids.push(node.attrs.attId);
+      else return; // No skills, mentions or browser captures in an automatic handoff.
+    }
+    lines.push(line);
+  }
+  return { text: lines.join('\n'), ids };
+}
+
+export function matchesHandoffDraft(window, id, current, text, file) {
+  try {
+    const { editor, root } = current;
+    const pills = [...root.querySelectorAll('.composer .attachment-pill')];
+    if (pills.length !== Number(Boolean(file))) return false;
+    const doc = draftContent(editor.pmViewDesc?.node?.toJSON?.());
+    if (!doc || doc.ids.length !== pills.length) return false;
+    const normalized = text.replace(/\r\n?/g, '\n');
+    if ((file ? doc.text.trim() : doc.text) !== normalized) return false;
+    const snapshot = JSON.parse(window.localStorage.getItem('kimi-web.draft-snapshot.' + id));
+    if (snapshot?.browserReferences?.length || snapshot?.browserCaptures?.length) return false;
+    if (!file) return !snapshot?.attachments?.length && !snapshot?.attachmentOrder?.length;
+    const key = doc.ids[0];
+    if (!key || pills[0].dataset.attachmentId !== key) return false;
+    if (snapshot?.version !== 1 || snapshot.attachments?.length !== 1 ||
+        snapshot.attachmentOrder?.length !== 1 || snapshot.attachmentOrder[0] !== key) return false;
+    const entry = snapshot.attachments[0];
+    const saved = draftContent(snapshot.doc);
+    return saved?.ids.length === 1 && saved.ids[0] === key && saved.text === doc.text &&
+      entry.attId === key && entry.fileId === file.fileId && entry.kind === 'file' && entry.name === file.name &&
+      (!entry.sessionId || entry.sessionId === id) && !entry.uploading && !entry.error;
+  } catch { return false; }
+}
+
 export async function importCliSession(window, app, {
   prepared, directory, standalone = false, sendImmediately = false, language, workspaces,
   nativeFetch, showChat, openSession, activeSession, signal, host, workspace, remoteRequest, sourceId,
@@ -177,6 +221,7 @@ export async function importCliSession(window, app, {
       attachments.push(await uploadHandoff(window, kap, prepared.text, host));
     } catch { return { id, status: 'fallback' }; }
   }
+  const file = attachments[0] && { ...attachments[0] };
   try {
     const next = currentComposer();
     if (!next?.pane.exposed.isComposerEmpty() || !next.pane.exposed.loadComposerForEdit(text, attachments)) {
@@ -184,27 +229,26 @@ export async function importCliSession(window, app, {
     }
     next.pane.exposed.focusComposer?.();
   } catch { return { id, status: 'fallback' }; }
-  const [firstLine] = text.split('\n', 1);
-  const lastLine = text.trimEnd().split('\n').at(-1);
-  const written = await waitFor(() => {
+  function verifiedComposer() {
     const current = currentComposer();
-    if (!current?.editor.textContent?.includes(firstLine) || !current.editor.textContent.includes(lastLine)) return;
-    if (withAttachment && ![...current.root.querySelectorAll('.composer .attachment-pill')].some((pill) =>
-      pill.textContent?.includes(handoffFileName) || pill.getAttribute('title') === handoffFileName)) return;
-    return current;
-  }, signal, 2_500);
+    if (current?.editor === target.editor && current.pane === target.pane &&
+        matchesHandoffDraft(window, id, current, text, file)) return current;
+  }
+  const written = await waitFor(verifiedComposer, signal, 2_500);
   if (!written) return { id, status: 'fallback' };
   if (sendImmediately === true) {
-    const draftText = written.editor.textContent;
+    let changed = false;
     function sendButton() {
-      const current = currentComposer();
-      if (current?.editor !== written.editor || current.editor.textContent !== draftText) return;
+      const current = verifiedComposer();
+      if (!current || changed) { changed = true; return 'changed'; }
       const button = current.editor.closest('.composer')?.querySelector('button.send:not(:disabled)');
       if (button?.getClientRects().length) return button;
     }
     // Restoring a file pill can finish before Kimi enables Send.
     const button = sourceId && withAttachment ? await waitFor(sendButton, signal, 6_000) : sendButton();
-    if (!button || button !== sendButton()) return { id, status: 'draft-needs-send' };
+    if (!button || button === 'changed' || button !== sendButton() || !verifiedComposer()) {
+      return { id, status: 'draft-needs-send' };
+    }
     button.click();
     return { id, status: 'submitted' };
   }

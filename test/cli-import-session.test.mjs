@@ -24,6 +24,11 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
     getClientRects: () => [{}],
     closest: () => composer,
   };
+  const entries = () => attachments.map((file, i) => ({ ...file, attId: String(i + 1) }));
+  const doc = () => ({ type: 'doc', content: editor.textContent.split('\n').map((text, i) => ({
+    type: 'paragraph', content: [{ type: 'text', text }, ...(i ? [] : entries().map(attrs => ({ type: 'attachment', attrs })))],
+  })) });
+  editor.pmViewDesc = { node: { toJSON: doc } };
   const pane = {
     props: {},
     type: { __name: 'ConversationPane' },
@@ -37,13 +42,15 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
       focusComposer() { focused = true; },
     } : null,
     subTree: { el: {
-      querySelectorAll: (selector) => selector.includes('ProseMirror') ? [editor] : attachments.map(({ name }) => ({ textContent: name })),
+      querySelectorAll: (selector) => selector.includes('ProseMirror') ? [editor] : entries().map(({ name, attId }) => ({ textContent: name, dataset: { attachmentId: attId } })),
     } },
   };
   const app = { _vnode: { component: pane } };
   const window = {
     location: { href: 'app://renderer/?kimi_origin=http://127.0.0.1:8123', pathname: '/' },
-    localStorage: { getItem: () => JSON.stringify({ version: 1, expiresAt: Date.now() + 60_000, credential: 'fixture' }) },
+    localStorage: { getItem: key => key === 'kimi-web.draft-snapshot.' + id
+      ? JSON.stringify({ version: 1, doc: doc(), attachments: entries(), attachmentOrder: entries().map(e => e.attId) })
+      : JSON.stringify({ version: 1, expiresAt: Date.now() + 60_000, credential: 'fixture' }) },
     Blob, FormData,
   };
   const nativeFetch = async (url, options) => {
@@ -253,4 +260,33 @@ test('derives a standalone directory on the selected remote and rejects another 
   assert.deepEqual(await fixture.import({ host, standalone: true, remoteRequest: request }), { id, status: 'draft' });
   assert.deepEqual(calls, ['/workspaces', '/fs:home', '/fs:browse', '/fs:mkdir', '/sessions', '/files']);
   assert.deepEqual(fixture.calls, []);
+});
+
+test('a missing line or extra text cannot pass complete draft verification', async () => {
+  const fixture = desktop();
+  let value = '';
+  Object.defineProperty(fixture.editor, 'textContent', {
+    get: () => value, set: text => { value = text.replace('middle', ''); },
+  });
+  const result = await fixture.import({ sendImmediately: true,
+    prepared: { title: 'Fixture', text: 'first\nmiddle\nlast', mode: 'draft' } });
+  assert.equal(result.status, 'fallback');
+  assert.equal(fixture.clicks(), 0);
+});
+
+test('handoff rechecks the exact upload before dispatch and never retries after drift', async () => {
+  for (const mutate of [
+    f => f.attachments.pop(),
+    f => { f.attachments[0].comment = 'a manual annotation'; },
+    f => { f.attachments[0].fileId = 'same-name-different-file'; },
+    f => f.attachments.push({ ...f.attachments[0], fileId: 'extra' }),
+    f => { f.editor.textContent += ' user edited'; },
+    f => { f.editor.pmViewDesc = null; },
+  ]) {
+    const fixture = desktop({ returnedWorkspace: 'native-project', disabledSend() { mutate(fixture); return true; } });
+    const result = await fixture.import({ sourceId: 'original', workspace: 'native-project', sendImmediately: true,
+      prepared: { title: 'Fixture', text: 'Fixture transcript', mode: 'attachment' } });
+    assert.equal(result.status, 'draft-needs-send');
+    assert.equal(fixture.clicks(), 0);
+  }
 });

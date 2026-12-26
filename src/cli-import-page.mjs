@@ -16,7 +16,7 @@ const labels = {
     guide: '从本机读取历史，生成脱敏预览。确认内容后可在本机或已接入的在线主机创建新会话，默认只填入草稿。',
     search: '搜索会话', results: '本机会话', back: '返回列表', empty: '找不到符合条件的会话。', untitled: '未命名会话',
     loading: '正在读取本机会话…', preparing: '正在生成交接…', opening: '正在打开新会话…',
-    directory: '目标目录', standalone: '不关联项目', tools: '包含工具动作摘要',
+    directory: '目标目录', standalone: '不关联项目', tools: '包含所选轮次的工具动作摘要', files: '包含所选轮次的文件路径摘要',
     host: '目标主机', local: '本机', project: '目标项目', selectProject: '请选择项目或不关联项目',
     remoteDelivery: 'Markdown 将上传到所选主机，并挂在新会话的草稿中。',
     connectHost: '想在另一台电脑继续？先接入在线主机，再回到「导入会话」选择目标。交接预览会保留。',
@@ -37,8 +37,8 @@ const labels = {
     invalidDirectory: '目标目录不存在或不可读取。请选择本机目录或不关联项目。',
     createFailed: 'Kimi 本地服务未能确认会话创建。请先检查会话列表，再重试。',
     fallback: '新会话已创建，当前客户端未能填入完整交接。可复制文本或下载 Markdown 后手动添加。',
-    drafted: '已填入新会话草稿。', needsSend: '草稿已填入。请在原生输入框中完成确认后发送。',
-    submitted: '已触发原生发送。', truncated: '仅包含可读取的最近内容。',
+    drafted: '已填入新会话草稿。', needsSend: '未自动发送。请核对正文和附件后手动发送。',
+    submitted: '已触发原生发送。', truncated: '仅包含可读取的最近内容。', omissions: { source: '部分源记录未读取', turns: '已略去较早轮次', message: '单条消息已截短', parts: '单轮部分消息已省略', size: '已达交接长度上限', tools: '摘要已截短' },
     count: (number, estimated) => (estimated ? '约 ' : '') + number + ' 轮',
     stats: (data, mode) => data.chars.toLocaleString() + ' 字符 · ' + data.bytes.toLocaleString() + ' 字节 · ' + mode,
   },
@@ -56,7 +56,7 @@ const labels = {
     guide: 'Preview a redacted handoff from local history. Create a new chat here or on a connected online host. The handoff stays in a draft by default.',
     search: 'Search sessions', results: 'Local sessions', back: 'Back to list', empty: 'No matching sessions.', untitled: 'Untitled session',
     loading: 'Reading local sessions…', preparing: 'Preparing handoff…', opening: 'Opening the new session…',
-    directory: 'Destination directory', standalone: 'No project', tools: 'Include tool actions',
+    directory: 'Destination directory', standalone: 'No project', tools: 'Include tool actions from selected turns', files: 'Include file paths from selected turns',
     host: 'Destination host', local: 'This computer', project: 'Destination project', selectProject: 'Choose a project or No project',
     remoteDelivery: 'The Markdown file is uploaded to the selected host and attached to the new draft.',
     connectHost: 'Working on another computer? Connect an online host, then return to Import sessions to choose it. Your preview stays here.',
@@ -77,8 +77,8 @@ const labels = {
     invalidDirectory: 'Choose a readable local directory or select No project.',
     createFailed: 'The local Kimi service could not confirm creation. Check the session list before retrying.',
     fallback: 'The new session was created. Copy the handoff or download it as Markdown to add it manually.',
-    drafted: 'Handoff saved as a draft.', needsSend: 'The draft is ready. Finish any confirmation in the native composer before sending.',
-    submitted: 'The native composer started sending.', truncated: 'Only the latest readable content is included.',
+    drafted: 'Handoff saved as a draft.', needsSend: 'Not sent. Check the text and attachments before sending manually.',
+    submitted: 'The native composer started sending.', truncated: 'Only the latest readable content is included.', omissions: { source: 'Partial source history', turns: 'Older turns omitted', message: 'Long message shortened', parts: 'Messages omitted within a turn', size: 'Handoff size limit reached', tools: 'Summary shortened' },
     count: (number, estimated) => (estimated ? 'About ' : '') + number + ' turns',
     stats: (data, mode) => data.chars.toLocaleString() + ' characters · ' + data.bytes.toLocaleString() + ' bytes · ' + mode,
   },
@@ -128,6 +128,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
             '<label><span data-label="turns"></span><input data-field="turns" type="number" min="1" max="60" value="12"></label>' +
           '</div>' +
           '<label class="xtools-cli-check"><input type="checkbox" data-field="tools" checked><span data-label="tools"></span></label>' +
+          '<label class="xtools-cli-check"><input type="checkbox" data-field="files" checked><span data-label="files"></span></label>' +
           '<label class="xtools-cli-check"><input type="checkbox" data-field="thinking"><span data-label="thinking"></span></label>' +
           '<button type="button" class="xtools-workspace-button" data-action="prepare"></button>' +
         '</section>' +
@@ -253,7 +254,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     void run('preparing', async (signal) => {
       const result = await control.prepareCliImport({
         source: current.source, sessionId: current.sessionId, maxRecentTurns: Number(field('turns').value),
-        includeToolsSummary: field('tools').checked, includeThinking: field('thinking').checked,
+        includeToolsSummary: field('tools').checked, includeFilePaths: field('files').checked, includeThinking: field('thinking').checked,
         mode: 'auto', language: language(),
       }, signal);
       signal.throwIfAborted();
@@ -291,7 +292,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     select(undefined);
     search();
   });
-  for (const key of ['turns', 'tools', 'thinking']) field(key).addEventListener('change', () => { resetPreview(); render(); });
+  for (const key of ['turns', 'tools', 'files', 'thinking']) field(key).addEventListener('change', () => { resetPreview(); render(); });
   for (const key of ['mode', 'standalone', 'directory', 'send']) field(key).addEventListener('change', () => {
     if (key !== 'send') { field('send').checked = false; created = undefined; }
     render();
@@ -391,7 +392,8 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     redacted.textContent = count > 0 ? words.redacted(count) : '';
     if (preview.value !== (prepared?.text ?? '')) preview.value = prepared?.text ?? '';
     el('[data-stats]').textContent = prepared ?
-      words.stats(prepared, words[deliveryMode()]) + (prepared.truncated ? ' · ' + words.truncated : '') : '';
+      words.stats(prepared, words[deliveryMode()]) + (prepared.truncated
+        ? ' · ' + (prepared.omissions?.map(key => words.omissions[key]).filter(Boolean).join(' · ') || words.truncated) : '') : '';
     for (const input of root.querySelectorAll('[data-field]')) input.disabled = Boolean(pending) ||
       (input === field('directory') && field('standalone').checked) || (input === field('send') && (!prepared || destinationUnavailable));
     for (const control of controls) {

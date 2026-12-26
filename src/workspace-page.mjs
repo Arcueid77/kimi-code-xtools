@@ -19,7 +19,7 @@ const labels = {
     reloadWaiting: '更新已就绪，待刷新', reloadNow: '立即刷新', completionNotifications: '完成提醒',
     attention: '待处理', refreshAttention: '刷新会话', notifications: '桌面提醒', localDevice: '本机', unnamedChat: '未命名会话',
     navigation: 'XTools 导航',
-    guide: '快速上手', configure: '设置', hostsOnline: '在线主机',
+    guide: '快速上手', enableSearch: '开启并搜索', configure: '设置', hostsOnline: '在线主机',
     importTip: '接续 Claude Code、Codex CLI、GitHub Copilot CLI 等 ' + cliSourceCount + ' 种工具的本地对话，先预览再创建草稿。',
     searchTip: '在普通和归档会话里查找代码、消息及保留的终端输出。',
     remoteTip: '用同一账号登录另一台电脑，保持 Kimi Code 运行并开启远程控制。',
@@ -42,7 +42,7 @@ const labels = {
     startupMissing: '未找到当前客户端的启动入口。',
     startupConflict: '同名启动项已被占用。',
     startupSaving: '正在保存启动设置…', startupFailed: '未能确认启动设置，请重试。',
-    tps: '显示 TPS', tpsDescription: '在对话输入框的上下文环旁显示生成速度。',
+    tps: '显示 TPS', tpsDescription: '在输入框下方显示首字等待、生成速度、上下文占用和缓存命中率。',
     wideReading: '宽屏阅读列', wideReadingDescription: '宽窗口中让对话内容使用更多空间。',
     configuration: '配置迁移', exportPreferences: '导出设置', importPreferences: '导入设置',
     preferencesDescription: '迁移界面语言、功能开关、外观、编辑偏好和书签锚点。导入时默认保留本机提示词。',
@@ -67,7 +67,7 @@ const labels = {
     unavailable: '无法连接 XTools 后台。', actionFailed: '操作未完成，请稍后重试。',
     checking: '正在检查…', installing: '正在安装…', current: '已是最新版本', noRelease: '当前频道暂无 Release',
     rateLimited: 'GitHub API 已限流', retryAfter: 'API 重试时间',
-    installed: '已安装', available: '有可用更新', failed: '失败', configChanged: '更新设置已变更', repairIdle: '等待客户端升级', pendingReload: '已修复，待刷新',
+    installed: '已安装', available: '有可用更新', failed: '失败', configChanged: '更新设置已变更', repairIdle: '等待客户端升级', repairUnknown: '客户端构建尚未验证，自动修复已暂停。请手动确认安装。', pendingReload: '已修复，待刷新',
     repaired: '窗口已加载', pendingHint: '如果窗口没有自动重载，请先进入新建会话，再按 Ctrl+R。',
     configRepairTitle: 'Kimi Code 配置检查', configRepairCheck: '检查配置', configRepairChecking: '正在检查…',
     configRepairIdle: '启动时自动检查 [loop_control] 弃用项，确认后先备份再修复。',
@@ -83,7 +83,7 @@ const labels = {
     reloadWaiting: 'Update ready, awaiting reload', reloadNow: 'Reload now', completionNotifications: 'Completion reminders',
     attention: 'Attention', refreshAttention: 'Refresh sessions', notifications: 'Desktop reminders', localDevice: 'This computer', unnamedChat: 'Untitled chat',
     navigation: 'XTools navigation',
-    guide: 'Quick start', configure: 'Set up', hostsOnline: 'Selected hosts online',
+    guide: 'Quick start', enableSearch: 'Enable and search', configure: 'Set up', hostsOnline: 'Selected hosts online',
     importTip: 'Continue chats from ' + cliSourceCount + ' local tools including Claude Code, Codex CLI and GitHub Copilot CLI. Preview the handoff first.',
     searchTip: 'Find code, messages and saved terminal output in active and archived chats.',
     remoteTip: 'Sign in with the same account on another computer. Keep Desktop running with Remote Control on.',
@@ -107,7 +107,7 @@ const labels = {
     startupMissing: 'Could not find the launcher for this installation.',
     startupConflict: 'The startup entry name is already in use.',
     startupSaving: 'Saving startup settings…', startupFailed: 'Could not confirm the startup setting. Try again.',
-    tps: 'Show TPS', tpsDescription: 'Show generation speed beside the context indicator in the composer.',
+    tps: 'Show TPS', tpsDescription: 'Show time to first token, generation speed, context usage and cache hit rate below the composer.',
     wideReading: 'Wide conversation column', wideReadingDescription: 'Give conversation content more room in wide windows.',
     configuration: 'Configuration transfer', exportPreferences: 'Export settings', importPreferences: 'Import settings',
     preferencesDescription: 'Transfer language, features, appearance, editing preferences and bookmark anchors. Imports keep local prompts by default.',
@@ -132,7 +132,7 @@ const labels = {
     unavailable: 'Could not connect to the XTools helper.', actionFailed: 'The action could not complete. Try again shortly.',
     checking: 'Checking…', installing: 'Installing…', current: 'Up to date', noRelease: 'No release in this channel yet',
     rateLimited: 'GitHub API rate limit reached', retryAfter: 'API retry after',
-    installed: 'Installed', available: 'Update available', failed: 'Failed', configChanged: 'Update settings changed', repairIdle: 'Waiting for a Desktop upgrade',
+    installed: 'Installed', available: 'Update available', failed: 'Failed', configChanged: 'Update settings changed', repairIdle: 'Waiting for a Desktop upgrade', repairUnknown: 'Automatic repair paused for an unverified Desktop build. Confirm installation manually.',
     pendingReload: 'Repaired, awaiting reload', repaired: 'Window loaded',
     pendingHint: 'If the window stays open, go to New Session and press Ctrl+R.',
     configRepairTitle: 'Kimi Code config check', configRepairCheck: 'Check config', configRepairChecking: 'Checking…',
@@ -161,6 +161,10 @@ const shortcuts = {
   remote: ['remote.core', 'remote.sessions', 'remote.sidebar'],
   attention: ['remote.core', 'remote.sessions', 'remote.attention'],
 };
+
+export function canEnableSearch(features) {
+  return features?.snapshot().settings.features['chat.full-search'] === 'off';
+}
 
 export function quickStartDestination(key, active, hosts = []) {
   const view = key === 'devices' ? (hosts.length ? 'attention' : 'remote') : key;
@@ -478,10 +482,16 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         const hosts = key === 'devices' ? remote.hosts?.() ?? [] : [];
         return { ...quickStartDestination(key, features?.active, hosts), hosts };
       };
-      register(item, () => {
+      register(item, async () => {
         const { view, missing } = destination();
-        select(missing ? 'features' : view, true);
-        if (missing) featurePage?.focusFeature(missing);
+        if (missing === 'chat.full-search' && canEnableSearch(features)) {
+          await features.mode(missing, 'on');
+          if (current !== 'overview') return;
+        }
+        const blocked = missing && !features?.active(missing);
+        select(blocked ? 'features' : view, true);
+        if (blocked) featurePage?.focusFeature(missing);
+        else if (view === 'local-search') localSearch?.focus();
       }, copy => {
         const { view, missing, hosts } = destination();
         if (key === 'devices') {
@@ -489,7 +499,9 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
           setText(main.querySelector('[data-guide-tip]'), hosts.length
             ? copy.hostsOnline + ' ' + online + '/' + hosts.length + ' · ' + copy.attentionTip : copy.remoteTip);
         }
-        return { label: missing ? copy.configure + ' ' + copy[view] : copy[view], icon: viewIcons[view], variant: 'secondary' };
+        const enable = missing === 'chat.full-search' && canEnableSearch(features);
+        return { label: enable ? copy.enableSearch : missing ? copy.configure + ' ' + copy[view] : copy[view],
+          icon: viewIcons[view], variant: 'secondary' };
       });
     }
     for (const item of main.querySelectorAll('[data-xtools-view]')) {
@@ -835,6 +847,8 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
     const repair = status?.repair;
     const repairText = repair?.phase === 'pending-refresh' ? `${copy.pendingReload} · ${copy.pendingHint}`
       : repair?.phase === 'refreshed' ? copy.repaired
+      : repair?.phase === 'unverified' ? copy.repairUnknown
+      : repair?.phase === 'incompatible' ? copy.incompatible
       : repair?.phase === 'failed' ? `${copy.failed} · ${repair.reason ?? ''}` : copy.repairIdle;
     setText(node('[data-value="repair"]'), repairText);
     setText(node('[data-value="version"]'), installed || '—');

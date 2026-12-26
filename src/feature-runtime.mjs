@@ -1,4 +1,5 @@
-import { createTpsMeter, formatGenerationRate, generationRate, observeKapSocket } from './tps.mjs';
+import { createTpsMeter, observeKapSocket } from './tps.mjs';
+import { generationReadout, createTpsStrip } from './tps-strip.mjs';
 import { openStandaloneSession, syncStandaloneNames, workspaceActionProbe, workspaceLoader, workspacePresentation } from './workspace.mjs';
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
@@ -14,6 +15,7 @@ import { createCliImportPage } from './cli-import-page.mjs';
 import { importCliSession } from './cli-import-session.mjs';
 import { installProjectHandoff, projectCopyTargets } from './project-handoff.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
+import { createRenderScheduler, routeMutations } from './render-scheduler.mjs';
 import { createFeatureManager, createScope, defineFeature } from './feature-manager.mjs';
 import { createPatchManager } from './patch-manager.mjs';
 import { exportSettings, featureDefinitions, featurePreset, featureStorageKey, importSettings, normalizeFeatures,
@@ -23,8 +25,7 @@ import { createNativeUi, icon } from './native-ui.mjs';
 import { createAttention, liveOutboundRows, projectActivity, trayCounts } from './attention.mjs';
 import { exportConversationBatch, exportSessionMarkdown } from './session-markdown.mjs';
 import { createRequestObserver, observePromptDelivery } from './request-events.mjs';
-import { formatTps, missingStreamingTiming } from './request-metrics.mjs';
-import { createRequestPage, timingLabel } from './request-page.mjs';
+import { createRequestPage } from './request-page.mjs';
 import { createQuotaCard } from './quota-card.mjs';
 import { createDiagnosticInsights } from './diagnostic-insights.mjs';
 import { createSessionTools } from './session-tools.mjs';
@@ -40,16 +41,15 @@ import { createSnippetLibrary, installPromptSnippets, previewSnippetImport } fro
 import { mountAdvisors } from './advisor-panel.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
 import { createConfigRepair } from './config-repair.mjs';
+export { generationReadout };
+
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
-const composerToolbar = '.toolbar-right';
-const contextUsage = '.ctx-group';
-const modelPicker = 'button.model-pill[aria-haspopup="menu"]';
 const projectRow = '.ws-pill-row';
 const projectMenu = '.ws-panel';
 const nativeAddProject = ':scope > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const localeText = '.sidebar-actions .search-input, .ws-ghost, .ws-panel > .ui-menu-item[role="button"]:not(.xtools-no-project)';
-const hostElements = [sidebarSearch, composerToolbar, contextUsage, modelPicker, projectRow, projectMenu, '.ws-ghost',
-  '.session-list-panel', '.chat-header', '[data-turn-id]', '.ws-dir', '.file-preview', '.fp-body', '.ptb-tab-main',
+const hostElements = [sidebarSearch, '.composer-card', '.toolbar-right', '.ctx-group', '.model-pill', projectRow, projectMenu, '.ws-ghost',
+  '.session-list-panel', '.chat-scroll', '.chat-header', '[data-turn-id]', '.ws-dir', '.file-preview', '.fp-body', '.ptb-tab-main',
   '.dv-detail-body', '.dv-lines-wrap', '.td-body', '.td-body .hl-code'].join(', ');
 const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .done-group, .gh';
 const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search',
@@ -60,66 +60,12 @@ const copy = {
   zh: {
     noProject: '不关联项目', chooseProject: '选择项目', addProject: '添加项目',
     standaloneGroup: '无项目会话',
-    speed: '生成速度', firstToken: '主机首响应', cacheHit: '缓存命中率', outputTokens: '输出 Token', waiting: '当前会话还没有速度样本。',
-    liveSpeed: '实时估算', waitingForStream: '正在等待足够的流式输出…',
-    liveDetail: '根据收到的回答和思考文本估算。',
-    previous: '上一请求', previousSpeed: '上一请求生成速度',
-    measured: (seconds) => `从首字到请求结束用时 ${seconds} 秒。`,
-    recorded: (seconds) => `Kimi 记录的流式耗时为 ${seconds} 秒，已核对本次请求的内容时间。`,
-    stream: (seconds) => `根据连续输出估算，首段至结束用时 ${seconds} 秒。`,
-    average: (seconds) => `全程均速按本次输出 Token 除以步骤总耗时 ${seconds} 秒计算，包含首字等待。`,
-    unsuccessful: '请求失败或中断，未计算速度。', noOutput: '缺少有效的输出 Token 数。', noTime: '缺少本次请求的完整计时。',
   },
   en: {
     noProject: 'No project', chooseProject: 'Select project', addProject: 'New project',
     standaloneGroup: 'No project',
-    speed: 'Generation speed', firstToken: 'Host first response', cacheHit: 'Cache hit rate', outputTokens: 'Output tokens',
-    waiting: 'No speed sample for this chat yet.',
-    liveSpeed: 'Live estimate', waitingForStream: 'Waiting for enough streaming output…',
-    liveDetail: 'Estimated from streamed answers and reasoning text.',
-    previous: 'Previous request', previousSpeed: 'Previous request speed',
-    measured: (seconds) => `${seconds} seconds from first output to request end.`,
-    recorded: (seconds) => `Kimi recorded ${seconds} seconds of streaming, verified against this request’s content timestamps.`,
-    stream: (seconds) => `Estimated from continuous output over ${seconds} seconds, starting with the first chunk.`,
-    average: (seconds) => `Average over the full ${seconds}-second step, including the wait for the first token.`,
-    unsuccessful: 'The request failed or was interrupted.', noOutput: 'No valid output token count.', noTime: 'This request has incomplete timing data.',
   },
 };
-
-export function generationReadout(meter, id, locale, active = false) {
-  const labels = copy[locale];
-  const history = meter?.history(id) ?? [];
-  const sample = history[0];
-  const live = meter?.live(id);
-  const generating = live !== undefined || meter?.running(id) || active;
-  const empty = { badge: '— TPS', speedLabel: labels.speed, firstToken: '—', cacheHit: '—', tokens: '—', history };
-  if (live?.tps !== undefined) {
-    const badge = `≈ ${formatTps(live.tps, locale)} TPS`;
-    return { ...empty, badge, speed: `${badge} · ${labels.liveSpeed}`, detail: labels.liveDetail, sampleDetail: labels.liveDetail };
-  }
-  const rate = generationRate(sample);
-  if (generating && !rate) {
-    return { ...empty, speed: labels.waitingForStream, detail: labels.waitingForStream };
-  }
-  if (!sample) return { ...empty, speed: `— · ${missingStreamingTiming(locale)}`, detail: labels.waiting };
-  const speed = formatGenerationRate(rate, locale);
-  const sampleDetail = rate ? labels[rate.kind]((rate.ms / 1_000).toFixed(2))
-    : sample.unsuccessful ? labels.unsuccessful : sample.tokens > 0 ? labels.noTime : labels.noOutput;
-  const ms = sample.firstTokenMs;
-  const latency = ms === undefined ? '—' : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(2)} s`;
-  return {
-    badge: generating ? `${labels.previous} · ${speed}` : speed,
-    speedLabel: generating ? labels.previousSpeed : labels.speed,
-    speed,
-    sampleDetail,
-    detail: sampleDetail,
-    firstToken: ms !== undefined && sample.firstTokenEstimated ? `≈ ${latency}` : latency,
-    firstTokenLabel: timingLabel(sample.firstKind, locale),
-    cacheHit: sample.cacheHitRate === undefined ? '—' : `${sample.cacheHitRate.toFixed(1)}%`,
-    tokens: sample.tokens === undefined ? '—' : new Intl.NumberFormat(locale).format(sample.tokens),
-    history,
-  };
-}
 
 export function prepareRemoteStartup(window, initial) {
   const url = new URL(window.location.href);
@@ -135,7 +81,17 @@ export function prepareRemoteStartup(window, initial) {
 export function createFeatureRuntime(window, app, boot, initial, preparation = {}) {
   const document = window.document;
   const lifecycle = createScope();
-  const renderers = new Map();
+  let started = false;
+  let renderedLanguage;
+  const scheduler = createRenderScheduler(window, {
+    active: () => started && !lifecycle.signal.aborted, store, shell: renderShell,
+    context: () => {
+      renderedLanguage = language();
+      return JSON.stringify([renderedLanguage, activeSession()]);
+    },
+  });
+  const { draw, refresh } = scheduler;
+  function schedule() { scheduler.request(); }
   const featureKey = featureStorageKey(boot.portable);
   let settings = initial;
   let manager;
@@ -144,14 +100,12 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   let savingPreferences;
   let standaloneScope;
   let meter;
-  let frame;
   const originalNames = new Map();
   const standaloneControls = new Map();
   let entryIcon;
   let entryNode;
   let entrySizing;
   let languageMode = readLanguageMode();
-  let renderedLanguage;
   let startupSession = preparation.startupSession ?? prepareRemoteStartup(window, initial);
 
   function readLanguageMode() {
@@ -197,10 +151,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     return el;
   }
 
-  let scheduled = false;
   let opening = false;
   let lastError = false;
-  let tooltipId = 0;
   let nativeFeedPending = false;
   const patchEvents = {
     onError: (id, reason) => manager?.runtimeError(id, reason),
@@ -249,7 +201,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     async list(options) {
       const page = await remote.listConversations(options);
       if (options.archived || options.cursor) return page;
-      const native = (store('kimi.sessions')?.sessions ?? []).filter(item => !item.archived && isLocal(item.id))
+      const native = (store('kimi.sessions')?.sessions ?? []).filter(item => !item.archived && item.id && !item.hostId && !remoteIdOrigin(item.id))
         .slice(0, 50).map(({ id, title }) => ({ id, title, environment_id: 'local' }));
       const active = store('kimi.sessions')?.sessions?.find(item => item.id === activeSession());
       if (active && isLocal(active.id) && !active.archived) native.unshift({ id: active.id, title: active.title, environment_id: 'local' });
@@ -561,7 +513,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       openAdvisor: () => advisors?.open(),
       snapshot: () => ({ settings, states: manager.describe(), stored, boot, hookConflicts: patches.conflicts() }),
       mode: (id, mode) => save(setFeatureMode(settings, id, mode)),
-      preset: (profile) => save(featurePreset(profile, { terminalInstalled: boot.terminal })),
+      preset: (profile) => save(profile === 'custom' ? { ...settings, profile }
+        : { ...featurePreset(profile, { terminalInstalled: boot.terminal }), options: settings.options }),
       disableAll: () => save({ ...settings, profile: 'custom', features: Object.fromEntries(featureDefinitions.map(({ id }) => [id, 'off'])) }),
       probe: () => { remote.resetCapability(); return manager.reprobe(); },
       async safe() {
@@ -667,64 +620,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     const active = store('kimi.sessions')?.sessions?.find((entry) => entry.id === id);
     const generating = active?.activity === 'turn' || active?.mainTurnActive ||
       (id && store('kimi.sessionViews')?.isMainTurnActive?.(id, active?.mainTurnActive));
-    return generationReadout(meter, id, language(), generating);
-  }
-
-  function refreshSpeedBadges() {
-    const anchors = new Set();
-    for (const toolbar of app.querySelectorAll(composerToolbar)) {
-      const control = toolbar.querySelector(contextUsage) ?? toolbar.querySelector(modelPicker);
-      const anchor = [...toolbar.children].find((child) => child.contains(control));
-      if (anchor) anchors.add(anchor);
-    }
-    for (const indicator of app.querySelectorAll('.xtools-tps')) {
-      if (!anchors.has(indicator.nextElementSibling)) indicator.remove();
-    }
-
-    const labels = text();
-    const { badge, speedLabel, speed, sampleDetail, firstToken, firstTokenLabel, cacheHit, tokens } = readout();
-    for (const anchor of anchors) {
-      let indicator = anchor.previousElementSibling;
-      if (!indicator?.classList.contains('xtools-tps')) {
-        indicator = document.createElement('span');
-        indicator.className = 'xtools-tps';
-        indicator.tabIndex = 0;
-        const id = `xtools-tps-details-${++tooltipId}`;
-        indicator.setAttribute('aria-describedby', id);
-        indicator.addEventListener('keydown', (event) => {
-          if (event.key === 'Escape') indicator.dataset.dismissed = '';
-        });
-        const reset = () => {
-          indicator.removeAttribute('data-dismissed');
-          const tip = indicator.querySelector('.xtools-tps-tooltip');
-          const shift = indicator.getBoundingClientRect().right - tip.offsetWidth - 12;
-          indicator.style.setProperty('--xtools-tip-shift', Math.min(0, shift) + 'px');
-        };
-        indicator.addEventListener('focus', reset);
-        indicator.addEventListener('pointerenter', reset);
-        indicator.innerHTML = `
-          <span class="xtools-tps-value" aria-live="polite"></span>
-          <span class="xtools-tps-tooltip" role="tooltip" id="${id}">
-            <span class="xtools-tps-metrics">
-              <span class="xtools-tps-label"></span><strong class="xtools-tps-speed"></strong>
-              <span class="xtools-first-token-label"></span><strong class="xtools-first-token"></strong>
-              <span class="xtools-cache-hit-label"></span><strong class="xtools-cache-hit"></strong>
-              <span class="xtools-output-tokens-label"></span><strong class="xtools-output-tokens"></strong>
-            </span>
-            <span class="xtools-tps-detail"></span>
-          </span>`;
-        anchor.before(indicator);
-      }
-      for (const [name, value] of [
-        ['tps-value', badge], ['tps-label', speedLabel], ['tps-speed', speed],
-        ['first-token-label', firstTokenLabel ?? labels.firstToken], ['first-token', firstToken],
-        ['cache-hit-label', labels.cacheHit], ['cache-hit', cacheHit],
-        ['output-tokens-label', labels.outputTokens], ['output-tokens', tokens], ['tps-detail', sampleDetail ?? ''],
-      ]) {
-        const field = indicator.querySelector('.xtools-' + name);
-        if (field.textContent !== value) field.textContent = value;
-      }
-    }
+    return { ...generationReadout(meter, id, language(), generating),
+      contextTokens: active?.usage?.contextTokens, contextLimit: active?.usage?.contextLimit };
   }
 
   async function openNewChat() {
@@ -1048,22 +945,6 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     remote.openSession(id, { replace: true });
   }
 
-  function draw(scope, id, callback, keys = []) {
-    let stores = [];
-    let binding;
-    renderers.set(id, scope.guard(() => {
-      const next = keys.map(store);
-      if (next.some((entry, index) => stores[index] !== entry)) {
-        void binding?.dispose();
-        binding = createScope();
-        for (const target of next) binding.subscribe(target, schedule);
-        stores = next;
-      }
-      callback();
-    }));
-    scope.own(() => { renderers.delete(id); return binding?.dispose(); });
-  }
-
   function storeProbe(id, methods, evidence) {
     if (!app.__vue_app__) return { state: 'degraded', reason: 'native-initializing' };
     const value = store(id);
@@ -1099,14 +980,15 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     'metrics.generation': {
       probe: () => networkProbe('WebSocket'),
       start({ scope }) {
-        const generation = createTpsMeter(schedule);
+        const generation = createTpsMeter(() => scheduler.request('metrics', 'shell'));
+        const renderStrip = createTpsStrip(app, scope);
         let lastLookup;
         let pending;
         meter = generation;
         observeLocalMetrics();
         scope.interval(window, generation.expireLive, 500);
         draw(scope, 'metrics', () => {
-          refreshSpeedBadges();
+          renderStrip(readout(), language());
           const session = activeSession();
           const sample = generation.sample(session);
           const needsTiming = sample && (sample.tps === undefined || sample.firstTokenMs === undefined || sample.firstTokenEstimated);
@@ -1134,7 +1016,6 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           pending?.abort();
           meter = undefined;
           releaseLocalMetrics();
-          for (const indicator of app.querySelectorAll('.xtools-tps')) indicator.remove();
         });
       },
     },
@@ -1249,7 +1130,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         const panel = mountAdvisors(window, app, { scope, language, context: advisorContext, hostTarget: advisorTarget,
           modelStore: () => store('kimi.models'),
           onTracking: enabled => enabled ? observeLocalMetrics() : releaseLocalMetrics(),
-          patches, origin: () => kapOrigin(window), portable: boot.portable, local: kap, remote: remote.requestAdvisor, schedule });
+          patches, origin: () => kapOrigin(window), portable: boot.portable, local: kap, remote: remote.requestAdvisor, schedule: () => scheduler.request('advisor') });
         advisors = panel;
         scope.own(() => { advisors = undefined; releaseLocalMetrics(); });
         draw(scope, 'advisor', panel.paint, ['kimi.sessions', 'kimi.workspaces', 'kimi.auth']);
@@ -1530,23 +1411,6 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   };
   manager = createFeatureManager(featureDefinitions.map((feature) => defineFeature({ ...feature, ...implementations[feature.id] })), initial, { changed: schedule });
 
-  let started = false;
-  function refresh() {
-    if (!started || lifecycle.signal.aborted) return;
-    renderedLanguage = language();
-    for (const render of renderers.values()) render();
-    renderShell();
-  }
-
-  function schedule() {
-    if (scheduled || !started || lifecycle.signal.aborted) return;
-    scheduled = true;
-    frame = window.requestAnimationFrame(() => {
-      scheduled = false;
-      refresh();
-    });
-  }
-
   let lastReport;
   async function syncSettings() {
     try {
@@ -1559,7 +1423,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       }
       // A background reload can leave the first animation frame suspended.
       // Use the existing settings tick to attach the picker once the toolbar exists.
-      if (scheduled && advisors && !advisors.pickerReady) renderers.get('advisor')?.();
+      if (scheduler.scheduled && advisors && !advisors.pickerReady) scheduler.render('advisor');
       const diagnostics = { revision: boot.revision, desktopVersion: boot.desktopVersion, bundle: boot.bundle,
         bundleHash: boot.bundleHash, features: manager.describe(), hookConflicts: patches.conflicts() };
       const advisor = diagnostics.features['chat.advisor'];
@@ -1647,15 +1511,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         nativeRoot = app.__vue_app__;
         void manager.inspect();
       }
-      if (language() !== renderedLanguage || records.some((record) => {
-        const target = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-        if (record.type === 'attributes') return target?.matches('.ptb-tab-main, .global-preview .panel-file-head [data-file-path]');
-        if (target?.closest(`${localeText}, .ws-list, .chat-scroll .a-msg .msg, .file-preview .fp-content`)) return true;
-        const sidebarChange = record.type === 'childList' && target?.closest('.session-list-panel');
-        return [...record.addedNodes, ...record.removedNodes].some((node) =>
-          node.nodeType === Node.ELEMENT_NODE && (node.matches(hostElements) || node.querySelector(hostElements) ||
-            (sidebarChange && (node.matches(sidebarContent) || node.querySelector(sidebarContent)))));
-      })) schedule();
+      routeMutations(records, scheduler, { localeText, hostElements, sidebarContent });
+      if (language() !== renderedLanguage) schedule();
     });
     lifecycle.observe(window.MutationObserver, document.documentElement, { attributes: true, attributeFilter: ['lang'] }, schedule);
     lifecycle.listen(window, 'storage', (event) => {
@@ -1696,7 +1553,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     reload = watchReleaseReload(window, control.releaseStatus, { canReload, onWaiting(value) { updateWaiting = value; schedule(); } });
     lifecycle.own(reload);
     lifecycle.own(() => {
-      window.cancelAnimationFrame(frame);
+      scheduler.dispose();
       entryIcon?.dispose();
       entrySizing?.disconnect();
       workspacePage.dispose();

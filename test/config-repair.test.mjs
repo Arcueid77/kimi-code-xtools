@@ -239,7 +239,11 @@ test('control-host config-repair routes enforce authentication, feature toggle, 
   assert.equal(inspected.found, true);
   assert.equal(inspected.issues[0].key, 'max_retries_per_step');
 
-  const applied = await (await bridgeRequest(endpoint, '/config-repair/apply', 'POST')).json();
+  assert.equal((await bridgeRequest(endpoint, '/config-repair/apply', 'POST')).status, 409);
+  const applied = await (await fetch(`http://127.0.0.1:${endpoint.port}/config-repair/apply`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + endpoint.secret, origin: 'app://renderer' },
+    body: JSON.stringify({ revision: inspected.revision }),
+  })).json();
   assert.equal(applied.repaired, true);
   assert.equal((await (await bridgeRequest(endpoint, '/config-repair/inspect')).json()).found, false);
 
@@ -444,3 +448,54 @@ test('startup check retries transient errors, handles repair failure cleanly, an
   await scope.dispose();
 });
 
+
+test('independent TOML parse preserves escaped replacement keys and rejects invalid unrelated sections', () => {
+  const escaped = '[loop_control]\nmax_steps_per_run=5\n"max_steps_per_t\\u0075rn"=10\n';
+  const result = repairLoopControlToml(escaped);
+  assert.equal(result.text, '[loop_control]\n"max_steps_per_t\\u0075rn"=10\n');
+  assert.equal(result.changes[0].action, 'remove');
+  assert.throws(() => repairLoopControlToml(escaped + '[other]\na=1\na=2\n'), ConfigRepairError);
+});
+
+test('repair cannot silently apply a stale plan or overwrite an edit during backup', async context => {
+  const configDir = await tempDir(context);
+  const file = join(configDir, 'config.toml');
+  await writeFile(file, '[loop_control]\nmax_steps_per_run=3');
+  const { revision } = await inspectKimiConfig({ configDir });
+  await writeFile(file, '[loop_control]\nmax_steps_per_run=4');
+  assert.equal((await applyKimiConfigRepair({ configDir, revision })).reviewRequired, true);
+  assert.deepEqual(await readdir(configDir), ['config.toml']);
+  const next = await inspectKimiConfig({ configDir });
+  const { writeFileSync } = await import('node:fs');
+  const conflict = await applyKimiConfigRepair({ configDir, revision: next.revision, now() {
+    writeFileSync(file, '[loop_control]\nmax_steps_per_turn=9');
+    return new Date();
+  } });
+  assert.equal(conflict.reviewRequired, true);
+  assert.equal((await applyKimiConfigRepair({ configDir, revision })).repaired, false);
+  assert.equal(await readFile(file, 'utf8'), '[loop_control]\nmax_steps_per_turn=9');
+  await rm(file);
+  assert.equal((await applyKimiConfigRepair({ configDir, revision })).exists, false);
+});
+
+test('no-op repair keeps native warnings, changed plans require another click', async () => {
+  for (const result of [{ exists: false }, { exists: true }, { reviewRequired: true }]) {
+    const fixture = domFixture({ warnings: [{ message: '[loop_control] max_steps_per_run is deprecated' }] });
+    const scope = createScope();
+    let reads = 0;
+    const repair = createConfigRepair(fixture.window, fixture.body, {
+      language: fixture.language, warningsStore: () => fixture.warningsStore,
+      async inspect() { return { found: true, revision: ++reads, issues: [{ key: 'max_steps_per_run', action: 'rename' }] }; },
+      async apply(_, revision) { assert.equal(revision, 1); return { repaired: false, ...result }; },
+    });
+    repair.start(scope);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    const modal = fixture.body.children.find(n => n.open);
+    modal.querySelector('[data-action="confirm"]').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(reads, result.reviewRequired ? 2 : 1);
+    assert.equal(repair.describe().mode, result.reviewRequired ? 'issues' : 'clean');
+    assert.equal(fixture.warningsStore.warnings.length, 1);
+    await scope.dispose();
+  }
+});

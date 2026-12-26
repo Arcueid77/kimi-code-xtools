@@ -4,12 +4,15 @@ import { setImmediate as flush } from 'node:timers/promises';
 import { createLocalSearchPage } from '../src/local-search.mjs';
 import { createQuotaCard } from '../src/quota-card.mjs';
 import { createScope } from '../src/feature-manager.mjs';
-import { quickStartDestination } from '../src/workspace-page.mjs';
+import { canEnableSearch, quickStartDestination } from '../src/workspace-page.mjs';
 
 test('quick start points at the first missing dependency or opens the selected hosts’ attention list', () => {
   const enabled = new Set();
   const active = id => enabled.has(id);
   const selected = [{ status: 'disconnected' }];
+  const snapshot = mode => ({ snapshot: () => ({ settings: { features: { 'chat.full-search': mode } } }) });
+  assert.equal(canEnableSearch(snapshot('off')), true);
+  assert.equal(canEnableSearch(snapshot('on')), false);
   assert.equal(quickStartDestination('local-search', active).missing, 'chat.full-search');
   assert.equal(quickStartDestination('cli-import', active).missing, 'chat.cli-import');
   for (const id of ['remote.core', 'remote.sessions', 'remote.sidebar']) {
@@ -65,11 +68,13 @@ test('history search pages all 150 matches and keeps earlier pages after scannin
   await search();
   for (const expected of [150, 650]) {
     const visited = new Set();
+    const firstResult = hits()[0];
+    for (let i = 0; i < 150 && button('暂停') && !button('暂停').hidden; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(hits()[0], firstResult);
     for (let i = 0; i < 30; i++) {
       assert.ok(hits().length <= 50);
       for (const row of hits()) visited.add(row.children.at(-1).textContent);
       if (!button('下一页').disabled) button('下一页').onclick();
-      else if (!button('继续扫描').hidden) { button('继续扫描').onclick(); await flush(); }
       else break;
     }
     assert.equal(visited.size, expected);
@@ -105,7 +110,7 @@ test('leaving mid-scan keeps completed turns, and editing the query discards lat
   page.visible(false);
   block = false;
   page.visible(true);
-  button('Scan more').onclick();
+  button('Resume search').onclick();
   await flush();
   release();
   await flush();
@@ -117,7 +122,7 @@ test('leaving mid-scan keeps completed turns, and editing the query discards lat
   release();
   await flush();
   assert.equal(results.children.length, 0);
-  assert.equal(button('Scan more').hidden, true);
+  assert.equal(button('Resume search').hidden, true);
   await scope.dispose();
 });
 
@@ -173,4 +178,41 @@ test('quota checks while chatting require an enabled reminder and stop on featur
   card.render();
   assert.equal(tick, undefined);
   await restart.dispose();
+});
+
+test('a single search scans 1000 sessions, yields, can pause and cancel, and finds the oldest hit', async () => {
+  const { document, find, button } = fixture();
+  const scope = createScope();
+  let reads = 0;
+  const page = createLocalSearchPage({ clearTimeout }, { ownerDocument: document }, {
+    language: () => 'en',
+    list: async ({ archived, cursor = 0 }) => ({ items: archived ? [] :
+      Array.from({ length: 50 }, (_, i) => ({ id: 's' + (cursor + i) })),
+      next: !archived && cursor < 950 ? cursor + 50 : null }),
+    turns: async id => {
+      reads++;
+      return { turns: [{ ordinal: 1, turn_id: id, items: [{ type: 'assistant_message', text: id === 's999' ? 'needle' : 'x' }] }] };
+    },
+  });
+  page.start(scope);
+  page.root.hidden = false;
+  page.render();
+  find('input').value = 'needle';
+  const start = () => find('form').onsubmit({ preventDefault() {} });
+  start();
+  await flush();
+  button('Pause').onclick();
+  const snapshot = reads;
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(reads, snapshot);
+  button('Resume search').onclick();
+  await flush();
+  button('Cancel search').onclick();
+  assert.equal(page.root.children.at(-1).children.length, 0);
+  reads = 0;
+  start();
+  for (let i = 0; i < 300 && reads < 1000; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(reads, 1000);
+  assert.equal(page.root.children.at(-1).children.length, 1);
+  await scope.dispose();
 });

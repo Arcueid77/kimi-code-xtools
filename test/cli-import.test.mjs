@@ -70,7 +70,7 @@ test('lists local Claude and Codex sessions and prepares a redacted, bounded han
   assert.deepEqual([...list.map((row) => row.sessionId)].sort(), ['active-id', 'alpha-session', 'archived-id']);
   assert.equal((await importer.list({ source: 'claude', query: 'settings', cwd: 'alpha', limit: '1' })).sessions[0].turns, 2);
   const handoff = await importer.prepare({ source: 'claude', sessionId: 'alpha-session', language: 'en', maxRecentTurns: 1 });
-  assert.match(handoff.text, /Read src\/settings\.js/);
+  assert.doesNotMatch(handoff.text, /Read src\/settings\.js/);
   assert.match(handoff.text, /Modified src\/settings\.js/);
   assert.match(handoff.text, /Updated the title/);
   assert.match(handoff.text, /\[REDACTED:assignment\]/);
@@ -703,4 +703,47 @@ test('CLI import routes are authenticated and independent of Remote Control', as
   }
   await setSafeMode(stateDir, true);
   assert.equal(await startControlHost({ stateDir, monitorUpdates: false, cliImportOptions: { home, codexHome } }), null);
+});
+
+test('handoff limits and file paths follow the selected turns', async context => {
+  const { home, write } = await fixtures(context);
+  const id = 'turn-limits';
+  await write(['.claude', 'projects', 'demo', id + '.jsonl'], [
+    claude(id, home, 'user', 'old request'),
+    claude(id, home, 'assistant', [{ type: 'tool_use', name: 'Read', input: { file_path: 'early.txt' } }]),
+    claude(id, home, 'user', 'keep my question'),
+    ...Array.from({ length: 15 }, (_, i) => claude(id, home, 'assistant', 'answer-' + i + '-')),
+    claude(id, home, 'assistant', [{ type: 'tool_use', name: 'Write', input: { file_path: 'latest.txt' } }]),
+    claude(id, home, 'assistant', 'x'.repeat(8500)),
+  ]);
+  const api = createCliImport({ home });
+  const input = { source: 'claude', sessionId: id, maxRecentTurns: 1, language: 'en' };
+  const recent = await api.prepare(input);
+  assert.ok(recent.truncated);
+  assert.deepEqual(recent.omissions.sort(), ['message', 'parts', 'turns']);
+  assert.doesNotMatch(recent.text, /early.txt|Read ×|answer-0-/);
+  assert.match(recent.text, /latest.txt[\s\S]+keep my question[\s\S]+answer-14-/);
+  const noPaths = await api.prepare({ ...input, includeFilePaths: false });
+  assert.doesNotMatch(noPaths.text, /latest.txt|early.txt/);
+  assert.match(noPaths.text, /Write × 1/);
+  const all = await api.prepare({ ...input, maxRecentTurns: 12 });
+  assert.deepEqual(all.omissions.sort(), ['message', 'parts']);
+  await assert.rejects(api.prepare({ ...input, includeFilePaths: 'false' }), /invalid-cli-import/);
+});
+
+test('an oversized turn keeps its question and latest answer, excluding evicted paths and tools', async context => {
+  const { home, write } = await fixtures(context);
+  const id = 'size-budget';
+  await write(['.claude', 'projects', 'demo', id + '.jsonl'], [
+    claude(id, home, 'user', 'old request'),
+    claude(id, home, 'assistant', [{ type: 'tool_use', name: 'Read', input: { file_path: 'evicted.txt' } }]),
+    claude(id, home, 'user', 'preserve this question'),
+    ...Array.from({ length: 12 }, (_, i) => claude(id, home, 'assistant', 'x'.repeat(7900) + ' answer-' + i)),
+  ]);
+  const result = await createCliImport({ home }).prepare({ source: 'claude', sessionId: id });
+  assert.deepEqual(result.omissions, ['size']);
+  assert.equal(result.includedTurns, 1);
+  assert.ok(result.text.length <= 80_000);
+  assert.match(result.text, /preserve this question[\s\S]*answer-11$/);
+  assert.doesNotMatch(result.text, /old request|evicted\.txt|Read ×/);
 });

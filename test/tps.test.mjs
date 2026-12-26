@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTpsMeter, formatMeasuredTps, generationRate, observeKapSocket } from '../src/tps.mjs';
 import { generationReadout } from '../src/feature-runtime.mjs';
+import { stripValues } from '../src/tps-strip.mjs';
 
 const firstRequest = '07c5b1d6-fdf5-4bd0-962f-0db9616fc5ea';
 const secondRequest = 'ef095139-2be7-449d-be58-3ccc1ee9cb52';
@@ -52,6 +53,47 @@ function replay(meter, session, output, total, first, fields = {}) {
       steps: [step], items: [{ item_id: firstRequest + ':0', type: 'reasoning', step_index: 1, created_at: timeAt(first) },
         { item_id: firstRequest + ':1', type: 'assistant_message', step_index: 1, created_at: timeAt(first + 10) }] }] }));
 }
+
+test('composer metrics distinguish the native context window from the last request and preserve zero cache hits', () => {
+  const meter = createTpsMeter(() => {});
+  meter.observe(JSON.stringify(completed({ firstTokenMs: 3500, stream: null,
+    input: { input_other: 1200, input_cache_creation: 42, input_cache_read: 0 } })));
+  const view = { ...generationReadout(meter, 'a', 'zh'), contextTokens: 27136, contextLimit: 1048576 };
+  assert.deepEqual(stripValues(view, 'zh'), {
+    ttft: 'TTFT 3.5s', speed: '— tok/s', context: '26.5K', cache: '缓存命中 0%',
+    contextDetail: '27,136 / 1,048,576 (3%)', input: '1,242', cacheTokens: '0 / 42',
+  });
+  const empty = { ...generationReadout(meter, 'b', 'en'), contextTokens: 0, contextLimit: 0 };
+  assert.deepEqual(stripValues(empty, 'en'), {
+    ttft: 'TTFT —', speed: '— tok/s', context: '—', cache: 'Cache hit —',
+    contextDetail: '—', input: '—', cacheTokens: '— / —',
+  });
+  assert.equal(stripValues({ ...empty, contextLimit: 128000 }, 'en').context, '0');
+});
+
+test('measured, previous, average and live values stay distinct on the strip without stale request statistics', () => {
+  let now = 0;
+  const meter = createTpsMeter(() => {}, { clock: () => now });
+  streamingFixture(meter, ms => { now = ms; }).emit({ debug: {
+    timing: { first_token_ms: 100, stream_ms: 2000 }, usage: { output: 100 },
+  } });
+  const view = generationReadout(meter, 'a', 'zh');
+  assert.equal(stripValues(view, 'zh').speed, '50 tok/s');
+  assert.equal(stripValues(view, 'zh').ttft, 'TTFT 100ms');
+  assert.equal(stripValues(view, 'zh').cache, '缓存命中 40%');
+  assert.equal(stripValues(generationReadout(meter, 'a', 'en', true), 'en').speed, 'Previous request · 50 tok/s');
+  replay(meter, 'remote', 500, 10000, 2000);
+  const remote = stripValues(generationReadout(meter, 'remote', 'zh'), 'zh');
+  assert.equal(remote.speed, '≈ 50 tok/s · 均速');
+  assert.equal(remote.ttft, 'TTFT ≈ 2s');
+  const liveMeter = { ...meter, live: () => ({ tps: 42.1 }) };
+  const live = stripValues({ ...generationReadout(liveMeter, 'a', 'en'), contextTokens: 5400 }, 'en');
+  assert.equal(live.speed, '≈ 42.1 tok/s');
+  assert.equal(live.ttft, 'TTFT —');
+  assert.equal(live.cache, 'Cache hit —');
+  assert.equal(live.context, '5.3K');
+  assert.equal(live.input, '—');
+});
 
 test('a local history lookup requires the same output and a matching recorded span before upgrading the average', () => {
   const meter = createTpsMeter(() => {});

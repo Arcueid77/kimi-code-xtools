@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { createRequire } from 'node:module';
+import { dependencyRoots } from './desktop-bridge-install.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { buildRuntime } from './build-runtime.mjs';
@@ -10,7 +10,6 @@ import { windowsNode } from './package-windows.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const run = promisify(execFile);
-const require = createRequire(import.meta.url);
 export const runtimeNodeVersion = '24.23.0';
 const officialArchives = {
   'win32-x64': windowsNode.zipSha256,
@@ -19,7 +18,7 @@ const officialArchives = {
   'linux-x64': '2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369',
   'linux-arm64': '2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b',
 };
-const scripts = ['control-host.mjs', 'maintenance-supervisor.mjs', 'cli-import.mjs', 'cli-import-formats.mjs', 'feature-settings.mjs', 'native-ui.mjs', 'release-updater.mjs', 'remote-auth.mjs',
+const scripts = ['control-host.mjs', 'maintenance-supervisor.mjs', 'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs', 'feature-settings.mjs', 'native-ui.mjs', 'release-updater.mjs', 'remote-auth.mjs',
   'remote-bridge.mjs', 'repair-state.mjs', 'request-history.mjs', 'runtime-cdp.mjs', 'runtime-launcher.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs',
   'update-state.mjs', 'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs'];
 
@@ -143,7 +142,9 @@ export async function packageRuntime({ archive, output, platform = process.platf
     if (versionCheck.stdout.trim() !== 'v' + runtimeNodeVersion) throw new Error('Unexpected bundled Node version.');
   }
   await cp(join(project, 'src'), join(payload, 'src'), { recursive: true });
-  await cp(dirname(require.resolve('ws/package.json')), join(payload, 'node_modules', 'ws'), { recursive: true });
+  for (const [name, source] of Object.entries(dependencyRoots())) {
+    await cp(source, join(payload, 'node_modules', name), { recursive: true });
+  }
   for (const file of scripts) await cp(join(project, 'scripts', file), join(payload, 'scripts', file));
   await cp(join(project, 'package.json'), join(payload, 'package.json'));
   await cp(join(project, 'LICENSE'), join(content, 'LICENSE'));

@@ -58,25 +58,57 @@
 
 .xtools-tps {
   position: relative;
-  flex: none;
-  align-self: center;
-  padding-inline: var(--space-1);
-  line-height: 24px;
-  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 6px auto 0;
   color: var(--color-text-muted);
   font-size: var(--text-xs);
+  line-height: 22px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  cursor: help;
+  user-select: none;
+}
+.chat-dock:not(.align-mobile) .xtools-tps:not(:has(+ .composer-footer)) { margin-bottom: -8px; }
+.xtools-tps-pair, .xtools-tps-end, .xtools-tps [data-icon] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.xtools-tps-pair { flex-wrap: wrap; row-gap: 0; }
+.xtools-tps [data-icon] { gap: 5px; white-space: nowrap; }
+.xtools-tps .xtools-line-icon { width: 13px; height: 13px; }
+.xtools-tps button {
+  padding: 0 5px;
+  margin: 0 -5px;
+  min-height: 24px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.xtools-tps button:disabled { opacity: 1; cursor: default; }
+.xtools-tps button:enabled { cursor: pointer; }
+.xtools-tps button:is(:enabled:hover, :focus-visible, [aria-pressed="true"]) {
+  color: var(--color-text);
+  background: var(--color-hover);
 }
 
 .xtools-tps-tooltip {
   position: absolute;
-  inset-inline-end: var(--xtools-tip-shift, 0);
-  bottom: calc(100% + var(--space-2));
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + 6px);
   z-index: var(--z-popover, 30);
+  box-sizing: border-box;
+  text-align: start;
   width: max-content;
-  max-width: min(300px, calc(100vw - 24px));
+  max-width: min(300px, 100%, calc(100vw - 24px));
   padding: var(--space-3);
   border: var(--p-hairline) solid var(--color-line);
   border-radius: var(--radius-lg);
@@ -91,8 +123,7 @@
   visibility: hidden;
 }
 
-.xtools-tps:is(:hover, :focus-visible) { background: var(--color-hover); color: var(--color-text); }
-.xtools-tps:not([data-dismissed]):is(:hover, :focus-visible) .xtools-tps-tooltip { visibility: visible; }
+.xtools-tps:not([data-dismissed]):is(:hover, :has(:focus-visible, [aria-pressed="true"])) .xtools-tps-tooltip { visibility: visible; }
 
 .xtools-tps-metrics {
   display: grid;
@@ -103,7 +134,7 @@
 
 .xtools-tps-metrics strong { text-align: end; font-weight: var(--weight-ui-strong); }
 .xtools-tps-metrics > span { color: var(--color-text-muted); }
-.xtools-tps-metrics > .xtools-tps-label { color: var(--color-text); font-weight: var(--weight-section-label); }
+.xtools-tps-metrics > :first-child { color: var(--color-text); font-weight: var(--weight-section-label); }
 
 .xtools-tps-detail {
   display: block;
@@ -295,7 +326,7 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
 }
 .xtools-workspace :is(button:not(.ui-button, .ui-switch, .ui-menu-item), a):focus-visible,
 .xtools-workspace-button:not(.ui-button):focus-visible, .xtools-icon-button:focus-visible,
-.xtools-switch:not(.ui-switch):focus-visible, .xtools-tps:focus-visible, .xtools-search-hit:focus-visible {
+.xtools-switch:not(.ui-switch):focus-visible, .xtools-tps button:focus-visible, .xtools-search-hit:focus-visible {
   outline: 2px solid transparent;
   box-shadow: var(--p-focus-ring-strong, var(--p-focus-ring));
 }

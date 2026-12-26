@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { liveBridge, readDesktopBuild, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
-import { cacheSource, offlineCachePath, probeRepair, readRepairStatus } from './repair-state.mjs';
+import { cacheSource, createRepairVerifier, offlineCachePath, probeRepair, readRepairStatus } from './repair-state.mjs';
 import { diagnosticsPath, isSafeMode } from './feature-settings.mjs';
 import { desktopSupport, validDesktopPolicy } from '../src/compatibility.mjs';
 
@@ -571,12 +571,12 @@ async function restoreFromCache(stateDir, cache, stamp, id) {
     await command(process.execPath, args, { cwd: source, timeout: 7 * 60_000 });
   } catch {
     const result = await readJson(receipt);
-    throw new Error(result?.error ?? '离线修复进程未成功完成。');
+    throw Object.assign(new Error(result?.error ?? '离线修复进程未成功完成。'), { support: result?.support });
   }
   return readJson(receipt);
 }
 
-export async function checkForRepair(stateDir, expectedStamp, { install = restoreFromCache } = {}) {
+export async function checkForRepair(stateDir, expectedStamp, { install = restoreFromCache, identify = readDesktopBuild } = {}) {
   const root = updateDirectory(stateDir);
   const record = join(root, 'repair.json');
   const result = await withProcessLock(join(root, 'repair.pid'), async () => {
@@ -590,6 +590,13 @@ export async function checkForRepair(stateDir, expectedStamp, { install = restor
     if (previous?.phase === 'failed' && previous.stamp === stamp && attemptedAt - previous.attemptedAt < checkInterval) return previous;
     let status;
     try {
+      const identity = await identify(cache.app);
+      const support = desktopSupport(identity);
+      if (support !== 'matched') {
+        status = { phase: support, cacheId: cache.id, stamp, attemptedAt, desktopVersion: identity.desktopVersion };
+        await writeJson(record, status);
+        return status;
+      }
       const receipt = await install(stateDir, cache, stamp, id);
       if (receipt?.skipped) return { phase: 'skipped' };
       const entry = await installedRenderer(cache.app);
@@ -599,7 +606,8 @@ export async function checkForRepair(stateDir, expectedStamp, { install = restor
           (await probeRepair(stateDir)).phase !== 'healthy') throw new Error('离线修复后入口、资源或后台未能通过回读验证。');
       status = { phase: 'pending-refresh', id, cacheId: cache.id, attemptedAt };
     } catch (error) {
-      status = { phase: 'failed', cacheId: cache.id, stamp, attemptedAt, reason: reasonOf(error) };
+      status = { phase: ['unverified', 'incompatible'].includes(error.support) ? error.support : 'failed',
+        cacheId: cache.id, stamp, attemptedAt, reason: reasonOf(error) };
     }
     await writeJson(record, status);
     return status;
@@ -661,12 +669,13 @@ export function startReleaseMonitor(stateDir, worker = fileURLToPath(import.meta
   let closed = false;
   let checking = false;
   let initialStamp;
+  const verifier = createRepairVerifier();
   async function tick() {
     if (checking || child || closed) return;
     checking = true;
     try {
       if (await isSafeMode(stateDir)) return;
-      const repair = await probeRepair(stateDir);
+      const repair = await probeRepair(stateDir, verifier);
       const suffix = [];
       if (repair.phase === 'needs-repair') {
         if (initialStamp !== repair.stamp) {
@@ -674,7 +683,8 @@ export function startReleaseMonitor(stateDir, worker = fileURLToPath(import.meta
           return;
         }
         const prior = await readJson(join(root, 'repair.json'));
-        if (prior?.phase === 'failed' && prior.stamp === repair.stamp && Date.now() - prior.attemptedAt < checkInterval) return;
+        if (['failed', 'unverified', 'incompatible'].includes(prior?.phase) && prior.cacheId === repair.cache.id &&
+            prior.stamp === repair.stamp && Date.now() - prior.attemptedAt < checkInterval) return;
         suffix.push('repair', repair.stamp);
       } else {
         initialStamp = undefined;
@@ -693,7 +703,7 @@ export function startReleaseMonitor(stateDir, worker = fileURLToPath(import.meta
   }
   const timer = setInterval(tick, pollInterval).unref();
   void tick();
-  return () => { closed = true; clearInterval(timer); };
+  return () => { closed = true; clearInterval(timer); verifier.close(); };
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { watch } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readJson, rendererBuild, updateDirectory, writeJson } from './update-state.mjs';
@@ -15,7 +16,50 @@ function digest(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export async function probeRepair(stateDir) {
+async function verifyAssets(directory, assets, read = readFile) {
+  const results = await Promise.all(assets.map(async ({ name, hash }) => {
+    const content = await read(join(directory, name)).catch(() => null);
+    return content && digest(content) === hash;
+  }));
+  return results.every(Boolean);
+}
+
+// Only the idle monitor may reuse a successful check. Installation, rollback
+// and repair receipts always verify the bytes again, without this cache.
+export function createRepairVerifier({ now = Date.now, read = readFile, observe = watch } = {}) {
+  let watcher, identity, validUntil = 0, generation = 0, closed = false;
+  function invalidate() { validUntil = 0; generation++; }
+  function reset() {
+    invalidate();
+    watcher?.close();
+    watcher = identity = undefined;
+  }
+  return {
+    async check(directory, assets, stamp) {
+      const info = await stat(directory).catch(() => null);
+      if (!info?.isDirectory()) { reset(); return false; }
+      const key = JSON.stringify([directory, info.ino, info.mtimeMs, info.ctimeMs, stamp, assets]);
+      if (key !== identity) {
+        reset();
+        if (!closed) {
+          try {
+            watcher = observe(directory, { persistent: false }, invalidate);
+            watcher.on('error', reset);
+            identity = key;
+          } catch { reset(); } // Filesystems without watch support keep full checks.
+        }
+      }
+      if (watcher && now() < validUntil) return true;
+      const token = generation;
+      const ok = await verifyAssets(directory, assets, read);
+      if (ok && watcher && token === generation) validUntil = now() + 15 * 60_000;
+      return ok;
+    },
+    close() { closed = true; reset(); },
+  };
+}
+
+export async function probeRepair(stateDir, verifier) {
   const cache = await readJson(offlineCachePath(stateDir));
   if (!cache) return { phase: 'no-cache' };
   const index = join(cache.app, 'index.html');
@@ -37,16 +81,14 @@ export async function probeRepair(stateDir) {
 
   const stamp = digest(JSON.stringify([html, metadata]));
   if (version.revision && version.releaseId === cache.releaseId) {
-    const verified = await Promise.all(cache.assets.map(async ({ name, hash }) => {
-      const content = await readFile(join(cache.app, 'kimi-code-xtools', cache.revision, name)).catch(() => null);
-      return content && digest(content) === hash;
-    }));
+    const directory = join(cache.app, 'kimi-code-xtools', cache.revision);
+    const verified = verifier ? await verifier.check(directory, cache.assets, stamp) : await verifyAssets(directory, cache.assets);
     const generated = new Set([...html.matchAll(/\/assets\/kimi-code-xtools-[\w.-]+\.js/g)].map(([path]) => path));
     const compiled = await Promise.all([...generated].map(async (path) => {
       const file = await stat(join(cache.app, path.slice(1))).catch(() => null);
       return file?.isFile() && file.size > 0;
     }));
-    if (verified.every(Boolean) && compiled.every(Boolean)) return { phase: 'healthy' };
+    if (verified && compiled.every(Boolean)) return { phase: 'healthy' };
   }
   return { phase: 'needs-repair', cache, stamp };
 }

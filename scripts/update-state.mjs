@@ -44,12 +44,13 @@ export async function readJson(path) {
   }
 }
 
-export async function writeAtomic(path, value) {
+export async function writeAtomic(path, value, beforeReplace) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, value, { flag: 'wx', mode: 0o600 });
     for (let attempt = 0; ; attempt += 1) {
       try {
+        if (beforeReplace) await beforeReplace();
         await rename(temporary, path);
         return;
       } catch (error) {

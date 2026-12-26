@@ -37,7 +37,11 @@ export function uniqueReferencePath(name, searches) {
 export function installFileReferences(app, { scope, context, language }) {
   const document = app.ownerDocument;
   const links = new Map();
-  const seen = new WeakSet();
+  let transcript, session;
+  let discover = true;
+  let prune = false;
+  let owners = new WeakMap();
+  const pending = new Set();
   const status = document.createElement('span');
   status.className = 'xtools-file-reference-status';
   status.setAttribute('role', 'status');
@@ -91,21 +95,57 @@ export function installFileReferences(app, { scope, context, language }) {
     status.remove();
     for (const link of links.keys()) link.replaceWith(document.createTextNode(link.textContent));
     links.clear();
+    pending.clear();
   });
 
-  return function render() {
-    for (const link of links.keys()) if (!app.contains(link)) links.delete(link);
-    const transcript = app.querySelector('.chat-scroll');
-    const session = context()?.session;
-    if (!transcript || !session) return;
-    for (const instance of nativeInstances(app, 'Markdown', transcript)) {
+  // The runtime already observes the transcript. A streaming text mutation only
+  // dirties its owner. Discover new Vue instances on mount or structural changes.
+  function invalidate(record) {
+    const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+    if (record.removedNodes?.length) prune = true;
+    const md = target?.closest(approvedText);
+    const owner = md && owners.get(md);
+    if (!owner || owner.isUnmounted || owner.subTree.el !== md) discover = true;
+    else pending.add(owner);
+  }
+
+  function render() {
+    const root = app.querySelector('.chat-scroll');
+    const current = context()?.session;
+    if (root !== transcript || session !== current) {
+      transcript = root;
+      session = current;
+      owners = new WeakMap();
+      pending.clear();
+      discover = true;
+    }
+    if (discover || prune) {
+      for (const link of links.keys()) if (!app.contains(link)) links.delete(link);
+      prune = false;
+    }
+    if (discover) {
+      if (!transcript || !session) return;
+      discover = false;
+      for (const instance of nativeInstances(app, 'Markdown', transcript)) {
+        const md = instance.subTree.el;
+        if (!md?.matches?.(approvedText) || owners.get(md) === instance) continue;
+        owners.set(md, instance);
+        pending.add(instance);
+      }
+    }
+    for (const instance of pending) {
       const md = instance.subTree.el;
-      if (instance.props.streaming || typeof instance.props.openFile !== 'function' || !md?.matches?.(approvedText)) continue;
+      if (instance.isUnmounted || !md?.matches?.(approvedText) || !transcript.contains(md)) {
+        pending.delete(instance);
+        continue;
+      }
+      if (instance.props.streaming) continue;
+      pending.delete(instance);
+      if (typeof instance.props.openFile !== 'function') continue;
       const walker = document.createTreeWalker(md, 4);
       const nodes = [];
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (seen.has(node) || node.parentElement?.closest('a, button, pre, .md-file-link, svg, [role="status"]')) continue;
-        seen.add(node);
+        if (node.parentElement?.closest('a, button, pre, .md-file-link, svg, [role="status"]')) continue;
         if (node.data.includes(':')) nodes.push(node);
       }
       for (const node of nodes) {
@@ -130,5 +170,7 @@ export function installFileReferences(app, { scope, context, language }) {
         node.replaceWith(parts);
       }
     }
-  };
+  }
+  render.invalidate = invalidate;
+  return render;
 }

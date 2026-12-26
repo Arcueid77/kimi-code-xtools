@@ -18,6 +18,32 @@ async function exercise(manifest, boot) {
     const { createRemoteSidebar } = await import('/src/remote-sidebar.mjs');
     const native = await import('/assets/' + manifest.MenuItem.file);
     const app = document.querySelector('#app');
+    // Use the pinned client's actual ProseMirror schema and DOM serializer.
+    // Synthetic draft storage only, without a KAP session or a send button.
+    if (native.testSchema) {
+      const { matchesHandoffDraft } = await import('/src/cli-import-session.mjs');
+      const root = document.createElement('section');
+      const composer = document.createElement('div');
+      composer.className = 'composer';
+      root.append(composer);
+      app.append(root);
+      const file = { kind: 'file', attId: 'draft-id', fileId: 'uploaded-id', name: 'session-handoff.md' };
+      const doc = native.testSchema.nodeFromJSON({ type: 'doc', content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'First' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: '中间' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: 'Last' }, { type: 'attachment', attrs: file }] },
+      ] });
+      const editor = new native.testEditorView(composer, { state: native.testEditorState.create({ doc }) });
+      const stored = { version: 1, doc: doc.toJSON(), attachments: [{ ...file }], attachmentOrder: [file.attId] };
+      const fixture = { localStorage: { getItem: key => key === 'kimi-web.draft-snapshot.fixture' ? JSON.stringify(stored) : null } };
+      const valid = text => matchesHandoffDraft(fixture, 'fixture', { root, editor: editor.dom }, text, file);
+      const text = 'First\n中间\nLast';
+      if (!valid(text) || valid('First\nLast')) throw new Error('Native handoff document mismatch');
+      stored.attachments[0].fileId = 'substitution';
+      if (valid(text)) throw new Error('Accepted a different file with the same name');
+      editor.destroy();
+      root.remove();
+    }
     const ws = native.testWorkspaces();
     const sessions = native.testSessions();
     const hosts = native.testHosts();
@@ -132,6 +158,8 @@ async function exercise(manifest, boot) {
     const probeWindow = new Proxy(window, {
       get(target, key) {
         if (key === 'kimiDesktop') return desktopApi;
+        if (['clearTimeout', 'setTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame',
+          'getComputedStyle', 'addEventListener', 'removeEventListener'].includes(key)) return target[key].bind(target);
         if (key === 'location' && simulateDesktop) return { href: 'app://renderer/?kimi_origin=http://127.0.0.1' };
         return target[key];
       },
@@ -269,6 +297,9 @@ async function exercise(manifest, boot) {
           throw new Error('Missing native compact switch');
         }
         if (view === 'features') {
+          const preset = page.querySelector('.xtools-feature-actions select');
+          const labels = lang === 'zh' ? '推荐|本机增强|自定义' : 'Recommended|Local only|Custom';
+          if ([...preset.options].map(o => o.text).join('|') !== labels) throw new Error('Unexpected presets: ' + lang);
           const search = page.querySelector('.xtools-feature-search input');
           if (!search.placeholder || parseFloat(getComputedStyle(search).paddingInlineStart) < 32) throw new Error('Search icon overlap');
           search.value = 'chat.advisor';
@@ -280,6 +311,31 @@ async function exercise(manifest, boot) {
       }
     }
     runtime.workspacePage.dispose();
+
+    // Opt in with the real Quick start button. Only local history should start.
+    for (const [lang, label] of [['zh', '开启并搜索'], ['en', 'Enable and search']]) {
+      document.documentElement.lang = lang;
+      const clean = featurePreset();
+      for (const key in clean.features) clean.features[key] = 'off';
+      const start = createFeatureRuntime(probeWindow, app, { ...boot, nativeUi: manifest }, clean);
+      await start.nativeUi.load();
+      let saved;
+      start.control.save = async value => ({ settings: saved = value });
+      start.control.settings = async () => ({ settings: saved ?? clean });
+      start.workspacePage.show('overview');
+      await tick();
+      const enable = shell.querySelector('[data-guide="local-search"]');
+      if (enable?.textContent.trim() !== label || saved) throw new Error('Missing search opt-in: ' + lang);
+      enable.click();
+      await tick();
+      const input = shell.querySelector('[data-xtools-section="local-search"] input');
+      if (Object.values(saved?.features ?? {}).filter(mode => mode !== 'off').length !== 1 ||
+          !start.manager.active('chat.full-search') || !input?.getClientRects().length || document.activeElement !== input) {
+        throw new Error('Quick start did not enable and focus local search: ' + lang);
+      }
+      start.workspacePage.dispose();
+      await start.close();
+    }
     shell.remove();
 
     const { createScope } = await import('/src/feature-manager.mjs');
@@ -307,6 +363,50 @@ async function exercise(manifest, boot) {
     if (!searchBar.hidden || !document.activeElement.closest('.xtools-preview-trigger')) throw new Error('Diff focus restore');
     await findScope.dispose();
     preview.remove();
+    // Exercise the composer slot against the client stylesheet. No live session or model.
+    {
+      const { createTpsStrip, generationReadout } = await import('/src/tps-strip.mjs');
+      const metrics = createScope();
+      const dock = document.createElement('div');
+      dock.innerHTML = '<div class="sc-composer"><div class="composer"><div class="composer-card"></div></div></div>' +
+        '<div class="composer"><div class="composer-card"><div class="toolbar-right">' +
+        '<button class="ctx-group" aria-haspopup="dialog"></button></div></div><div class="composer-footer"></div></div>';
+      dock.style.cssText = 'position:fixed;left:10px;bottom:20px;width:720px';
+      app.append(dock);
+      const main = dock.lastElementChild;
+      const render = createTpsStrip(dock, metrics);
+      const sample = { tps: 50, streamMs: 2000, tokens: 100, firstTokenMs: 3500, cacheHitRate: 0 };
+      const meter = { history: () => [sample], live: () => undefined, running: () => false };
+      const update = lang => render({ ...generationReadout(meter, 'active', lang),
+        contextTokens: 27136, contextLimit: 1048576 }, lang);
+      update('zh');
+      update('zh');
+      const strip = main.querySelector('.composer-card + .xtools-tps');
+      if (!strip || !strip.nextElementSibling.matches('.composer-footer') || dock.querySelectorAll('.xtools-tps').length !== 1 ||
+          [...strip.querySelectorAll('[data-field]')].map(el => el.textContent).join('|') !== 'TTFT 3.5s|50 tok/s|26.5K|缓存命中 0%' ||
+          Math.abs(strip.getBoundingClientRect().left + strip.clientWidth / 2 - 370) > 1) throw new Error('Composer metric placement');
+      const pin = strip.querySelector('[data-icon="time"]');
+      const tooltip = strip.querySelector('[role="tooltip"]');
+      pin.focus();
+      pin.click();
+      if (getComputedStyle(tooltip).visibility !== 'visible' || !tooltip.textContent.includes('50 TPS')) throw new Error('TPS detail');
+      pin.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      if (getComputedStyle(tooltip).visibility !== 'hidden') throw new Error('TPS dismiss');
+      let opens = 0;
+      main.querySelector('.ctx-group').onclick = () => opens++;
+      strip.querySelector('[data-icon="database"]').click();
+      if (opens !== 1) throw new Error('Native context inspector');
+      main.firstElementChild.replaceWith(main.firstElementChild.cloneNode(false));
+      dock.style.width = '254px';
+      update('en');
+      if (main.querySelector('.composer-card + .xtools-tps') !== strip || !strip.querySelector('[data-icon="database"]').disabled ||
+          !strip.textContent.includes('Cache hit 0%')) throw new Error('Native ring fallback or metric localization');
+      if (strip.scrollWidth > main.clientWidth + 1) throw new Error('Narrow metrics ' +
+        [strip.scrollWidth, strip.clientWidth, main.clientWidth, tooltip.clientWidth].join('/'));
+      await metrics.dispose();
+      if (dock.querySelector('.xtools-tps')) throw new Error('Residual TPS strip');
+      dock.remove();
+    }
     // Recreate the feature manager on the same document and Pinia instance.
     for (const instance of [runtime, null]) {
       const active = instance ?? createFeatureRuntime(window, app, { ...boot, nativeUi: manifest }, settings);
@@ -899,7 +999,7 @@ async function exercise(manifest, boot) {
         controls.panelVisible.value ||
         savedFetch !== transport.fetch) throw new Error('Residual advisor UI or hook');
     result.textContent = 'passed';
-  } catch (error) { result.textContent = error.message; }
+  } catch (error) { result.textContent = error.stack || error.message; }
 }
 
 export async function verifyBrowser(directory, resources, contract) {
@@ -935,6 +1035,13 @@ export async function verifyBrowser(directory, resources, contract) {
     store('sessions')[1] + ' as testSessions', store('hosts')[1] + ' as testHosts', reduce + ' as testReduce'];
   const init = /let ([\w$]+)=null;function ([\w$]+)\(e\)\{\1=e\}function [\w$]+\(\)\{if\(\1===null\)throw new Error\("\[@moonshot-ai\/app-client\] client api not initialized/.exec(source);
   if (init) exports.push(init[2] + ' as testInit');
+  if (contract.version === '1.8.0') {
+    const schema = /const ([\w$]+)=new [\w$]+\(\{nodes:\{doc:\{content:"block\+"},paragraph:/.exec(source);
+    const editorState = /class ([\w$]+)\{constructor\(\w+\)\{this.config=\w+\}get schema\(\)\{return this.config.schema\}get plugins/.exec(source);
+    const editorView = /class ([\w$]+)\{constructor\(\w+,\w+\)\{this._root=null,this.focused=!1,this.trackWrites=null/.exec(source);
+    if (!schema || !editorState || !editorView) throw new Error('Desktop editor fixture needs review');
+    exports.push(schema[1] + ' as testSchema', editorState[1] + ' as testEditorState', editorView[1] + ' as testEditorView');
+  }
   const server = createServer((req, res) => {
     const path = req.url.split('?')[0];
     if (path === '/') {
