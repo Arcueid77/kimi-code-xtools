@@ -22,6 +22,8 @@ export const featureDefinitions = [
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.draft-files', title: ['草稿浏览文件', 'Browse files before sending'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true,
     description: ['在新会话输入框旁浏览所选项目。仅预览 128 KiB 以内的 UTF-8 文件。', 'Browse the selected project from a new chat. Preview UTF-8 files up to 128 KiB.'] },
+  { id: 'chat.env-templates', title: ['显示环境变量模板', 'Show environment templates'], risk: 'low', restartPolicy: 'hot', dependencies: ['chat.draft-files'], added: true,
+    description: ['只在草稿文件浏览器显示 .env 示例模板。预览会遮盖疑似密钥。', 'Show .env templates only in the draft browser. Mask potential secrets in previews.'] },
   { id: 'chat.file-references', title: ['文件名行号跳转', 'File name and line links'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.preview-tools', title: ['文件预览增强', 'File preview tools'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.history-images', title: ['历史图片按需加载', 'On-demand history images'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },

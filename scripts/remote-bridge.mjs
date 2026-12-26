@@ -285,7 +285,9 @@ export async function startRemoteBridge({
     const workspace = projects?.items?.find(item => item.id === input?.workspace_id && !item.host_id);
     if (!workspace || !input.workspace_id || !projectKey(workspace.root) ||
         projectKey(workspace.root) !== projectKey(input.root)) throw new RemoteError('invalid-directory', 403);
-    const data = await accessProjectFiles(kap, workspace.root, input, signal);
+    const templates = input.templates === true && allowed('chat.env-templates');
+    const data = await accessProjectFiles(kap, workspace.root, { ...input, templates }, signal);
+    if (templates && !allowed('chat.env-templates')) throw new RemoteError('feature-disabled', 403);
     check();
     return data;
   }

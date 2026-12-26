@@ -4,11 +4,18 @@ import { redactSecrets } from './secret-redaction.mjs';
 export const previewLimit = 128 * 1024;
 const denied = () => Object.assign(new Error('unsafe-project-file'), { status: 403, kind: 'unsafe-project-file' });
 
-export function projectFilePath(root, path) {
+export function envTemplate(name) {
+  return typeof name === 'string' && /^\.env(?:\.[^/\\]+)?\.(?:example|sample|template|dist)$/i.test(name) &&
+    !/[\x00-\x1f\x7f:]/.test(name);
+}
+
+export function projectFilePath(root, path, templates = false) {
   if (typeof path !== 'string' || !path || path.includes('\\') || path.length > 4096) return;
   let result = projectPath(root);
-  for (const name of path.split('/')) {
-    if (!result || name.startsWith('.') || name.includes(':')) return;
+  const parts = path.split('/');
+  for (const [i, name] of parts.entries()) {
+    if (!result || name.includes(':') ||
+        (name.startsWith('.') && !(templates && i === parts.length - 1 && envTemplate(name)))) return;
     result = projectFolder(result, name);
   }
   return result;
@@ -35,22 +42,23 @@ async function readText(response, size) {
 
 // Only follow a chain of exact, ordinary directory entries. Directory listings
 // report paths relative to workspace, including for nested directories.
-export async function accessProjectFiles(kap, root, { action, path = '' }, signal) {
+export async function accessProjectFiles(kap, root, { action, path = '', templates = false }, signal) {
   const workspace = projectPath(root);
-  const absolute = path === '' ? workspace : projectFilePath(workspace, path);
+  const absolute = path === '' ? workspace : projectFilePath(workspace, path, templates && action === 'read');
   if (!workspace || !absolute || !['list', 'read'].includes(action) || (action === 'read' && !path)) throw denied();
   const parts = path ? path.split('/') : [];
   if (parts.length > 40) throw denied();
   async function list(parent) {
     signal.throwIfAborted();
     const page = await kap('/workspace/fs:list', { signal, body: {
-      workspace, path: parent || '.', depth: 1, show_hidden: false, allow_external_symlinks: false,
+      workspace, path: parent || '.', depth: 1, show_hidden: templates, allow_external_symlinks: false,
     } });
     if (!Array.isArray(page?.items)) throw denied();
     const items = [];
     for (const item of page.items) {
       if (!['directory', 'file'].includes(item?.kind) || typeof item.name !== 'string' || item.name.includes('/') ||
-          item.path !== (parent ? parent + '/' : '') + item.name || !projectFilePath(workspace, item.path)) continue;
+          item.path !== (parent ? parent + '/' : '') + item.name ||
+          !projectFilePath(workspace, item.path, templates && item.kind === 'file')) continue;
       const { name, path, kind, size, etag } = item;
       items.push({ name, path, kind, size, etag });
     }

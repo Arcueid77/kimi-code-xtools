@@ -1192,9 +1192,14 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         ? storeProbe('kimi.workspaces', [], 'native-workspaces') : { state: 'unsupported', reason: 'missing-local-kap' },
       start({ scope }) {
         draw(scope, 'draft-files', installDraftFiles(window, app, { scope, language, kap, remote, context: selectedDraftProject,
+          templates: () => manager.active('chat.env-templates'),
           inDraft: () => !workspacePage.isOpen && !activeSession() && !sessionIdAtPath(window.location.pathname),
         }), ['kimi.sessions', 'kimi.workspaces', 'kimi.hosts']);
       },
+    },
+    'chat.env-templates': {
+      probe: () => ({ state: 'supported', reason: 'capabilities-available', evidence: 'draft-file-filter' }),
+      start() {},
     },
     'chat.file-references': {
       probe() {
