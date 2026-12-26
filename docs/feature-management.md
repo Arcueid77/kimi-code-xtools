@@ -12,6 +12,7 @@
 | `metrics.requests` | 无 | 自动 | 热切换 | 停止请求与发送结果采集、隐藏请求页 |
 | `metrics.quota` | 原生账号状态 | 自动 | 热切换 | 停止概览和提醒轮询，取消读取并清空额度快照 |
 | `metrics.insights` | `metrics.requests`，本机上下文接口按能力 | 自动 | 热切换，低风险 | 取消读取与定时器，清空当前界面样本 |
+| `metrics.duplicate-projects` | 原生工作区列表 | 自动 | 热切换，只读 | 清除概览与诊断中的重复路径提示 |
 | `metrics.devices` | `metrics.insights` | 关闭 | 热切换，低风险 | 隐藏本地已观察的设备汇总 |
 | `chat.standalone` | 无 | 开启 | 热切换 | 移除菜单与状态提示、取消导航、还原自己修改的分组标题 |
 | `chat.session-tools` | 原生会话状态 | 自动 | 热切换 | 取消查询、导出、书签导航和提示，移除轮次收藏按钮 |

@@ -10,6 +10,8 @@ export const featureDefinitions = [
   { id: 'metrics.requests', title: ['请求记录', 'Request history'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'metrics.quota', title: ['账号额度与提醒', 'Account quota and reminders'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'metrics.insights', title: ['诊断与用量分析', 'Diagnostics and usage insights'], risk: 'low', restartPolicy: 'hot', dependencies: ['metrics.requests'], added: true },
+  { id: 'metrics.duplicate-projects', title: ['重复项目诊断', 'Duplicate project diagnostics'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true,
+    description: ['在概览和诊断中按主机列出路径重复的项目，不修改记录。', 'Show matching project paths per host in Overview and Diagnostics. Read-only.'] },
   { id: 'metrics.devices', title: ['已观察的多设备统计', 'Observed usage by device'], risk: 'low', restartPolicy: 'hot', dependencies: ['metrics.insights'], optIn: true, added: true },
   { id: 'chat.standalone', title: ['无项目会话', 'Standalone chats'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.session-tools', title: ['会话工具与书签', 'Conversation tools and bookmarks'], risk: 'low', restartPolicy: 'hot', dependencies: [] },

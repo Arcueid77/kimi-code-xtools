@@ -1,6 +1,6 @@
 import { createTpsMeter, observeKapSocket } from './tps.mjs';
 import { generationReadout, createTpsStrip } from './tps-strip.mjs';
-import { openStandaloneSession, syncStandaloneNames, workspaceActionProbe, workspaceLoader, workspacePresentation } from './workspace.mjs';
+import { duplicateWorkspaces, openStandaloneSession, syncStandaloneNames, workspaceActionProbe, workspaceLoader, workspacePresentation } from './workspace.mjs';
 import { createRemoteAdapter } from './remote-adapter.mjs';
 import { createRemoteSidebar } from './remote-sidebar.mjs';
 import { installCrossDeviceSearch } from './cross-device-search.mjs';
@@ -499,6 +499,13 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     overview: () => ({ ...readout(), opening, failed: lastError, tpsVisible: manager.active('metrics.generation'),
       wideReading: manager.active('chat.reading-width') }),
     activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, localSearch, bookmarks, quotaCard,
+    duplicateProjects() {
+      const workspaces = store('kimi.workspaces');
+      return duplicateWorkspaces(workspaces?.workspaces ?? [], workspaceView(workspaces).items).map(group => {
+        const host = group.host && store('kimi.hosts')?.hostFor?.(group.host);
+        return { ...group, host: host?.name || host?.host || group.host };
+      });
+    },
     insights: diagnostics, workflowPage, configRepair, openSession: remote.openSession,
     revision: boot.revision, runtimeMode: boot.runtime,
     updateWaiting: () => updateWaiting, reloadNow: () => reload?.reloadNow(),
@@ -1057,6 +1064,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       probe: () => kapOrigin(window) ? storeProbe('kimi.sessions', [], 'native-session-history') :
         { state: 'degraded', reason: 'missing-local-kap' },
       start: ({ scope }) => diagnostics.start(scope),
+    },
+    'metrics.duplicate-projects': {
+      probe: () => storeProbe('kimi.workspaces', [], 'native-workspaces'),
+      start({ scope }) { scope.subscribe(store('kimi.workspaces'), schedule); },
     },
     'metrics.devices': {
       probe: () => ({ state: 'supported', reason: 'capabilities-available', evidence: 'observed-request-history' }),

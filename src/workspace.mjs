@@ -47,9 +47,29 @@ export function workspaceLoader(store, nativeUi) {
   };
 }
 
-function pathKey(path) {
-  const normalized = path.replaceAll('\\', '/').replace(/\/+$/, '');
-  return /^([a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
+export function pathKey(path) {
+  if (/^(?:[a-z]:|[\\/]{2})/i.test(path)) {
+    return path.replaceAll('\\', '/').replace(/([^/])\/+/g, '$1/').replace(/\/+$/, '').toLowerCase();
+  }
+  return path.replace(/\/+/g, '/').replace(/\/$/, '') || (path.startsWith('/') ? '/' : '');
+}
+
+export function duplicateWorkspaces(registered, visible = []) {
+  const groups = new Map();
+  // The native projection adds implicit workspaces and corrects stale counts.
+  for (const item of [...registered, ...visible]) {
+    if (!item?.id || typeof item.root !== 'string' || !/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(item.root)) continue;
+    const origin = remoteIdOrigin(item.id);
+    const host = origin?.host ?? item.hostId ?? null;
+    if (origin && item.hostId && item.hostId !== host) continue;
+    const key = JSON.stringify([host, pathKey(item.root)]);
+    if (!groups.has(key)) groups.set(key, { host, root: item.root, records: new Map() });
+    const records = groups.get(key).records;
+    const id = origin?.id ?? item.id;
+    const count = item.sessionCount;
+    records.set(id, Number.isSafeInteger(count) && count >= 0 ? count : records.get(id) ?? null);
+  }
+  return [...groups.values()].filter(group => group.records.size > 1);
 }
 
 export function standaloneRoot(home) {

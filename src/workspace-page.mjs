@@ -174,7 +174,7 @@ export function quickStartDestination(key, active, hosts = []) {
 
 export function createWorkspacePage({ app, language, languageMode, setLanguageMode, nativeUi, remote, manager, overview,
   activeSession, exportConversation, attention, requestPage, sessionTools, cliImportPage, localSearch, bookmarks, quotaCard, insights,
-  workflowPage, configRepair, revision, runtimeMode,
+  workflowPage, configRepair, duplicateProjects, revision, runtimeMode,
   updateWaiting = () => false, reloadNow, openSession, openStandalone, toggleTps, toggleWideReading,
   exportPreferences, previewPreferences, onChange, features }) {
   const build = revision?.slice(0, 8);
@@ -218,6 +218,33 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
 
   function setText(node, value) {
     if (node.textContent !== value) node.textContent = value;
+  }
+
+  function renderDuplicates(locale, enabled) {
+    const zh = locale === 'zh';
+    const rows = enabled && (current === 'overview' || current === 'diagnostics') ? duplicateProjects?.() : [];
+    for (const panel of page.querySelectorAll('[data-duplicates]')) {
+      panel.hidden = panel.parentElement.dataset.xtoolsSection !== current || !rows?.length;
+      if (panel.hidden) {
+        if (panel.childElementCount) panel.replaceChildren();
+        continue;
+      }
+      const lines = rows.map(({ host, root, records }) => [
+        (host || (zh ? '本机' : 'Local')) + ' · ' + root,
+        ...Array.from(records, ([id, count]) => 'ID ' + id + ' · ' +
+          (count === null ? (zh ? '会话数未知' : 'Count unknown') : zh ? count + ' 个会话' : 'Sessions: ' + count)),
+      ].join('\n'));
+      lines.unshift(zh ? '同一主机有多个项目指向相同路径。请保留有会话的条目。' :
+        'Multiple projects on the same host share a path. Keep entries that contain sessions.');
+      lines.unshift(zh ? '重复项目' : 'Duplicate projects');
+      if (panel.textContent === lines.join('')) continue;
+      panel.replaceChildren(...lines.map((text, i) => {
+        const part = document.createElement(i ? 'p' : 'h4');
+        part.style.whiteSpace = 'pre-line';
+        part.textContent = text;
+        return part;
+      }));
+    }
   }
 
   function select(key, focus = false) {
@@ -281,6 +308,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
           <div class="xtools-workspace-content">
             <section data-xtools-section="overview" aria-labelledby="xtools-overview-title">
               <h2 id="xtools-overview-title" data-copy="overview"></h2>
+              <section class="xtools-insight-panel" data-duplicates hidden></section>
               <details class="xtools-quick-start">
                 <summary data-copy="guide"></summary>
                 <div class="xtools-workspace-group">
@@ -346,6 +374,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
             </section>
             <section data-xtools-section="diagnostics" aria-labelledby="xtools-diagnostics-title" hidden>
               <h2 id="xtools-diagnostics-title" data-copy="diagnostics"></h2>
+              <section class="xtools-insight-panel" data-duplicates hidden></section>
             </section>
             <section data-xtools-section="settings" aria-labelledby="xtools-settings-title" hidden>
               <h2 id="xtools-settings-title" data-copy="settings"></h2>
@@ -1034,6 +1063,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
         for (const element of page.querySelectorAll('[data-copy]')) setText(element, copy[element.dataset.copy]);
       }
       paintControls(copy);
+      renderDuplicates(locale, features?.active('metrics.duplicate-projects'));
       for (const section of page.querySelectorAll('[data-xtools-section]')) section.hidden = section.dataset.xtoolsSection !== current;
       if (current === 'overview') {
         const { badge, detail, firstToken, firstTokenLabel, cacheHit, failed, history } = overview();
