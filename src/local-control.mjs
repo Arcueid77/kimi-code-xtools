@@ -149,6 +149,7 @@ export function createControlClient(window, fetch, legacy, portable = false) {
     sessionTiming: (request, signal) => query('/session-timing?' + new URLSearchParams(request), undefined, false, signal, 3_000),
     listCliSessions: (filters, signal) => query('/cli-import/sessions?' + new URLSearchParams(filters), undefined, false, signal, 24_000),
     prepareCliImport: (selection, signal) => query('/cli-import/prepare', selection, false, signal, 24_000),
+    orphanSessions: (selection, signal) => query('/cli-import/orphans', selection, false, signal, 24_000),
     openEditor: (input, signal) => query('/workflow/editor', input, false, signal),
     workflowStatus: (signal) => query('/workflow/status', undefined, false, signal),
     appearance: (kind, signal) => query('/workflow/' + kind, undefined, false, signal),

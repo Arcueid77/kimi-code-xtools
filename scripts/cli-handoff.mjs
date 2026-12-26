@@ -126,7 +126,7 @@ export async function handoff(entry, adapter, options) {
   const omissions = new Set();
   if (entry.truncated) omissions.add('source');
   const turns = [];
-  let previous, turn;
+  let previous, turn, userTurns = 0;
   for await (const row of entry.read()) {
     signal?.throwIfAborted();
     if (!row) { omissions.add('source'); continue; }
@@ -134,6 +134,7 @@ export async function handoff(entry, adapter, options) {
     const tally = new Map();
     const message = messages(row, adapter, includeThinking, tally);
     if (message && previous?.role === message.role && previous.text === message.text && previous.fallback !== message.fallback) continue;
+    if (message?.role === 'user') userTurns++;
     if (message && (!turn || message.role === 'user')) {
       turn = newTurn();
       turns.push(turn);
@@ -184,6 +185,7 @@ export async function handoff(entry, adapter, options) {
   const text = summary + (truncated ? '\n' + copy.skipped : '') + '\n\n' + blocks.join('\n\n');
   const recommendedMode = text.length > maxDraftChars ? 'attachment' : 'draft';
   return { ...session, text, chars: text.length, bytes: Buffer.byteLength(text), includedTurns: turns.length,
+    ...(session.orphanWorkspace ? { turns: userTurns, estimated: false } : {}),
     truncated, omissions: [...omissions], recommendedMode, mode: mode === 'auto' ? recommendedMode : mode,
     redactedCount: [...redactions.values()].reduce((total, count) => total + count, 0), redactedKinds: [...redactions.keys()].sort() };
 }

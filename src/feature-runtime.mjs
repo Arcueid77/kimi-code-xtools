@@ -445,7 +445,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     });
   }
   const cliImportPage = createCliImportPage(window, {
-    language, nativeUi, control,
+    language, nativeUi, control, kap, workspaceView,
     targets: remote.importTargets,
     download: (text, name) => download([text], 'text/markdown;charset=utf-8', name),
     openSession(id) { workspacePage.close(); remote.openSession(id); },
@@ -1112,6 +1112,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         cliImportPage.enable(scope.signal);
         scope.own(() => cliImportPage.disable());
       },
+    },
+    'chat.orphan-sessions': {
+      probe: () => storeProbe('kimi.workspaces', [], 'native-workspaces'),
+      start({ scope }) { cliImportPage.enableOrphans(scope); },
     },
     'chat.project-handoff': {
       probe: () => kapOrigin(window) && window.HTMLDialogElement?.prototype?.showModal

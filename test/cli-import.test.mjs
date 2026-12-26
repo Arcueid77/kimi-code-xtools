@@ -571,6 +571,40 @@ test('OpenClaw, Oh My Pi, Grok, Qoder, Cowork and Antigravity use only their own
   }
 });
 
+test('orphan scan compares project IDs before limiting, revalidates previews and never changes the originals', async context => {
+  const { home, write } = await fixtures(context);
+  const record = content => ({ type: 'agent.message.appended', message: { message: { role: 'user', content } } });
+  const originals = [];
+  for (const workspace of ['removed.1', 'visible', 'archived', 'wrong-id', 'child']) {
+    const dir = ['.kimi-code', 'sessions', workspace, 'same-id'];
+    originals.push(await write([...dir, 'state.json'], [{ id: workspace === 'wrong-id' ? 'different' : 'same-id',
+      cwd: home, title: 'TOKEN=privatevalue123', archived: workspace === 'archived', custom: { session_kind: workspace } }]));
+    originals.push(await write([...dir, 'agents', 'main', 'wire.jsonl'], [
+      record(workspace + ' PASSWORD=privatevalue123'), record('Second question'),
+    ]));
+  }
+  await write(['.kimi-code', 'sessions', 'index.jsonl'], [{}]);
+  await write(['.kimi', 'sessions', 'old', 'legacy', 'context.jsonl'], [{ role: 'user', content: 'legacy' }]);
+  const read = () => Promise.all(originals.map(file => readFile(file)));
+  const before = await read();
+  const importer = createCliImport({ home });
+  const visibleIds = ['visible'];
+  const { sessions } = await importer.orphans({ visibleIds });
+  assert.deepEqual(sessions.map(s => [s.orphanWorkspace, s.sessionId, s.cwd, s.turns]), [['removed.1', 'same-id', home, 2]]);
+  assert.doesNotMatch(JSON.stringify(sessions), /privatevalue/);
+  const selection = { visibleIds, orphanWorkspace: 'removed.1', sessionId: 'same-id' };
+  const preview = await importer.orphans(selection);
+  assert.match(preview.text, /removed\.1.*REDACTED/);
+  assert.doesNotMatch(preview.text, /privatevalue|visible/);
+  const limited = await importer.orphans({ ...selection, maxRecentTurns: 1 });
+  assert.equal(limited.turns, 2);
+  assert.equal(limited.includedTurns, 1);
+  await assert.rejects(importer.orphans({ ...selection, visibleIds: ['removed.1'] }), /not-found/);
+  await assert.rejects(importer.orphans({ ...selection, orphanWorkspace: '../visible' }), /not-found/);
+  await assert.rejects(importer.orphans({}), /invalid/);
+  assert.deepEqual(await read(), before);
+});
+
 test('modern Kimi and Gemini logs replay committed active history without stale generations', async (context) => {
   const { home, write } = await fixtures(context);
   const project = ['.kimi-code', 'sessions', 'workspace'];
@@ -696,6 +730,9 @@ test('CLI import routes are authenticated and independent of Remote Control', as
     assert.equal(prepared.status, 200);
     assert.match((await prepared.json()).text, /Local fixture/);
     assert.equal((await post('/cli-import/prepare', { source: 'claude', sessionId: '../../other' })).status, 400);
+    assert.equal((await post('/cli-import/orphans', { visibleIds: [] })).status, 403);
+    assert.equal((await post('/features', setFeatureMode(settings, 'chat.orphan-sessions', 'on'))).status, 200);
+    assert.deepEqual(await (await post('/cli-import/orphans', { visibleIds: [] })).json(), { sessions: [] });
     assert.equal((await post('/features', setFeatureMode(settings, 'chat.cli-import', 'off'))).status, 200);
     assert.equal((await fetch(url + '/cli-import/sessions', { headers })).status, 403);
   } finally {

@@ -175,6 +175,11 @@ export async function startControlHost({
           if (url.pathname === '/cli-import/sessions' && req.method === 'GET') {
             return json(res, 200, await importer.list(Object.fromEntries(url.searchParams), signal));
           }
+          if (url.pathname === '/cli-import/orphans' && req.method === 'POST') {
+            if (!workflowEnabled('chat.orphan-sessions')) return json(res, 403, { error: 'feature-disabled' });
+            const input = JSON.parse((await bodyOf(req, 128 * 1024)).toString());
+            return json(res, 200, await importer.orphans(input, signal));
+          }
           if (url.pathname === '/cli-import/prepare' && req.method === 'POST') {
             const input = JSON.parse((await bodyOf(req, 8192)).toString());
             return json(res, 200, await importer.prepare(input, signal));

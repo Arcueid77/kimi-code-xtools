@@ -1,8 +1,13 @@
 import { handoffFileName } from './cli-import-session.mjs';
 import { cliSources, cliSourceCount } from './cli-sources.mjs';
+import { pathKey } from './workspace.mjs';
+import { remoteIdOrigin } from './remote-identity.mjs';
 
 const labels = {
   zh: {
+    orphan: '已隐藏或孤立的本地会话', orphanCreate: '交接为本地草稿', unknownTurns: '预览时统计轮次',
+    orphanHint: '仅列出本机项目列表中已没有原 ID 的主会话。原记录只读，不恢复索引，不会自动发送。',
+    orphanTarget: '请先打开当前或同路径的本地项目，再重新查找。', changed: '项目列表已变化，请重新查找。',
     title: '导入会话', source: '来源', all: '全部来源（' + cliSourceCount + '）', query: '搜索标题、摘要或路径', cwd: '筛选原目录',
     kimi: 'Kimi Code / Kimi CLI', cline: 'Cline（本地任务）', vibe: 'Mistral Vibe（历史日志）',
     kimiHint: '支持本机主会话与旧版 CLI 记录。交接会新建会话，原记录保持不变。',
@@ -43,6 +48,9 @@ const labels = {
     stats: (data, mode) => data.chars.toLocaleString() + ' 字符 · ' + data.bytes.toLocaleString() + ' 字节 · ' + mode,
   },
   en: {
+    orphan: 'Hidden or orphaned local sessions', orphanCreate: 'Hand off as a local draft', unknownTurns: 'Turns counted on preview',
+    orphanHint: 'Local main sessions whose original project ID is missing. No index changes or automatic sends.',
+    orphanTarget: 'Open a local project or register the original folder, then search again.', changed: 'Projects changed. Search again.',
     title: 'Import sessions', source: 'Source', all: 'All sources (' + cliSourceCount + ')', query: 'Search titles, summaries or paths', cwd: 'Filter by original directory',
     kimi: 'Kimi Code / Kimi CLI', cline: 'Cline (local tasks)', vibe: 'Mistral Vibe (legacy logs)',
     kimiHint: 'Includes local main sessions and legacy CLI history. A handoff creates a new session and keeps the original intact.',
@@ -95,7 +103,15 @@ export function setImportOptions(control, options, value) {
   control.value = value;
 }
 
-export function createCliImportPage(window, { language, nativeUi, control, createSession, openSession, download, targets = () => [] }) {
+export function orphanTargets(entry, view, registered) {
+  const original = entry?.cwd && !entry.cwd.includes('[REDACTED:') && pathKey(entry.cwd);
+  const local = new Map(registered.filter(item => item.host_id == null && item.root).map(item => [item.id, item.root]));
+  return view.items.filter(item => item.hostId == null && !remoteIdOrigin(item.id) && item.root &&
+    local.has(item.id) && pathKey(item.root) === pathKey(local.get(item.id)) &&
+    (item.id === view.activeId || (original && pathKey(item.root) === original)));
+}
+
+export function createCliImportPage(window, { language, nativeUi, control, createSession, openSession, download, targets = () => [], workspaceView, kap }) {
   const document = window.document;
   const root = document.createElement('section');
   root.dataset.xtoolsSection = 'cli-import';
@@ -106,6 +122,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     '<p class="xtools-workspace-note" data-label="guide"></p>' +
     '<form class="xtools-cli-filters">' +
       '<label><span data-label="source"></span><select data-field="source"><option value="all" data-label="all"></option>' +
+        '<option value="orphan" data-label="orphan" hidden disabled></option>' +
         Object.entries(cliSources).map(([id, name]) => '<option value="' + id + '"' +
           (Object.hasOwn(labels.en, id) ? ' data-label="' + id + '"' : '') + '>' + name + '</option>').join('') + '</select></label>' +
       '<label><span data-label="query"></span><input data-field="query" type="search" maxlength="240"></label>' +
@@ -175,6 +192,21 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   let scopeSignal, current, prepared, created, pending, list = [], rendered, renderedLocale, status, searched = false;
   let listTop = 0, pageTop = 0;
   let host = '', project = '', labelForHost = '', renderedTargets, renderedProjects;
+  let orphansEnabled = false, registered = [];
+  async function registry(signal, entry) {
+    const response = await kap('/workspaces', { signal });
+    signal.throwIfAborted();
+    if (!orphansEnabled || !Array.isArray(response?.items) || response.items.some(item => !item?.id)) throw new Error('invalid-registry');
+    const view = workspaceView();
+    const ids = new Set([...response.items, ...view.items].filter(item => !remoteIdOrigin(item.id)).map(item => item.id));
+    if (entry && ids.has(entry.orphanWorkspace)) throw new Error('project-changed');
+    registered = response.items;
+    return [...ids];
+  }
+
+  function destinations() {
+    return current?.orphanWorkspace && orphansEnabled ? orphanTargets(current, workspaceView(), registered) : [];
+  }
 
   function resetPreview() {
     prepared = created = undefined;
@@ -186,6 +218,8 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     field('directory').value = entry?.cwd && !entry.cwd.includes('[REDACTED:') ? entry.cwd : '';
     field('standalone').checked = false;
     host = project = labelForHost = '';
+    const choices = destinations();
+    if (choices.length === 1) project = choices[0].id;
     resetPreview();
     status = undefined;
     render();
@@ -224,6 +258,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       if (scopeSignal === owner && !owner.aborted && !operation.signal.aborted) {
         status = {
           'cli-session-not-found': 'missing', 'empty-cli-session': 'noContent',
+          'project-changed': 'changed', 'import-project-unavailable': 'changed',
           'invalid-import-directory': 'invalidDirectory', 'import-session-create-failed': 'createFailed',
           'remote-import-unavailable': 'remoteUnavailable', 'remote-import-project': 'remoteProject',
           'remote-import-directory': 'remoteDirectory', 'remote-import-create': 'remoteCreate',
@@ -236,9 +271,12 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
 
   function search() {
     void run('loading', async (signal) => {
-      const result = await control.listCliSessions({
+      const filters = {
         source: field('source').value, query: field('query').value.trim(), cwd: field('cwd').value.trim(), limit: 40,
-      }, signal);
+      };
+      const result = filters.source === 'orphan'
+        ? await control.orphanSessions({ ...filters, visibleIds: await registry(signal) }, signal)
+        : await control.listCliSessions(filters, signal);
       signal.throwIfAborted();
       list = Array.isArray(result?.sessions) ? result.sessions : [];
       searched = true;
@@ -252,13 +290,21 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     if (pending || !current || !field('turns').reportValidity()) return;
     resetPreview();
     void run('preparing', async (signal) => {
-      const result = await control.prepareCliImport({
+      const input = {
         source: current.source, sessionId: current.sessionId, maxRecentTurns: Number(field('turns').value),
         includeToolsSummary: field('tools').checked, includeFilePaths: field('files').checked, includeThinking: field('thinking').checked,
         mode: 'auto', language: language(),
-      }, signal);
+      };
+      const result = current.orphanWorkspace
+        ? await control.orphanSessions({ ...input, orphanWorkspace: current.orphanWorkspace, visibleIds: await registry(signal, current) }, signal)
+        : await control.prepareCliImport(input, signal);
       signal.throwIfAborted();
       if (!result?.text || !['draft', 'attachment'].includes(result.mode)) throw new Error('invalid-cli-import');
+      if (current.orphanWorkspace && Number.isSafeInteger(result.turns)) {
+        current.turns = result.turns;
+        current.estimated = false;
+        rendered = undefined;
+      }
       prepared = result;
       status = undefined;
     }).then(() => { if (prepared && !root.hidden) preview.focus(); });
@@ -271,6 +317,21 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
 
   function create() {
     if (!prepared) return;
+    if (current?.orphanWorkspace) {
+      const choice = destinations().find(item => item.id === project);
+      if (!choice || host) return;
+      const { id, root } = choice;
+      void run('opening', async signal => {
+        await registry(signal, current);
+        if (!destinations().some(item => item.id === id && item.root === root)) throw new Error('project-changed');
+        const result = await createSession({ prepared: { ...prepared, mode: deliveryMode() }, directory: root,
+          workspace: id, sourceId: current.sessionId, sendImmediately: false, signal });
+        signal.throwIfAborted();
+        created = result.id;
+        status = result.status === 'draft' ? 'drafted' : result.status;
+      });
+      return;
+    }
     const directory = field('directory').value.trim();
     const standalone = host ? project === noProject : field('standalone').checked;
     if (!host && !directory && !standalone) { status = 'invalidDirectory'; field('directory').focus(); render(); return; }
@@ -317,6 +378,23 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   }
 
   function renderTarget(words) {
+    const orphan = Boolean(current?.orphanWorkspace);
+    field('send').closest('label').hidden = el('#xtools-cli-send-hint').hidden = orphan;
+    if (orphan) {
+      field('send').checked = false;
+      el('[data-host-choice]').hidden = el('[data-connect-host]').hidden = true;
+      for (const node of root.querySelectorAll('[data-local-choice]')) node.hidden = true;
+      field('mode').closest('label').hidden = el('[data-project-choice]').hidden = false;
+      const local = destinations().map(({ id, root }) => ({ id, name: root + ' · ' + id }));
+      const options = [{ id: '', name: words.selectProject }, ...local];
+      if (renderedProjects !== JSON.stringify(options)) {
+        renderedProjects = JSON.stringify(options);
+        setImportOptions(field('project'), options, project);
+      } else field('project').value = project;
+      el('[data-target-note]').hidden = Boolean(local.length);
+      el('[data-target-note]').textContent = words.orphanTarget;
+      return !local.some(item => item.id === project);
+    }
     const choices = targets();
     const target = choices.find((item) => item.id === host);
     const hostChoices = [{ id: '', name: words.local }, ...choices.map(({ id, name }) => ({ id, name }))];
@@ -349,7 +427,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     search: [() => {}, (value) => value.search],
     back: [backToList, (value) => value.back],
     prepare: [prepare, (value) => value.prepare],
-    create: [create, (value) => field('send').checked ? value.sendNow : value.create],
+    create: [create, (value) => current?.orphanWorkspace ? value.orphanCreate : field('send').checked ? value.sendNow : value.create],
     copy: [async () => {
       if (!prepared) return;
       try { await window.navigator.clipboard.writeText(prepared.text); status = 'copied'; }
@@ -392,6 +470,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
     redacted.textContent = count > 0 ? words.redacted(count) : '';
     if (preview.value !== (prepared?.text ?? '')) preview.value = prepared?.text ?? '';
     el('[data-stats]').textContent = prepared ?
+      (current?.orphanWorkspace && Number.isSafeInteger(prepared.turns) ? words.count(prepared.turns, false) + ' · ' : '') +
       words.stats(prepared, words[deliveryMode()]) + (prepared.truncated
         ? ' · ' + (prepared.omissions?.map(key => words.omissions[key]).filter(Boolean).join(' · ') || words.truncated) : '') : '';
     for (const input of root.querySelectorAll('[data-field]')) input.disabled = Boolean(pending) ||
@@ -432,7 +511,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
         title.title = title.textContent;
         const details = document.createElement('small');
         details.textContent = [words[entry.source] ?? cliSources[entry.source],
-          Number.isFinite(entry.turns) ? words.count(entry.turns, entry.estimated) : '',
+          Number.isFinite(entry.turns) ? words.count(entry.turns, entry.estimated) : entry.orphanWorkspace ? words.unknownTurns : '',
           entry.updatedAt ? new Date(entry.updatedAt).toLocaleString(language()) : ''].filter(Boolean).join(' · ');
         button.append(title, details);
         if (entry.cwd) {
@@ -454,6 +533,24 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
   return {
     root,
     get importing() { return pending?.kind === 'opening'; },
+    enableOrphans(scope) {
+      const option = el('[value="orphan"]');
+      orphansEnabled = true;
+      option.hidden = option.disabled = false;
+      scope.own(() => {
+        orphansEnabled = false;
+        registered = [];
+        if (field('source').value === 'orphan') {
+          pending?.operation.abort();
+          pending = undefined;
+          field('source').value = 'all';
+          list = [];
+          searched = false;
+          select(undefined);
+        }
+        option.hidden = option.disabled = true;
+      });
+    },
     enable(signal) { scopeSignal = signal; },
     disable() {
       scopeSignal = undefined;

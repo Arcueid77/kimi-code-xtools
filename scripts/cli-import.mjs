@@ -66,7 +66,7 @@ async function filesWithin(root, source, maxDepth, matches, signal, fixedFile) {
       if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
       const child = join(path, entry.name);
       if (entry.isDirectory() && depth < maxDepth) await walk(child, depth + 1);
-      if (!entry.isFile() || !matches(entry.name, depth, path)) continue;
+      if (!entry.isFile() || !matches?.(entry.name, depth, path)) continue;
       const info = await lstat(child).catch(() => null);
       if (info?.isFile()) files.push({ path: child, root, source, updatedAt: info.mtimeMs });
     }
@@ -220,6 +220,7 @@ async function* fileSessions(context, adapter) {
   const { source, signal, sessionId } = context;
   let files = [];
   for (const { base, folder, depth, matches, fixedFile } of adapter.locations(context)) {
+    if (context.orphans && !fixedFile) continue;
     if (!isAbsolute(base) || /^[\\/]{2}/.test(base) || !await trustedDirectory(base)) continue;
     files.push(...await filesWithin(join(base, folder), source, depth, matches, signal, fixedFile));
   }
@@ -239,14 +240,23 @@ async function* fileSessions(context, adapter) {
   const byName = (file) => sessionId && (basename(file.path).toLowerCase().includes(sessionId.toLowerCase()) ||
     basename(dirname(file.path)).toLowerCase() === sessionId.toLowerCase());
   files.sort((a, b) => Number(Boolean(byName(b))) - Number(Boolean(byName(a))) || b.updatedAt - a.updatedAt);
-  const metadata = adapter.context && await adapter.context(context, files);
+  const metadata = !context.orphans && adapter.context && await adapter.context(context, files);
   for (const file of files) {
     signal?.throwIfAborted();
+    if (context.orphans) {
+      // Only the trusted directory walk supplies paths. An ID is never a filename argument.
+      const directory = dirname(dirname(dirname(file.path)));
+      const workspace = basename(dirname(directory));
+      if (relative(file.root, directory).split(sep).length !== 2 || context.orphans.visible.has(workspace) ||
+          (sessionId && (workspace !== context.orphans.workspace || sessionId !== basename(directory)))) continue;
+      file.orphanWorkspace = workspace;
+    }
     if (source === 'cowork' && !basename(dirname(file.path)).startsWith('local_') && !metadata.get(dirname(file.path))) continue;
     const opened = await openTranscript(file);
     if (!opened) continue;
     try {
       const entry = await describeTranscript(file, opened, signal, metadata, sessionId);
+      if (entry?.session && file.orphanWorkspace) entry.session.orphanWorkspace = file.orphanWorkspace;
       if (entry && (!sessionId || entry.session.sessionId === sessionId)) yield entry;
     } finally { await opened.handle.close(); }
   }
@@ -267,6 +277,7 @@ async function kimiWire(file, { handle, size }, signal, sessionId) {
   const state = await readMetadata(file.root, join(directory, 'state.json'), signal) ??
     await readMetadata(file.root, join(directory, 'session-meta', 'state.json'), signal);
   if (!state || state.archived || state.custom?.session_kind === 'child') return;
+  if (file.orphanWorkspace && state.id != null && state.id !== id) return;
   const meta = { id, cwd: state.cwd ?? state.workDir, title: state.title || state.lastPrompt, timestamp: state.updatedAt };
   // A branch can point anywhere in the file. Never replay an arbitrary suffix.
   if (size > maxScanBytes) return;
@@ -725,12 +736,12 @@ export function createCliImport({ home = homedir(), codexHome = home === homedir
   xdgDataHome = home === homedir() ? process.env.XDG_DATA_HOME : undefined,
   appData = home === homedir() ? process.env.APPDATA : undefined,
   hermesHome = home === homedir() ? process.env.HERMES_HOME : undefined } = {}) {
-  async function* entries(source, signal, sessionId) {
+  async function* entries(source, signal, sessionId, orphans) {
     if (/^[\\/]{2}/.test(home)) return;
     const root = await realpath(home).catch(() => null);
     if (!root || /^[\\/]{2}/.test(root)) return;
     const adapter = adapters[source];
-    const context = { home: root, source, codexHome, xdgDataHome, appData, hermesHome, signal, sessionId,
+    const context = { home: root, source, codexHome, xdgDataHome, appData, hermesHome, signal, sessionId, orphans,
       env: home === homedir() ? process.env : {} };
     if (adapter.database) {
       for (const directory of databaseDirectories(context)) {
@@ -741,7 +752,15 @@ export function createCliImport({ home = homedir(), codexHome = home === homedir
   }
 
   return {
-    async list({ source = 'all', query, cwd, limit } = {}, signal) {
+    async orphans(input, signal) {
+      const { visibleIds, orphanWorkspace, sessionId } = input ?? {};
+      if (!Array.isArray(visibleIds) || visibleIds.some(id => typeof id !== 'string' || !id)) throw invalid();
+      const scope = { visible: new Set(visibleIds), workspace: orphanWorkspace };
+      if (sessionId === undefined && orphanWorkspace === undefined) return this.list({ ...input, source: 'kimi' }, signal, scope);
+      if (typeof orphanWorkspace !== 'string' || !orphanWorkspace || !sessionId) throw invalid();
+      return this.prepare({ ...input, source: 'kimi' }, signal, scope);
+    },
+    async list({ source = 'all', query, cwd, limit } = {}, signal, orphans) {
       if (typeof source !== 'string' || (source !== 'all' && !Object.hasOwn(cliSources, source))) throw invalid();
       const needle = filterText(query, 240).toLowerCase();
       const directory = filterText(cwd, 2048).replaceAll('\\', '/').toLowerCase();
@@ -750,9 +769,10 @@ export function createCliImport({ home = homedir(), codexHome = home === homedir
       for (const type of source === 'all' ? Object.keys(cliSources) : [source]) {
         const seen = new Set();
         let matched = 0;
-        for await (const { session: entry } of entries(type, signal)) {
-          if (seen.has(entry.sessionId)) continue;
-          seen.add(entry.sessionId);
+        for await (const { session: entry } of entries(type, signal, undefined, orphans)) {
+          const key = orphans ? JSON.stringify([entry.orphanWorkspace, entry.sessionId]) : entry.sessionId;
+          if (seen.has(key)) continue;
+          seen.add(key);
           if ((directory && !entry.cwd.replaceAll('\\', '/').toLowerCase().includes(directory)) ||
               (needle && ![entry.fullTitle ?? entry.title, entry.summary, entry.cwd, entry.sessionId]
                 .some((value) => value.toLowerCase().includes(needle)))) continue;
@@ -762,13 +782,13 @@ export function createCliImport({ home = homedir(), codexHome = home === homedir
       }
       return { sessions: sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, count) };
     },
-    async prepare(input, signal) {
+    async prepare(input, signal, orphans) {
       const { source, sessionId, includeToolsSummary = true, includeFilePaths = true, includeThinking = false, mode = 'auto', language = 'zh' } = input ?? {};
       if (typeof source !== 'string' || !Object.hasOwn(cliSources, source) || typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId) ||
           typeof includeToolsSummary !== 'boolean' || typeof includeFilePaths !== 'boolean' || typeof includeThinking !== 'boolean' ||
           !modes.includes(mode) || !['zh', 'en'].includes(language)) throw invalid();
       const maxRecentTurns = intOption(input?.maxRecentTurns, 12, 1, 60);
-      for await (const entry of entries(source, signal, sessionId)) {
+      for await (const entry of entries(source, signal, sessionId, orphans)) {
         return await handoff(entry, adapters[source], { includeToolsSummary, includeFilePaths, includeThinking, maxRecentTurns, mode, language, signal });
       }
       throw new CliImportError('cli-session-not-found', 404);

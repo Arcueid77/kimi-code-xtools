@@ -16,6 +16,8 @@ export const featureDefinitions = [
   { id: 'chat.standalone', title: ['无项目会话', 'Standalone chats'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.session-tools', title: ['会话工具与书签', 'Conversation tools and bookmarks'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.cli-import', title: ['本机 CLI 会话导入', 'Local CLI session import'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.orphan-sessions', title: ['孤立本地会话', 'Orphaned local sessions'], risk: 'medium', restartPolicy: 'hot', dependencies: ['chat.cli-import'], optIn: true, added: true,
+    description: ['在导入会话中只读查找已移除项目的记录，预览后交接为本地草稿。', 'Find sessions from missing projects in Import sessions. Preview and hand off as a local draft.'] },
   { id: 'chat.project-handoff', title: ['复制对话到其他项目', 'Copy conversations to another project'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.prompt-snippets', title: ['提示词片段', 'Prompt snippets'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.advisor', title: ['执行模型与顾问', 'Execution model and advisors'], risk: 'high', restartPolicy: 'hot', dependencies: [], added: true },

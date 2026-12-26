@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importCliSession } from '../src/cli-import-session.mjs';
+import { orphanTargets } from '../src/cli-import-page.mjs';
 import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 
 function desktop({ supported = true, disabledSend = false, occupied = false, rejectDirectory = false,
@@ -90,6 +91,21 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
     },
   };
 }
+
+test('orphan handoff targets only the current or matching registered local project and leaves a draft', async () => {
+  const fixture = desktop({ returnedWorkspace: 'native-project' });
+  const items = [{ id: 'native-project', root: fixture.directory }, { id: 'ssh', hostId: 'other', root: fixture.directory },
+    { id: 'other', root: '/Home' }, { id: 'active', root: '/current' }, { id: 'stale', root: fixture.directory }];
+  const view = { items, activeId: 'active' };
+  const registered = items.slice(0, -1);
+  assert.deepEqual(orphanTargets({ cwd: 'c:\\FIXTURE\\project\\' }, view, registered).map(t => t.id), ['native-project', 'active']);
+  assert.deepEqual(orphanTargets({ cwd: '/home' }, view, registered).map(t => t.id), ['active']);
+  assert.deepEqual(await fixture.import({ sourceId: 'original', workspace: 'native-project' }), { id: 'new-session', status: 'draft' });
+  assert.equal(fixture.clicks(), 0);
+  assert.equal(fixture.focused(), true);
+  assert.match(fixture.editor.textContent, /Fixture transcript/);
+  await assert.rejects(fixture.import({ sourceId: 'original', workspace: 'removed' }), /project-unavailable/);
+});
 
 test('creates a local session through KAP, reuses its project and leaves a focused draft by default', async () => {
   const fixture = desktop();
