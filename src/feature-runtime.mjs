@@ -27,6 +27,7 @@ import { exportConversationBatch, exportSessionMarkdown } from './session-markdo
 import { createRequestObserver, observePromptDelivery } from './request-events.mjs';
 import { createRequestPage } from './request-page.mjs';
 import { createQuotaCard } from './quota-card.mjs';
+import { installQuotaContinue } from './quota-continue.mjs';
 import { createDiagnosticInsights } from './diagnostic-insights.mjs';
 import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
@@ -1111,6 +1112,15 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       start({ scope }) {
         cliImportPage.enable(scope.signal);
         scope.own(() => cliImportPage.disable());
+      },
+    },
+    'chat.quota-continue': {
+      probe: () => kapOrigin(window) ? storeProbe('kimi.sessions', [], 'native-composer')
+        : { state: 'unsupported', reason: 'missing-local-kap' },
+      start({ scope }) {
+        draw(scope, 'quota-continue', installQuotaContinue(window, app, {
+          scope, store, language, identity: requestIdentity, remote, workspaceOpen: () => workspacePage.isOpen,
+        }), ['kimi.sessions', 'kimi.auth', 'kimi.prompt', 'kimi.approvals', 'kimi.connection']);
       },
     },
     'chat.orphan-sessions': {

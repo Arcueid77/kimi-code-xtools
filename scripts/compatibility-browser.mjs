@@ -78,7 +78,7 @@ async function exercise(manifest, boot) {
     const after = native.testReduce(history, { type: 'turns.removed', turn_ids: removed });
     if (writes !== 1 || after.turns.length !== 1 || after.turns[0].turn_id !== 'A') throw new Error('Native undo mismatch');
     const reads = [];
-    native.testInit({ ...actions, listWorkspaces: async () => [remote, local],
+    native.testInit({ ...actions, listWorkspaces: async () => [remote, local], listModels: async () => [],
       deviceApi: id => ({
         async getMeta() { reads.push([id, 'meta']); return { capabilities: {} }; },
         async getAuth() { reads.push([id, 'auth']); return { modelsReady: true }; },
@@ -150,7 +150,42 @@ async function exercise(manifest, boot) {
     app.append(panel);
     // Inspect every feature, including those disabled by default, without
     // starting them. Keep the real Pinia stores and component implementations.
-    for (const load of [native.testFiles, native.testAuth, native.testSessionViews]) load();
+    for (const load of [native.testFiles, native.testAuth, native.testSessionViews, native.testModels]) load();
+    if (boot.desktopVersion === '1.8.0') {
+      const { localQueue, installQuotaContinue } = await import('/src/quota-continue.mjs');
+      const prompt = native.testPrompt();
+      const approvals = native.testApprovals();
+      const connection = native.testConnection();
+      if (localQueue('fixture', prompt, approvals) !== 'empty' || typeof connection.connected !== 'boolean' ||
+          !Number.isSafeInteger(connection.connectionGeneration)) throw new Error('Unverified continuation queue or connection');
+      // Chromium may produce a trusted change event for an untrusted click. Never arm via script.
+      const scope = (await import('/src/feature-manager.mjs')).createScope();
+      const pane = document.createElement('section');
+      pane.innerHTML = '<div class="composer"><div class="ProseMirror" contenteditable="true"></div></div>';
+      app.append(pane);
+      pane._vnode = { component: { type: { __name: 'ConversationPane' }, props: { sessionId: 'fixture' },
+        subTree: { el: pane }, exposed: { isComposerEmpty: () => true, loadComposerForEdit: () => false } } };
+      const row = { id: 'fixture', lastTurnReason: 'failed', pendingInteraction: 'none' };
+      const stores = { 'kimi.sessions': { activeSessionId: row.id, sessions: [row] }, 'kimi.prompt': prompt,
+        'kimi.approvals': approvals, 'kimi.connection': connection };
+      window.history.replaceState({}, '', '/sessions/fixture');
+      const draw = installQuotaContinue(window, pane, { scope, store: key => stores[key], remote: {},
+        identity: () => ({ account: 'mock' }), language: () => document.documentElement.lang, workspaceOpen: () => false });
+      draw();
+      draw();
+      const input = pane.querySelector('.xtools-quota-continue input');
+      if (!input || input.checked || input.disabled || pane.querySelectorAll('.xtools-quota-continue').length !== 1) {
+        throw new Error('Continuation must be opt-in and mounted once');
+      }
+      input.click();
+      if (input.checked) throw new Error('Synthetic quota activation');
+      row.pendingInteraction = 'approval';
+      draw();
+      if (input.isConnected) throw new Error('Quota control visible during approval');
+      await scope.dispose();
+      pane.remove();
+      window.history.replaceState({}, '', '/');
+    }
     const desktopApi = { ...desktop };
     if (boot.terminal) desktopApi.createNativeTerminal = () => {};
     if (boot.tray) desktopApi.setTrayAttention = () => {};
@@ -1031,11 +1066,15 @@ export async function verifyBrowser(directory, resources, contract) {
     return source.match(new RegExp('function ([\\w$]+)\\(\\)\\{return ' + symbol + '\\(([\\w$]+)\\)\\}'));
   }
   const exports = [store('workspaces')[1] + ' as testWorkspaces', store('workspaces')[2] + ' as testPinia',
+    store('models')[1] + ' as testModels',
     store('files')[1] + ' as testFiles', store('auth')[1] + ' as testAuth', store('sessionViews')[1] + ' as testSessionViews',
     store('sessions')[1] + ' as testSessions', store('hosts')[1] + ' as testHosts', reduce + ' as testReduce'];
   const init = /let ([\w$]+)=null;function ([\w$]+)\(e\)\{\1=e\}function [\w$]+\(\)\{if\(\1===null\)throw new Error\("\[@moonshot-ai\/app-client\] client api not initialized/.exec(source);
   if (init) exports.push(init[2] + ' as testInit');
   if (contract.version === '1.8.0') {
+    for (const name of ['prompt', 'approvals', 'connection']) {
+      exports.push(store(name)[1] + ' as test' + name[0].toUpperCase() + name.slice(1));
+    }
     const schema = /const ([\w$]+)=new [\w$]+\(\{nodes:\{doc:\{content:"block\+"},paragraph:/.exec(source);
     const editorState = /class ([\w$]+)\{constructor\(\w+\)\{this.config=\w+\}get schema\(\)\{return this.config.schema\}get plugins/.exec(source);
     const editorView = /class ([\w$]+)\{constructor\(\w+,\w+\)\{this._root=null,this.focused=!1,this.trackWrites=null/.exec(source);

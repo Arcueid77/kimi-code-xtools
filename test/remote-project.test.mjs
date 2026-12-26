@@ -113,6 +113,11 @@ async function fixture(t) {
       const url = new URL(route, 'http://fixture');
       const [, device, path] = /^\/devices\/([^/]+)\/api\/v1(\/.*)$/.exec(url.pathname);
       const dirs = directories[device];
+      if (path === '/oauth/usage') return ok({ kind: 'ok', device });
+      if (path === '/auth') return ok({ providers_count: 1, device });
+      if (path === '/sessions/recover') return ok({ id: 'recover', workspace_id: 'p', activity: 'idle', device });
+      if (path === '/sessions/recover/agents/main/turns') return ok({ turns: [{ turn_id: device }] });
+      if (path === '/sessions/recover/prompts') return ok({ active: null, queued: [], device });
       if (init.method === 'POST') {
         const body = JSON.parse(init.body);
         writes.push([device, path, body, url.search]);
@@ -191,6 +196,24 @@ async function fixture(t) {
   });
   return { connect, state, writes, projects, local, post, disabled, devices, ...await connect() };
 }
+
+test('quota reminders read the selected RC queue, failure, provider and quota without local fallback', async t => {
+  const { adapter, local, writes } = await fixture(t);
+  const before = local.length;
+  for (const [host, device] of [[win, 'pc'], [linux, 'linux']]) {
+    const signal = AbortSignal.timeout(5000);
+    const id = remoteId(host, 'recover');
+    const result = await adapter.readContinuation(id, signal);
+    assert.equal(result.session.id, id);
+    assert.equal(result.session.host_id, host);
+    assert.equal(result.turn.turn_id, device);
+    assert.equal(result.prompts.device, device);
+    assert.equal(result.auth.device, device);
+    assert.equal((await adapter.readQuota(signal, host)).device, device);
+  }
+  assert.equal(local.length, before);
+  assert.deepEqual(writes, []);
+});
 
 test('browse, mkdir and register use only the pinned RC device, refresh the catalog and survive reconnect and reload', async (t) => {
   const { adapter, listed, writes, projects, local, devices, connect, close } = await fixture(t);

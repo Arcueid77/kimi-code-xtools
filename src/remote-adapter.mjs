@@ -559,10 +559,11 @@ export function createRemoteAdapter(window, {
     return envelope.data;
   }
 
-  async function readSessionData(path, signal, host) {
+  async function readSessionData(path, signal, host, fresh = false) {
     const origin = kapOrigin();
     if (!origin) throw new Error('desktop-unavailable');
-    const request = new Request(origin + api + path, { headers: host ? undefined : nativeHeaders(), signal });
+    const request = new Request(origin + api + path, { headers: host ? undefined : nativeHeaders(), signal,
+      ...(fresh ? { cache: 'no-store' } : {}) });
     const response = await (host ? proxy(host, path, request) : nativeFetch(request));
     const { code, data } = await response.json();
     if (!response.ok || code !== 0 || !data) throw new Error('session-read-unavailable');
@@ -959,7 +960,19 @@ export function createRemoteAdapter(window, {
     importTargets,
     requestImport,
     requestAdvisor,
-    readQuota: (signal) => readSessionData('/oauth/usage', AbortSignal.any([signal, AbortSignal.timeout(6000)])),
+    readQuota: (signal, host) => readSessionData('/oauth/usage', AbortSignal.any([signal, AbortSignal.timeout(6000)]), host, true),
+    async readContinuation(id, signal) {
+      const host = remoteIdOrigin(id)?.host;
+      const path = '/sessions/' + encodeURIComponent(id);
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)]);
+      const read = path => readSessionData(path, deadline, host, true);
+      const [session, page, auth] = await Promise.all([read(path), read(path + '/agents/main/turns?page_size=1'), read('/auth')]);
+      // Read the owning KAP queue last, including after a potential reset. A missing queue is never empty.
+      const prompts = await read(path + '/prompts').catch(() => undefined);
+      deadline.throwIfAborted();
+      const turn = page?.turns?.length === 1 ? page.turns[0] : undefined;
+      return { session, turn, auth, prompts };
+    },
     releaseStatus: control.releaseStatus,
     checkForUpdate: control.checkForUpdate,
     setAutomaticUpdates: control.setAutomaticUpdates,

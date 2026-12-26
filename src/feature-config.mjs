@@ -16,6 +16,8 @@ export const featureDefinitions = [
   { id: 'chat.standalone', title: ['无项目会话', 'Standalone chats'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.session-tools', title: ['会话工具与书签', 'Conversation tools and bookmarks'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.cli-import', title: ['本机 CLI 会话导入', 'Local CLI session import'], risk: 'medium', restartPolicy: 'hot', dependencies: [] },
+  { id: 'chat.quota-continue', title: ['额度恢复后继续', 'Continue after a quota reset'], risk: 'high', restartPolicy: 'hot', dependencies: ['metrics.quota'], optIn: true, added: true,
+    description: ['失败会话须单独预约。仅在本机确认限流、额度换窗和空队列后发送一次“继续”，会消耗额度。远控或状态不明时仅提醒。', 'Arm one failed chat at a time. A verified local rate limit, quota reset and empty queues allow one billable “Continue”. Remote or uncertain states only give reminders.'] },
   { id: 'chat.orphan-sessions', title: ['孤立本地会话', 'Orphaned local sessions'], risk: 'medium', restartPolicy: 'hot', dependencies: ['chat.cli-import'], optIn: true, added: true,
     description: ['在导入会话中只读查找已移除项目的记录，预览后交接为本地草稿。', 'Find sessions from missing projects in Import sessions. Preview and hand off as a local draft.'] },
   { id: 'chat.project-handoff', title: ['复制对话到其他项目', 'Copy conversations to another project'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
