@@ -2,6 +2,11 @@
 .xtools-entry-icon { flex: none; transform: translateY(-0.5px); }
 .sidebar-actions .xtools-entry[aria-current="page"] { background: var(--color-selected); }
 
+[data-xtools-math-center] .md [data-markstream-math="block"] .katex-display > .katex {
+  min-inline-size: max-content;
+  text-align: center;
+}
+
 .md [data-xtools-history-image] { display: none !important; }
 .xtools-history-images:not([hidden]) {
   display: flex;

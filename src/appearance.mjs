@@ -1,5 +1,10 @@
 const styleProperty = /^(?:color|background-color|border(?:-(?:[a-z-]+))?|outline(?:-color|-style|-width|-offset)?|font(?:-family|-size|-weight|-style|-variant)?|line-height|letter-spacing|text-align|text-decoration(?:-color|-line|-style|-thickness)?|opacity|padding(?:-[a-z-]+)?|margin(?:-[a-z-]+)?|gap|row-gap|column-gap|width|max-width|min-width|height|max-height|min-height|display|white-space|word-break|overflow-wrap|border-radius)$/;
 
+export function centerDisplayMath(app) {
+  app.setAttribute('data-xtools-math-center', '');
+  return () => app.removeAttribute('data-xtools-math-center');
+}
+
 export function offlineCss(window, source) {
   if (typeof source !== 'string' || source.length > 65_536) throw new Error('invalid-appearance-source');
   const sheet = new window.CSSStyleSheet();

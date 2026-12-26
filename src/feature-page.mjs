@@ -303,7 +303,7 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
       detail.textContent = [unverified ? copy.unverified : copy[detail.dataset.state],
       copy[launcherTerminal ? 'runtime-terminal-unavailable' : remove ? 'terminal-remove' : status.reason] ??
         (status.state === 'restart-required' ? copy.explainRestart : ''),
-      deps ? `${copy.dependencies} ${deps}` : '',
+      meta.description?.[zh ? 0 : 1], deps ? `${copy.dependencies} ${deps}` : '',
       id === 'chat.advisor' && (zh ? '在输入框的模型旁显示「顾问」。默认不选顾问。咨询时会共享对话上下文并额外消耗用量。'
         : 'Show Advisor beside the model picker. No advisor is selected by default. Reviews share context and use extra tokens.')].filter(Boolean).join(' · ');
     }

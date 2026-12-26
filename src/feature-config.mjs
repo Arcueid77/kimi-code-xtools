@@ -38,6 +38,8 @@ export const featureDefinitions = [
   { id: 'attention.badge', title: ['任务栏与托盘状态', 'Taskbar and tray activity'], risk: 'low', restartPolicy: 'hot', dependencies: ['remote.attention'], optIn: true, added: true },
   { id: 'attention.webhook', title: ['出站状态通知', 'Outbound status notifications'], risk: 'high', restartPolicy: 'hot', dependencies: ['remote.attention'], optIn: true, added: true },
   { id: 'appearance.tuning', title: ['紧凑排版与文字样式', 'Compact layout and typography'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
+  { id: 'appearance.math-center', title: ['行间公式居中', 'Center display math'], risk: 'low', restartPolicy: 'hot', dependencies: [], optIn: true, added: true,
+    description: ['只调整独立的 KaTeX 公式。长公式可横向滚动。', 'Center KaTeX display equations and keep wide formulas scrollable.'] },
   { id: 'appearance.user-css', title: ['本地自定义 CSS', 'Local custom CSS'], risk: 'medium', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
   { id: 'appearance.user-scripts', title: ['本地外观脚本', 'Local appearance scripts'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
   { id: 'settings.config-repair', title: ['配置异常检测与修复', 'Config deprecation repair'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },

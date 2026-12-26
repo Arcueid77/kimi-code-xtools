@@ -35,7 +35,7 @@ import { installPreviewTools } from './preview-tools.mjs';
 import { installHistoryImages, supportsHistoryImages } from './history-images.mjs';
 import { installExternalEditor, installPlainPaste, installRewind } from './editor-flow.mjs';
 import { createLocalSearchPage } from './local-search.mjs';
-import { applyTuning, createAppearance } from './appearance.mjs';
+import { applyTuning, centerDisplayMath, createAppearance } from './appearance.mjs';
 import { createWorkflowPage } from './workflow-page.mjs';
 import { createSnippetLibrary, installPromptSnippets, previewSnippetImport } from './prompt-snippets.mjs';
 import { mountAdvisors } from './advisor-panel.mjs';
@@ -1391,6 +1391,12 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           } finally { pending = false; }
         }, 15_000);
       },
+    },
+    'appearance.math-center': {
+      probe: () => typeof app.setAttribute === 'function' && typeof app.removeAttribute === 'function'
+        ? { state: 'supported', reason: 'capabilities-available', evidence: 'renderer-surface' }
+        : { state: 'unsupported', reason: 'missing-native-control' },
+      start: () => centerDisplayMath(app),
     },
     'appearance.tuning': {
       probe: () => ({ state: 'supported', reason: 'capabilities-available', evidence: 'renderer-surface' }),

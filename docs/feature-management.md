@@ -40,6 +40,7 @@
 | `attention.badge` | `remote.attention`，原生计数桥接 | 关闭 | 热切换，低风险 | 释放读取需求，交回官方计数 |
 | `attention.webhook` | `remote.attention`，本机安全存储 | 关闭 | 热切换，高风险 | 取消出站请求与后台通知读取需求 |
 | `appearance.tuning` | 原生对话界面 | 自动 | 热切换，低风险 | 移除外观属性和样式变量 |
+| `appearance.math-center` | Markdown 行间 KaTeX | 关闭 | 热切换，低风险 | 清除居中属性，沿用原生横向滚动 |
 | `appearance.user-css` | 维护后台与样式表 API | 关闭 | 热切换，中风险 | 移除用户样式 |
 | `appearance.user-scripts` | 维护后台与隔离 Worker | 关闭 | 热切换，高风险 | 运行脚本清理钩子，终止沙箱并移除样式 |
 | `settings.config-repair` | 维护后台与对话框能力 | 自动 | 热切换，低风险 | 取消挂起检查，关闭并移除修复确认弹窗 |
