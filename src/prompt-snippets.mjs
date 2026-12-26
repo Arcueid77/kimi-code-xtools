@@ -2,6 +2,28 @@ import { lineIcon } from './native-ui.mjs';
 import { normalizeSnippets, snippetLimits, validateSnippetText } from './feature-config.mjs';
 import { insertPlainText } from './editor-flow.mjs';
 
+export function captureCaret(editor) {
+  const selection = editor.ownerDocument.getSelection();
+  const caret = selection?.rangeCount && editor.contains(selection.getRangeAt(0).commonAncestorContainer)
+    ? selection.getRangeAt(0).cloneRange() : null;
+  caret?.collapse(false);
+  return caret;
+}
+
+export function insertAtCaret(editor, caret, text) {
+  if (!editor?.isConnected || !editor.isContentEditable || !editor.getClientRects().length) return false;
+  const document = editor.ownerDocument;
+  const selection = document.getSelection();
+  if (!selection) return false;
+  editor.focus();
+  const range = caret && editor.contains(caret.commonAncestorContainer) ? caret : document.createRange();
+  if (range !== caret) range.selectNodeContents(editor);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  try { return insertPlainText(editor, text); } catch { return false; }
+}
+
 const key = 'kimi-code-xtools.prompt-snippets.v1';
 const editable = '.ProseMirror[contenteditable="true"]';
 const words = {
@@ -99,10 +121,7 @@ export function installPromptSnippets(window, app, { scope, language, context, l
   function open(editor, trigger) {
     const location = context();
     if (location === undefined || !editor.getClientRects().length || !editor.isContentEditable) return;
-    const selection = document.getSelection();
-    const caret = selection?.rangeCount && editor.contains(selection.getRangeAt(0).commonAncestorContainer)
-      ? selection.getRangeAt(0).cloneRange() : null;
-    caret?.collapse(false);
+    const caret = captureCaret(editor);
     active = { editor, trigger, location, caret };
     search.value = '';
     edit = notice = undefined;
@@ -120,18 +139,7 @@ export function installPromptSnippets(window, app, { scope, language, context, l
     }
     close(false);
     const { editor, caret, trigger } = target;
-    if (editor.isContentEditable && editor.getClientRects().length) {
-      editor.focus();
-      const selection = document.getSelection();
-      if (selection) {
-        const range = caret && editor.contains(caret.commonAncestorContainer) ? caret : document.createRange();
-        if (range !== caret) { range.selectNodeContents(editor); range.collapse(false); }
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      try { if (insertPlainText(editor, item.content)) return; }
-      catch {}
-    }
+    if (insertAtCaret(editor, caret, item.content)) return;
     if (!trigger.isConnected) return;
     active = target;
     edit = item.id;

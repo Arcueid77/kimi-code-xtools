@@ -30,6 +30,7 @@ import { createQuotaCard } from './quota-card.mjs';
 import { createDiagnosticInsights } from './diagnostic-insights.mjs';
 import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
+import { installProjectReferences } from './project-references.mjs';
 import { installDraftFiles, draftProject } from './project-file-panel.mjs';
 import { installFileReferences, suggestReferenceFiles } from './file-references.mjs';
 import { installPreviewTools } from './preview-tools.mjs';
@@ -374,6 +375,21 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     if (!project || !hostReady(project.host)) return;
     const host = project.host && store('kimi.hosts')?.hostFor?.(project.host);
     return { ...project, label: host?.name || host?.host || project.host };
+  }
+
+  function referenceProject() {
+    if (workspacePage.isOpen) return;
+    const id = activeSession();
+    if (!id) return selectedDraftProject();
+    const route = sessionIdAtPath(window.location.pathname);
+    const row = store('kimi.sessions')?.sessions?.find(item => item.id === id);
+    if (!row || (route && route !== id)) return;
+    const ws = store('kimi.workspaces');
+    const activeId = ws?.workspaceIdForSession?.(row) ?? row.workspaceId;
+    const project = draftProject({ activeId, items: workspaceView(ws).items });
+    if (!project || project.host !== remoteIdOrigin(id)?.host || (row.hostId && row.hostId !== project.host) ||
+        !hostReady(project.host)) return;
+    return { ...project, session: id };
   }
 
   function fileReferenceContext() {
@@ -1200,6 +1216,14 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     'chat.env-templates': {
       probe: () => ({ state: 'supported', reason: 'capabilities-available', evidence: 'draft-file-filter' }),
       start() {},
+    },
+    'chat.project-files': {
+      probe: () => kapOrigin(window) && window.HTMLDialogElement?.prototype?.showModal && typeof document.execCommand === 'function'
+        ? storeProbe('kimi.workspaces', [], 'native-workspaces') : { state: 'unsupported', reason: 'missing-native-composer' },
+      start({ scope }) {
+        draw(scope, 'project-files', installProjectReferences(window, app, { scope, language, kap, remote, context: referenceProject }),
+          ['kimi.sessions', 'kimi.workspaces', 'kimi.hosts']);
+      },
     },
     'chat.file-references': {
       probe() {

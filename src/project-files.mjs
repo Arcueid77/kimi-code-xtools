@@ -45,7 +45,7 @@ async function readText(response, size) {
 export async function accessProjectFiles(kap, root, { action, path = '', templates = false }, signal) {
   const workspace = projectPath(root);
   const absolute = path === '' ? workspace : projectFilePath(workspace, path, templates && action === 'read');
-  if (!workspace || !absolute || !['list', 'read'].includes(action) || (action === 'read' && !path)) throw denied();
+  if (!workspace || !absolute || !['list', 'read', 'exists'].includes(action) || (action !== 'list' && !path)) throw denied();
   const parts = path ? path.split('/') : [];
   if (parts.length > 40) throw denied();
   async function list(parent) {
@@ -68,7 +68,7 @@ export async function accessProjectFiles(kap, root, { action, path = '', templat
     let parent = '';
     for (const [index, name] of parts.entries()) {
       const entry = (await list(parent)).items.find(item => item.name === name);
-      const leaf = action === 'read' && index === parts.length - 1;
+      const leaf = action !== 'list' && index === parts.length - 1;
       if (entry?.kind !== (leaf ? 'file' : 'directory')) throw denied();
       if (leaf) return entry;
       parent = entry.path;
@@ -78,6 +78,7 @@ export async function accessProjectFiles(kap, root, { action, path = '', templat
   const item = await walk();
   signal.throwIfAborted();
   if (action === 'list') return item;
+  if (action === 'exists') return { exists: true };
   if (!Number.isSafeInteger(item.size) || item.size < 0 || item.size > previewLimit || !item.etag) throw denied();
   const response = await kap('/fs:content?' + new URLSearchParams({ path: absolute }), { signal, raw: true });
   const value = await readText(response, item.size);

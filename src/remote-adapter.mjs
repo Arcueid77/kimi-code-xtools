@@ -593,14 +593,18 @@ export function createRemoteAdapter(window, {
     return groups.filter((group) => !group.hostId || selected.has(group.hostId));
   }
 
-  function readTurnPage(id, cursor, signal) {
-    const query = new URLSearchParams({ page_size: '50' });
+  function readTurnPage(id, cursor, signal, size = 50) {
+    const query = new URLSearchParams({ page_size: String(size) });
     if (cursor !== undefined) query.set('before_ordinal', String(cursor));
     return readSessionData(`/sessions/${encodeURIComponent(id)}/agents/main/turns?${query}`, signal, remoteIdOrigin(id)?.host);
   }
 
-  async function listConversations({ host, archived, query, cursor, signal }) {
+  async function listConversations({ host, archived, query, cursor, signal, workspace }) {
     const params = new URLSearchParams({ archived: String(Boolean(archived)), page_size: '50' });
+    if (workspace) {
+      if ((remoteIdOrigin(workspace)?.host ?? null) !== (host ?? null)) throw new Error('cross-device-id');
+      params.set('workspace_id', workspace);
+    }
     if (query) params.set('query', query);
     if (cursor?.token) params.set('page_token', cursor.token);
     else if (cursor?.before) params.set('before_id', cursor.before);

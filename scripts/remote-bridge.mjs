@@ -268,7 +268,8 @@ export async function startRemoteBridge({
     const check = () => {
       signal.throwIfAborted();
       if (lastAccount !== account.account) throw new RemoteError('account-changed', 401);
-      if (!allowed('remote.sessions') || !allowed('chat.draft-files')) throw new RemoteError('feature-disabled', 403);
+      const feature = input?.action === 'exists' ? 'chat.project-files' : 'chat.draft-files';
+      if (!allowed('remote.sessions') || !allowed(feature)) throw new RemoteError('feature-disabled', 403);
     };
     const kap = async (path, { body, raw } = {}) => {
       check();

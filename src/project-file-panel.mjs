@@ -16,7 +16,7 @@ export function projectReader({ context, remote, kap }, target, signal) {
   const check = () => {
     signal.throwIfAborted();
     const now = context();
-    if (!now || now.id !== target.id || now.root !== target.root || now.host !== target.host ||
+    if (!now || now.session !== target.session || now.id !== target.id || now.root !== target.root || now.host !== target.host ||
         remoteIdOrigin(now.id)?.host !== now.host) throw new Error('project-changed');
   };
   return async options => {
