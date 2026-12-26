@@ -583,6 +583,25 @@ async function writeTimestampedBackup(configPath, content, date) {
   throw new ConfigRepairError('backup-creation-failed');
 }
 
+// Only expose a content fingerprint to the renderer. Skip repeated reads on focus.
+export function configRevisionReader(configDir) {
+  const file = join(configDir, 'config.toml');
+  let cached;
+  return async () => {
+    const info = await lstat(file, { bigint: true }).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (!info) { cached = undefined; return 'missing'; }
+    const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/');
+    if (cached?.stamp === stamp) return cached.revision;
+    const data = await readSafeConfigFile(configDir);
+    if (!data.exists) return 'missing';
+    parseToml(data.text);
+    cached = { stamp, revision: revisionOf(data.text) };
+    return cached.revision;
+  };
+}
+
 export async function inspectKimiConfig({ configDir = kimiDirectory(), maxBytes = maxConfigBytes } = {}) {
   const configPath = join(configDir, 'config.toml');
   try {

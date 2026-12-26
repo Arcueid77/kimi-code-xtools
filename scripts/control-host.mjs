@@ -13,7 +13,7 @@ import { desktopAccount, kimiDirectory } from './remote-auth.mjs';
 import { createRequestHistory } from './request-history.mjs';
 import { readSessionTiming } from './session-timing.mjs';
 import { CliImportError, cliImportFeature, createCliImport } from './cli-import.mjs';
-import { applyKimiConfigRepair, ConfigRepairError, inspectKimiConfig } from './kimi-config-repair.mjs';
+import { applyKimiConfigRepair, configRevisionReader, ConfigRepairError, inspectKimiConfig } from './kimi-config-repair.mjs';
 import { createWorkflowServices, WorkflowError } from './workflow-services.mjs';
 import { createDesktopStartup } from './desktop-startup.mjs';
 
@@ -48,6 +48,7 @@ export async function startControlHost({
   let stopUpdates = () => {};
   let guard;
   const history = createRequestHistory(stateDir);
+  const configRevision = configRevisionReader(configHome);
   const importer = createCliImport(cliImportOptions);
   const workflow = createWorkflowServices(stateDir, workflowOptions);
   const desktopStartup = createDesktopStartup({ stateDir, portable: !installerUpdates, launcher: startupLauncher, ...startupOptions });
@@ -207,6 +208,11 @@ export async function startControlHost({
       if (req.url === '/requests' && req.method === 'POST' && !closing && preferences.settings.features['metrics.requests'] !== 'off') {
         await history.append(JSON.parse((await bodyOf(req, 96 * 1024)).toString()));
         return json(res, 200, { saved: true });
+      }
+      if (req.url === '/config-revision' && req.method === 'GET') {
+        if (closing || preferences.settings.features['settings.model-refresh'] === 'off') return json(res, 403, { error: 'feature-disabled' });
+        try { return json(res, 200, { revision: await configRevision() }); }
+        catch { return json(res, 409, { error: 'config-unavailable' }); }
       }
       if (req.url === '/config-repair/inspect' && req.method === 'GET') {
         if (closing || preferences.settings.features['settings.config-repair'] === 'off') {

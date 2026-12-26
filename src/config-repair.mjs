@@ -1,3 +1,55 @@
+// Desktop keeps models (local) separate from activeModels (host-specific).
+// listModels on the default device API maps KAP /models into the native format.
+export function watchModelConfig(window, scope, { revision, models, api }) {
+  let applied;
+  let pending;
+  let timer;
+  let busy = false;
+  let again = false;
+  const local = () => !scope.signal.aborted && !window.document.hidden && models()?.activeHostId == null;
+  function schedule() {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(scope.guard(check), 750);
+  }
+  async function check() {
+    if (busy) { again = true; return; }
+    if (scope.signal.aborted || window.document.hidden) return;
+    busy = true;
+    try {
+      const { revision: next } = await revision(scope.signal);
+      if (!next || scope.signal.aborted) return;
+      if (applied === undefined) applied = next;
+      if (next === applied) { pending = undefined; return; }
+      if (!local()) return;
+      if (pending !== next) { pending = next; schedule(); return; }
+      const store = models();
+      const list = await api().listModels();
+      if (!local() || store !== models() || !Array.isArray(list)) return;
+      if ((await revision(scope.signal)).revision !== next) { schedule(); return; }
+      if (!local() || store !== models()) return;
+      store.setModels(list);
+      applied = next;
+      pending = undefined;
+    } catch { /* Keep the last catalog on a partial edit or unavailable service. */ }
+    finally {
+      busy = false;
+      if (again && !scope.signal.aborted) { again = false; schedule(); }
+    }
+  }
+  let host = models()?.activeHostId;
+  scope.subscribe(models(), () => {
+    if (host === models()?.activeHostId) return;
+    host = models()?.activeHostId;
+    if (local()) schedule();
+  });
+  scope.listen(window, 'focus', schedule);
+  scope.listen(window.document, 'visibilitychange', schedule);
+  scope.interval(window, check, 60_000);
+  scope.own(() => window.clearTimeout(timer));
+  void check();
+  return check;
+}
+
 export const promptedStartupKey = 'kimi-code-xtools.config-repair.prompted.v1';
 const fallbackPrompted = Symbol.for('kimi-code-xtools.config-repair.prompted');
 

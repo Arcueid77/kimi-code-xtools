@@ -235,7 +235,10 @@ test('control-host config-repair routes enforce authentication, feature toggle, 
   const anon = await fetch(`http://127.0.0.1:${endpoint.port}/config-repair/inspect`);
   assert.ok(anon.status >= 400);
 
+  const fingerprint = await (await bridgeRequest(endpoint, '/config-revision')).json();
+  assert.deepEqual(Object.keys(fingerprint), ['revision']);
   const inspected = await (await bridgeRequest(endpoint, '/config-repair/inspect')).json();
+  assert.equal(fingerprint.revision, inspected.revision);
   assert.equal(inspected.found, true);
   assert.equal(inspected.issues[0].key, 'max_retries_per_step');
 

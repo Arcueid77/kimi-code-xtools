@@ -40,7 +40,7 @@ import { createWorkflowPage } from './workflow-page.mjs';
 import { createSnippetLibrary, installPromptSnippets, previewSnippetImport } from './prompt-snippets.mjs';
 import { mountAdvisors } from './advisor-panel.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
-import { createConfigRepair } from './config-repair.mjs';
+import { createConfigRepair, watchModelConfig } from './config-repair.mjs';
 export { generationReadout };
 
 const sidebarSearch = '.sidebar-actions > button.search:not(.xtools-entry)';
@@ -1407,6 +1407,14 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     },
     'appearance.user-css': { probe: () => appearanceProbe(false), start: ({ scope }) => appearance.start('css', scope) },
     'appearance.user-scripts': { probe: () => appearanceProbe(true), start: ({ scope }) => appearance.start('script', scope) },
+    'settings.model-refresh': {
+      probe: () => typeof nativeUi.deviceApi?.listModels === 'function'
+        ? storeProbe('kimi.models', ['setModels'], 'native-local-models')
+        : { state: 'unsupported', reason: 'missing-native-store' },
+      start({ scope }) {
+        watchModelConfig(window, scope, { revision: control.configRevision, models: () => store('kimi.models'), api: () => nativeUi.deviceApi });
+      },
+    },
     'settings.config-repair': {
       probe: () => typeof window.HTMLDialogElement?.prototype?.showModal === 'function'
         ? { state: 'supported', reason: 'capabilities-available', evidence: 'local-config-repair' }

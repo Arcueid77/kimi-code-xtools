@@ -42,6 +42,8 @@ export const featureDefinitions = [
     description: ['只调整独立的 KaTeX 公式。长公式可横向滚动。', 'Center KaTeX display equations and keep wide formulas scrollable.'] },
   { id: 'appearance.user-css', title: ['本地自定义 CSS', 'Local custom CSS'], risk: 'medium', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
   { id: 'appearance.user-scripts', title: ['本地外观脚本', 'Local appearance scripts'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
+  { id: 'settings.model-refresh', title: ['配置变化后刷新本机模型', 'Refresh local models on config changes'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true,
+    description: ['返回窗口或定期检查 config.toml。仅更新本机模型列表，不切换所选主机。', 'Check config.toml on focus and periodically. Refresh only the local catalog without switching hosts.'] },
   { id: 'settings.config-repair', title: ['配置异常检测与修复', 'Config deprecation repair'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'settings.webdav', title: ['WebDAV 设置同步', 'WebDAV settings sync'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true },
 ];
