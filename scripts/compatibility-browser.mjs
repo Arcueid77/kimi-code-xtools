@@ -1037,6 +1037,15 @@ async function exercise(manifest, boot) {
   } catch (error) { result.textContent = error.stack || error.message; }
 }
 
+export function nativeStoreAccessor(source, name) {
+  const symbol = source.match(new RegExp('([\\w$]+)=[\\w$]+\\("kimi\\.' + name + '"'))?.[1];
+  // A minified identifier can contain a literal $ (e.g. $se for kimi.models).
+  const accessor = symbol && source.match(new RegExp('function ([\\w$]+)\\(\\)\\{return ' +
+    symbol.replaceAll('$', '\\$') + '\\(([\\w$]+)\\)\\}'));
+  if (!accessor) throw new Error('Native store accessor changed: kimi.' + name);
+  return accessor;
+}
+
 export async function verifyBrowser(directory, resources, contract) {
   const assets = join(resources, 'desktop-dist', 'assets');
   const load = name => readFileSync(join(assets, name), 'utf8');
@@ -1061,10 +1070,7 @@ export async function verifyBrowser(directory, resources, contract) {
   if (!reduce || !drop || parser < 0 || methods.some(m => !m)) throw new Error('Native workspace action probe changed');
   const actions = main.slice(parser, drop.index) + '\nexport { ' + drop[1] + ' as dropItems };' +
     '\nexport const actions = {' + methods.join(',') + '};';
-  function store(name) {
-    const symbol = source.match(new RegExp('([\\w$]+)=[\\w$]+\\("kimi\\.' + name + '"'))?.[1];
-    return source.match(new RegExp('function ([\\w$]+)\\(\\)\\{return ' + symbol + '\\(([\\w$]+)\\)\\}'));
-  }
+  const store = name => nativeStoreAccessor(source, name);
   const exports = [store('workspaces')[1] + ' as testWorkspaces', store('workspaces')[2] + ' as testPinia',
     store('models')[1] + ' as testModels',
     store('files')[1] + ' as testFiles', store('auth')[1] + ' as testAuth', store('sessionViews')[1] + ' as testSessionViews',

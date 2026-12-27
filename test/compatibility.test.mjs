@@ -4,6 +4,7 @@ import { desktopPolicy, desktopSupport, validDesktopPolicy } from '../src/compat
 import { workspaceActionProbe, workspaceLoader } from '../src/workspace.mjs';
 import { checkDesktopSupport } from '../scripts/desktop.mjs';
 import { inspectInstaller, parseFeed, verifyContract, verifyRoutes } from '../scripts/compatibility-check.mjs';
+import { nativeStoreAccessor } from '../scripts/compatibility-browser.mjs';
 import { promptRoute } from '../scripts/remote-bridge.mjs';
 import { patchTerminalEntry } from '../scripts/terminal-entry.mjs';
 import { readFile } from 'node:fs/promises';
@@ -35,6 +36,14 @@ test('1.8 stable patches share capabilities but require separate renderer approv
     assert.equal(desktopSupport(other), 'unverified');
     assert.throws(() => checkDesktopSupport(other, true), /Unverified/);
   }
+});
+
+test('the browser probe matches literal dollar signs in minified Pinia symbols without accepting a different store', () => {
+  const declaration = 'const $se=_n("kimi.models",()=>{});function other(){return se(In)}';
+  const source = declaration + 'function an(){return $se(In)}';
+  assert.deepEqual(nativeStoreAccessor(source, 'models').slice(1), ['an', 'In']);
+  assert.throws(() => nativeStoreAccessor(declaration, 'models'), /kimi\.models/);
+  assert.throws(() => nativeStoreAccessor(source, 'prompt'), /kimi\.prompt/);
 });
 
 test('native terminal accepts legacy, computed and extended factories, rejects ambiguous matches', () => {
