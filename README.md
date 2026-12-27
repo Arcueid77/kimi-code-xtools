@@ -4,7 +4,7 @@
 
 **Kimi Code Desktop 的开源增强工具箱。** 在历史会话里找回上周跑过的命令，把本机 CLI 会话导入桌面，或请另一个模型在右侧栏审阅代码。用多台电脑时，还能在同一窗口继续远端对话并处理审批。
 
-**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [试用 v1.6.0-beta.3](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.3) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
+**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.3) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
 
 | Windows x64 | 选择安装包 | 怎么打开 |
 | --- | --- | --- |
@@ -23,9 +23,9 @@ macOS 和 Linux 提供 x64、arm64 启动器开发包。[平台支持](docs/supp
 
 本机正文搜索和交接预览均在本机处理。**推荐** 预设会在登录后查询 Kimi 设备列表，只用本机时可在 **功能** 中切换为 **本机增强**。交接到远端项目时，创建草稿就会把 Markdown 上传到目标主机，请先检查预览内容。
 
-## 1.6 预览版
+## 1.6 新功能
 
-从 **v1.6.0-beta.2** 起，**孤立本地会话** 和 **额度恢复后继续** 的入口默认可用。升级会保留已保存的关闭设置。若看不到入口，可在 **XTools → 功能** 将对应选项改为 **自动**。
+**孤立本地会话** 和 **额度恢复后继续** 的入口默认可用。升级会保留已保存的关闭设置。若看不到入口，可在 **XTools → 功能** 将对应选项改为 **自动**。
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |

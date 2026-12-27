@@ -4,7 +4,7 @@
 
 **An open-source enhancement toolkit for Kimi Code Desktop.** Search past chats for a command from last week, bring a local CLI session into Desktop, or ask a second model to review code in the right sidebar. When you work across machines, you can continue remote chats and handle approvals in the same window.
 
-**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Try v1.6.0-beta.3](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.3) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
+**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.3) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
 
 | Windows x64 | Choose this file | How to start |
 | --- | --- | --- |
@@ -23,9 +23,9 @@ Open **XTools** below **Search** in the sidebar and choose a task under **Overvi
 
 Local text search and handoff previews run on your computer. After sign-in, the **Recommended** preset checks your Kimi device list. Switch to **Local only** in **Features** to turn off Remote Control. Creating a draft in a remote project uploads a Markdown file to that host, so check the contents first.
 
-## What's new in the 1.6 preview
+## What's new in 1.6
 
-Starting with **v1.6.0-beta.2**, XTools shows the **Orphaned local sessions** source and the **Continue after a quota reset** checkbox by default. Upgrades preserve saved **Off** settings. If either option is missing, set it to **Auto** under **XTools → Features**.
+XTools shows the **Orphaned local sessions** source and the **Continue after a quota reset** checkbox by default. Upgrades preserve saved **Off** settings. If either option is missing, set it to **Auto** under **XTools → Features**.
 
 | Task | How to do it |
 | --- | --- |
