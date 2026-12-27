@@ -301,14 +301,15 @@ test('the manifest stops unknown or blocked automatic updates before checkout, t
   })).reason, 'desktop-changed');
   build = { ...build, bundleHash: desktopPolicy.tested.find(item => item.version === '1.7.1').hash };
   assert.equal((await checkForRelease(base, { ...options, checkout: replaceBuild })).reason, 'desktop-changed');
-  for (const desktopVersion of ['1.7.2', '1.8.0']) {
+  const reviewed = ['1.7.2', '1.8.0', '1.8.1'];
+  for (const desktopVersion of reviewed) {
     build = { desktopVersion, bundleHash: desktopPolicy.tested.find(item => item.version === desktopVersion).hash };
     manifest.compatibility = { ...desktopPolicy, tested: desktopPolicy.tested.filter(item => item.version !== desktopVersion) };
     assert.equal((await checkForRelease(base, options)).phase, 'unverified');
     manifest.compatibility = desktopPolicy;
     assert.equal((await checkForRelease(base, { ...options, checkout: replaceBuild })).reason, 'desktop-changed');
   }
-  assert.equal(downloads, 4);
+  assert.equal(downloads, 2 + reviewed.length);
 });
 
 test('rollback needs an observed healthy release, matching Desktop, exact consent and verified historical manifest', async (t) => {

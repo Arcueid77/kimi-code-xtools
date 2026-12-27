@@ -189,7 +189,7 @@ test('review results ignore inherited turns, missing usage and unstructured verd
 });
 
 test('KAP uses one side agent per review, never sets the main model and closes only the created agent', async () => {
-  for (const version of ['1.7.0', '1.7.2', '1.8.0']) {
+  for (const version of ['1.7.0', '1.7.2', '1.8.0', '1.8.1']) {
     const calls = [];
     const modern = version !== '1.7.0';
     const kap = createAdvisorKap({ session: 'session_1', version, uuid: () => 'prompt', pause: async () => {},
@@ -198,7 +198,7 @@ test('KAP uses one side agent per review, never sets the main model and closes o
         if (path.endsWith(':btw')) return { agent_id: 'agent-1' };
         if (path.endsWith(':close')) return { closed: true };
         if (path.includes('/turns?')) return { turns: [turn('prompt', 'XTOOLS_OK\npass')] };
-        if (version === '1.8.0') return { prompt_id: 'prompt', submitted: true, accepted_as: options.body.agent_id ? 'turn' : 'steer' };
+        if (version.startsWith('1.8.')) return { prompt_id: 'prompt', submitted: true, accepted_as: options.body.agent_id ? 'turn' : 'steer' };
         return { prompt_id: 'prompt', status: 'running' };
       } });
     const result = await kap.review(model, 'inspect', signal);

@@ -151,7 +151,7 @@ async function exercise(manifest, boot) {
     // Inspect every feature, including those disabled by default, without
     // starting them. Keep the real Pinia stores and component implementations.
     for (const load of [native.testFiles, native.testAuth, native.testSessionViews, native.testModels]) load();
-    if (boot.desktopVersion === '1.8.0') {
+    if (native.testSchema) {
       const { localQueue, installQuotaContinue } = await import('/src/quota-continue.mjs');
       const prompt = native.testPrompt();
       const approvals = native.testApprovals();
@@ -1071,7 +1071,9 @@ export async function verifyBrowser(directory, resources, contract) {
     store('sessions')[1] + ' as testSessions', store('hosts')[1] + ' as testHosts', reduce + ' as testReduce'];
   const init = /let ([\w$]+)=null;function ([\w$]+)\(e\)\{\1=e\}function [\w$]+\(\)\{if\(\1===null\)throw new Error\("\[@moonshot-ai\/app-client\] client api not initialized/.exec(source);
   if (init) exports.push(init[2] + ' as testInit');
-  if (contract.version === '1.8.0') {
+  // All stable 1.8 patch releases must exercise the editor and quota stores.
+  // Keep the older prerelease fixtures on their original contract.
+  if (/^1\.8\.\d+$/.test(contract.version)) {
     for (const name of ['prompt', 'approvals', 'connection']) {
       exports.push(store(name)[1] + ' as test' + name[0].toUpperCase() + name.slice(1));
     }

@@ -208,7 +208,7 @@ For a custom install directory, append `-- --app "installation path"` to the com
 
 ### Feature management and safe mode
 
-**Desktop compatibility** The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, and 1.8.0. Unverified builds require confirmation. Open **XTools → Features** for individual checks, and check **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
+**Desktop compatibility** The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, 1.8.0, and 1.8.1. Unverified builds require confirmation. Open **XTools → Features** for individual checks, and check **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
 
 Open **XTools → Features** to choose **Auto**, **On**, or **Off** for each feature. Auto and On both run compatibility checks. The page shows effective state, dependencies, and any restart requirement.
 

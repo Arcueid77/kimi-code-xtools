@@ -123,6 +123,31 @@
     "digest": "1l0VtuMeUmi4cK/dDqnejbOdn7IVejJ2fEe+kUwK6nWAe9B6yBYyfzoLFWU+69zLtDdmwizEVBDuv2IsCcKUYw=="
   },
   {
+    "version": "1.8.1",
+    "hash": "efd3f011a8c7f952741e1c5b81b527a5dd7b1032e2d69ec70f817e321429e2c2",
+    "method": "PUT",
+    "accepted": [
+      "POST",
+      "PUT"
+    ],
+    "refresh": "api",
+    "sessionUi": true,
+    "transport": true,
+    "metrics": true,
+    "preview": true,
+    "folderDrop": true,
+    "undo": true,
+    "cancel": true,
+    "steer": true,
+    "terminal": true,
+    "tray": true,
+    "workspace": "accessor",
+    "controls": true,
+    "composer": true,
+    "size": 152758152,
+    "digest": "lbSR8btkjcFiA3+y943vAaI8wDKgGPd+Kkkperb7/+QNHHAoPienZG+WGh4Jh5bW1IM3C6Q+zTGw5bUQWonJKg=="
+  },
+  {
     "version": "1.8.0-canary.20261218032515-de6c33a",
     "hash": "30f548cfa67011f402eb3bf597a28332a2c03c022a5c1a886f3934f1fa316aa5",
     "method": "PUT",

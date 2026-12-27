@@ -23,6 +23,20 @@ test('the bundled installer and runtime require the exact stable version and ren
   assert.equal(validDesktopPolicy({ ...desktopPolicy, schema: 2 }), false);
 });
 
+test('1.8 stable patches share capabilities but require separate renderer approval', () => {
+  const current = { desktopVersion: '1.8.1', bundleHash: 'efd3f011a8c7f952741e1c5b81b527a5dd7b1032e2d69ec70f817e321429e2c2' };
+  const previous = desktopPolicy.tested.find(row => row.version === '1.8.0');
+  assert.equal(desktopSupport(current), 'matched');
+  for (const other of [
+    { ...current, desktopVersion: previous.version },
+    { ...current, bundleHash: previous.hash },
+    { ...current, desktopVersion: '1.8.2' },
+  ]) {
+    assert.equal(desktopSupport(other), 'unverified');
+    assert.throws(() => checkDesktopSupport(other, true), /Unverified/);
+  }
+});
+
 test('native terminal accepts legacy, computed and extended factories, rejects ambiguous matches', () => {
   for (const [resolver, tail] of [['const t=ws.visibleWorkspace?.hostId;', ''],
     ['const{visibleWorkspace:e}=zs(),t=e.value?.hostId;', ''],
