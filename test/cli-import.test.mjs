@@ -730,10 +730,13 @@ test('CLI import routes are authenticated and independent of Remote Control', as
     assert.equal(prepared.status, 200);
     assert.match((await prepared.json()).text, /Local fixture/);
     assert.equal((await post('/cli-import/prepare', { source: 'claude', sessionId: '../../other' })).status, 400);
+    assert.deepEqual(await (await post('/cli-import/orphans', { visibleIds: [] })).json(), { sessions: [] });
+    assert.equal((await post('/features', setFeatureMode(settings, 'chat.orphan-sessions', 'off'))).status, 200);
     assert.equal((await post('/cli-import/orphans', { visibleIds: [] })).status, 403);
     assert.equal((await post('/features', setFeatureMode(settings, 'chat.orphan-sessions', 'on'))).status, 200);
     assert.deepEqual(await (await post('/cli-import/orphans', { visibleIds: [] })).json(), { sessions: [] });
     assert.equal((await post('/features', setFeatureMode(settings, 'chat.cli-import', 'off'))).status, 200);
+    assert.equal((await post('/cli-import/orphans', { visibleIds: [] })).status, 403);
     assert.equal((await fetch(url + '/cli-import/sessions', { headers })).status, 403);
   } finally {
     await host.close();

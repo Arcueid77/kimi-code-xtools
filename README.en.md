@@ -2,24 +2,42 @@
 
 [简体中文](README.md) · English
 
-**Find a code snippet, pick up where your CLI left off, or see which computer needs your approval.** XTools is an MIT-licensed extension for Kimi Code Desktop.
+**An open-source enhancement toolkit for Kimi Code Desktop.** Search past chats for a command from last week, bring a local CLI session into Desktop, or ask a second model to review code in the right sidebar. When you work across machines, you can continue remote chats and handle approvals in the same window.
 
-**[Download for Windows or try a development build](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Installation and removal](docs/installation.md) · [Platform support](docs/support.md) · [Changelog](CHANGELOG.md)
+**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Try v1.6.0-beta.2](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.2) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
 
 | Windows x64 | Choose this file | How to start |
 | --- | --- | --- |
-| **Try it first** | `*-windows-x64-portable.zip` | Quit Desktop, extract the entire archive and open `Launch.cmd`. No administrator access needed. Desktop files stay intact. |
-| **Automatic repair or native remote terminals** | `*-windows-x64.zip` | Extract the archive, run `Install.cmd` and reopen Desktop. This changes the startup entry and starts a helper at sign-in. Run `Uninstall.cmd` to restore the original entry. |
+| **Try it first** | `*-windows-x64-portable.zip` | Quit Kimi Code Desktop and extract the full archive. Start Desktop with `Launch.cmd` each time. No administrator access is required. The original files stay intact. |
+| **Automatic updates, repair after upgrades, or native remote terminals** | `*-windows-x64.zip` | Extract the archive, run `Install.cmd`, and reopen Desktop. The installer updates the startup entry and starts a maintenance helper at sign-in. Run `Uninstall.cmd` to restore the original entry. |
 
-**Desktop compatibility**　The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, and 1.8.0. Unverified builds require confirmation. See **XTools → Features** for individual checks and **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
+Development launchers for x64 and arm64 are available on macOS and Linux. [Platform support](docs/support.md) · [Desktop compatibility](docs/compatibility.md) · [MIT license](LICENSE)
 
-Open **XTools** below **Search** in the sidebar. **Quick start** in Overview takes you to a tool or its feature switch.
+## Quick start
 
-- **Find code or terminal output.** In **Overview → Quick start**, select **Enable and search** and look up a function name. Open a result to jump to its turn. Below the composer, check time to first token, speed, context usage and cache hit rate at a glance.
-- **Continue a chat from another tool.** In **Import sessions**, search local history from [24 tools](docs/feature-management.md#本机-cli-会话交接), including Claude Code, Codex CLI, MiniMax Code, ZCode, WorkBuddy and CodeBuddy. Review the redacted handoff before creating a local or remote draft. Nothing is sent by default. The original session stays intact.
-- **Check pending approvals.** Sign in with the same account on both computers. Leave Desktop running with Remote Control on at the destination. Select the device in **Remote hosts**, then open **Attention** to find chats awaiting approval or a reply.
+Open **XTools** below **Search** in the sidebar and choose a task under **Overview → Quick start**.
 
-Diagnostics, search and handoff previews run locally. The **Recommended** preset checks your Kimi device list after sign-in and connects to selected hosts. Choose **Local only** to turn off Remote Control. Remote handoffs upload Markdown to the destination host. Check the preview before transferring it.
+- **Find a piece of code.** Select **Enable and search** and enter a function name or error message. Open a match to jump back to the original message, code block, or terminal output.
+- **Continue a CLI conversation.** In **Import sessions**, search local history from [24 tools](docs/feature-management.md#本机-cli-会话交接). Check the preview (recognized secrets are masked), pick a project, and create a draft. Nothing is sent by default.
+- **Check pending approvals.** Sign in with the same account on both computers. Keep Desktop running with Remote Control enabled on the other computer. Select it under **Remote hosts**, then open **Attention** to see chats waiting for approval or a reply.
+
+Local text search and handoff previews run on your computer. After sign-in, the **Recommended** preset checks your Kimi device list. Switch to **Local only** in **Features** to turn off Remote Control. Creating a draft in a remote project uploads a Markdown file to that host, so check the contents first.
+
+## What's new in the 1.6 preview
+
+Starting with **v1.6.0-beta.2**, XTools shows the **Orphaned local sessions** source and the **Continue after a quota reset** checkbox by default. Upgrades preserve saved **Off** settings. If either option is missing, set it to **Auto** under **XTools → Features**.
+
+| Task | How to do it |
+| --- | --- |
+| Read a file before sending | Select a local or Remote Control project in a new chat and click **Browse files** beside the composer. Preview UTF-8 text and Markdown up to 128 KiB in read-only mode. Templates like `.env.example` stay visible, while live `.env` files are hidden and recognized secrets are masked in previews. |
+| Reference a file from another chat | Click **Reference project files** and filter by name. Results come from recent chats that read or edited files in the same project on the same host. Use the arrow keys and press **Enter** to insert `@relative/path` at the cursor without replacing your draft. |
+| Identify duplicate projects | **Overview** and **Diagnostics** list **Duplicate projects** when multiple project IDs point to the same path on one host. Compare IDs and available session counts. XTools leaves all projects untouched. |
+| Hand off a chat from a removed project | Choose **Import sessions → Source → Hidden or orphaned local sessions** for a read-only scan. Review the redacted preview. You can only create a draft in the current local project or a local project at the original path. The source stays intact. |
+| Continue after a quota reset | After a failed turn, select **Continue after a quota reset** above the composer. The box starts unchecked. Only one chat can wait at a time. Switching chats, typing, or sending manually cancels the reservation. |
+| Refresh local models | When you edit and save `config.toml` outside Desktop, XTools waits for the file to settle before refreshing the local model list. If a remote model is active, the refresh waits until you switch back to the local host. |
+| Center display equations | Enable **Center display math** in **Features**. Native alignment is the default, inline math stays unchanged, and wide equations still scroll horizontally. |
+
+**When will XTools send a message?** This feature makes no requests or disk reads until you select the box. XTools will attempt to send “Continue” at most once, and only if the local window has focus, the turn failed because of a confirmed rate limit, the exhausted quota window has reset, and the queues are empty. Sending uses quota. Failed attempts are never retried. Remote chats and uncertain states get reminders only.
 
 ## XTools in use
 
@@ -66,53 +84,69 @@ These screenshots show the English interface of XTools in Kimi Code Desktop 1.7.
 
 ## Features
 
+### Conversations and projects
+
 | Feature | How to use it |
 | --- | --- |
-| XTools workspace | Open **XTools** below **Search** to view metrics, adjust settings, manage features, and export diagnostics. |
-| Remote chats | Open **Remote hosts → Manage** below the sidebar project list. Select a device with Remote Control enabled, expand its projects, and continue a chat in the main conversation pane. |
-| Remote projects | Hover over a host or use Tab. The button to the left of **New project** expands or collapses projects on that host only. Click **New project**, open or create a folder, then click **Add project**. If the folder already belongs to a project, XTools takes you to it. |
+| Local text search | Search messages, code blocks, and saved terminal output in regular and archived chats. Results arrive in batches. Pause, resume, or cancel the scan at any time. Leaving the page pauses it. |
+| Import sessions | In **XTools → Import sessions**, filter by source, title, or original folder. Choose how many recent turns to include. You can exclude file paths and tool summaries separately. The preview marks masked, shortened, and omitted content. |
+| Copy a chat to another project | Right-click a sidebar chat and select **Copy Conversation to Another Project…**. Choose a host and project, then **Preview handoff** to review the user messages and Kimi replies. Select **Create draft**. Original attachments stay in the source chat. |
+| No project | Start a new chat and select **No project** below the option to add a project. These chats appear under **No project** on the host that owns them. |
+| Project and chat order | Project headers show counts for running chats and those waiting for input. Drag chats within a project or use **Alt+↑ / Alt+↓**. Reset to sort by recent activity. XTools remembers the manual project order for each remote host. |
+| Bookmarks and export | Add notes and tags to turn bookmarks, filter by tag, and jump back to the original turn. Export the current chat as Markdown from **Overview** or batch-export a ZIP and retry individual failures. |
+
+Imports and project handoffs create a new chat and leave the source intact. XTools triggers the native send action only if you explicitly choose to send immediately, after verifying the destination chat, full draft, and attachments. Long or remote handoffs upload a Markdown file to the destination host. [Handoff details](docs/feature-management.md#跨项目复制)
+
+When you create a chat without a project, Kimi Code Desktop registers `.kimi-code-xtools-standalone` in the home folder on that host. You may be asked to trust the folder the first time you open it.
+
+### Writing and code review
+
+| Feature | How to use it |
+| --- | --- |
+| [Execution model and advisors](docs/feature-management.md#执行模型与顾问) | Open **Advisor** beside the model picker, choose a model, and confirm what context to share. Click **Ask now** to see the question, reply, usage, and feedback in the right sidebar. Closing the sidebar keeps the review running. |
+| Prompt snippets | Search and insert reusable text from **Prompts**. You can omit snippets from settings exports. Imports keep local snippets unless you explicitly choose to replace them. |
+| File and diff search | Open a file and line reference in a reply. Search with **Ctrl+F / Command+F** and navigate with **Enter / Shift+Enter**. Search added, deleted, and context lines in Git diffs and conversation changes. |
+| Editors and folders | Choose an external editor from the local preview toolbar. Supported editors open at the selected line. On clients with native folder drop support, drag a folder onto the sidebar to add a project. |
+| Undo and paste | The native **Undo message** action removes that message and all later messages, then restores the text to the composer. Handle file changes separately. Enable paste tools in **Features** to strip formatting or turn long text into a TXT attachment. |
+| On-demand history images | Read the text first. Up to four project images load as they scroll into view. For five or more, select an image or **Load all**. Retry failed images or click a loaded image to see the original. |
+
+The picker defaults to **No advisor**, and your first selection starts in **Manual only** mode. You can also request reviews when the model asks, at set intervals, or when a task completes. Each consultation shares context and uses extra tokens, and automatic feedback requires separate opt-in. Reviews stay attached to their original chat when you switch away.
+
+### Speed, requests, and quota
+
+| Feature | How to use it |
+| --- | --- |
+| Composer metrics | See time to first token (TTFT), speed (tok/s), context usage, and cache hit rate. Hover for details or click the clock to pin them. Click the context count to open the native inspector when available. |
+| Requests & errors | Filter by host, project, model, time, or status. Find cache drops, cold cache writes, and compaction. Compare requested and returned models when both come from the same source. Open the original chat or export metadata. |
+| Quota and activity | **Overview** shows remaining quota, reset times, 5-hour and weekly usage curves, activity by day and model, a context breakdown, and observed compactions. Per-device totals are optional. |
+| Quota reminders | Enable the 10% reminder and allow notifications to keep checking once a minute during chats. Reminders alone never send a message. |
+
+**How is speed measured?** During generation, `≈ tok/s` is an estimate from successive reasoning and answer chunks. While you wait for output, a carried-over speed is labeled **Previous request**. For batched output, `≈ 57.1 tok/s · Avg` includes the wait for the first token. Failed or interrupted requests and incomplete samples show `— tok/s`. Other available metrics remain visible.
+
+Request history keeps up to 5,000 local records from the past 30 days. API-timed TPS on the requests page uses the streaming duration reported by the API, even for short replies. [Timing and usage details](docs/feature-management.md#诊断与用量边界)
+
+### Remote hosts
+
+| Feature | How to use it |
+| --- | --- |
+| Remote chats | Select a device under **Remote hosts → Manage** in the sidebar. The sidebar and project picker list local projects first, then group remote projects by host. Expand a project to continue a chat. Files and tasks stay on its host. |
+| Remote projects | Hover over a host or focus it with **Tab**. Click **New project**, choose or create a folder, then click **Add project**. Existing folders open their registered project. The collapse button affects only that host. |
 | Cross-device attention | Open **XTools → Attention** for running chats, requests for input, new completions, and recent failures. Disconnected devices show their last observed state. |
-| Remote attachments | Attach a file in the composer of a remote chat. The file uploads to that chat's host, with progress shown in the composer. |
 | Cross-device search | Use **Search** in the sidebar to find chats on this computer and connected devices. Each result shows its device and opens the original chat. |
-| Remote terminal | With the Windows installer, bind an SSH address under **Remote hosts → Manage → Terminal** and open the native terminal in a remote chat. |
-| Generation metrics | See TTFT, speed (tok/s), context usage and cache hit rate below the composer. Hover for details or click the clock to pin them. Click the context count to open the native inspector when available. |
-| Start at sign-in | On Windows, open **XTools → Settings → Interface & editing** to start Kimi Code through the installed app or portable launcher when you sign in. This setting is off by default and applies only to your Windows account. |
-| Chat history | View recent generation measurements for the active chat or export a local or remote conversation as Markdown in **XTools → Overview**. |
-| Requests & errors | Filter observed model steps and delivery states by device, project, model, time, and status. Inspect details and trends, open the conversation, or export metadata. |
-| Conversation tools | Export chats as a Markdown ZIP and retry failed items. Add notes and tags to turn bookmarks, filter them, and reopen the original turn. |
-| Copy conversations to another project | Right-click a sidebar chat and select **Preview handoff** to review user messages and Kimi replies. Choose a host and project, then **Create draft**. **Create and send** checks the full text and attachment IDs again before sending. If the check fails, review the draft manually. |
-| Import sessions | Open **XTools → Import sessions** to search local CLI sessions and review a redacted handoff. File paths and tool summaries follow the selected turns and can be excluded separately. The preview flags shortened or omitted content. Choose this computer or an online host you have enabled. Remote imports use a Markdown attachment and leave a draft by default. |
-| Prompt snippets | Search and insert text from **Prompts**. You can omit snippets from settings exports. File and WebDAV imports keep local snippets unless you explicitly choose replacement. |
-| Execution model and advisors | The picker defaults to **No advisor**. **When the model asks** waits for an explicit question. Set it as the host default to include missing instructions with the next message, including after compaction. Preview or cancel before sending. Each chat keeps reviewing in the background. Return to read and send advice. After a reload, XTools checks unfinished requests. Manual, scheduled and completion reviews remain available. Reviews share context and use extra tokens. Automatic feedback to the original chat requires separate consent. |
-| On-demand history images | Read the text first. Up to four project images load as they scroll into view. For five or more, choose an image or **Load all**. Retry failed images or click a loaded image to preview the original. |
-| Current account quota | **Overview** shows remaining quota, reset times and when the data was fetched. Enable the 10% reminder and allow notifications to keep checking once a minute during chats. |
-| Chats without a project | Open the project picker when starting a new chat and select **No project** below the action to add a project. |
-| Wide conversation column | Turn it on in **XTools → Settings**. Content still fits the available space in narrow windows. |
-| File previews | Open file and line references in replies. Search with **Ctrl+F / Command+F** and jump to the next or previous match with **Enter / Shift+Enter**. Search added, deleted, and context lines in both Git diffs and conversation change diffs. Switch back to a file tab to resume reading. |
-| Projects and sessions | Project headers show counts for running sessions and sessions waiting for input. Drag regular sessions within a project or use **Alt+↑ / Alt+↓**. The reset button restores recent-activity order. In manual project sort mode, remote project order is saved per host and restored when its list reloads or the host reconnects. |
-| Diagnostics and usage | Filter cache drops, cold cache writes, and compaction. Overview shows native context estimates, observed compactions, quota curves, and daily activity by model. Observed per-device totals are optional. |
-| Editing and local search | Use the native **Undo message** action beside an eligible user message to restore the text to the composer. Enable plain-text and TXT attachment paste or local history search separately. Search covers messages, code, and terminal tool output retained by KAP. Search continues in batches while you browse results. Pause, resume or cancel at any time. Leaving the page pauses the scan. Local previews can open in an external editor. Supported clients handle folder drops natively. |
-| Appearance and integrations | Adjust spacing, user message color, conversation font, and weight. Local CSS, appearance scripts, outbound notifications, and WebDAV have separate switches. Windows updates offer Stable and Beta channels. |
+| Remote attachments | Attach a file in a remote chat. The composer shows upload progress as the file transfers to that chat's host. |
+| Remote terminal | First [enable terminal support](#status-updates-and-removal) with the Windows installer. Bind an SSH address under **Remote hosts → Manage → Terminal**. Open the terminal from the chat header or press Ctrl + backtick. |
 
-Confirming Undo removes the selected message and all later messages from the conversation. Handle file changes separately. Outbound notifications use anonymous status summaries. WebDAV sync includes portable settings, simple SSH aliases, and bookmark anchors. Outbound credentials use Windows DPAPI, macOS Keychain, or Linux Secret Service. [Feature controls and limits](docs/feature-management.md)
+Native SSH hosts can coexist with XTools remote hosts. To add an SSH project, select the host and folder in Kimi Code Desktop's native SSH dialog. The remote terminal accepts an SSH alias, `user@host`, or `ssh://user@host:port`. Clear the address and save to remove the binding. [Remote Control maintenance](docs/remote-control.md)
 
-During generation, the strip estimates `≈ tok/s` from successive reasoning and answer chunks. A value carried over while waiting for output is labeled **Previous request**. After completion, XTools checks the streaming time against the same request’s output, including recorded timestamps for local history. If a complete stream was observed without API timing, the strip keeps an estimate.
+### Appearance and settings
 
-When local or remote output arrives in batches, **≈ 57.1 tok/s · Avg** means output tokens divided by the full model step duration, including the wait for the first token. Hover to see the timing basis, first response, and cache hit rate. Failed or interrupted requests and incomplete samples show **— tok/s**. Other available metrics remain visible.
-
-Request history retains up to 5,000 records from the past 30 days. Totals show known tokens and the number of samples with complete fields. First response from call start, first response from send time, and estimates each have their own timing basis. API-timed TPS uses the streaming time reported for a request, even for short replies. Model comparison requires an explicit requested and returned model pair from the same source.
-
-Chats without a project appear under **No project** on the host that owns them. Kimi Code Desktop registers `.kimi-code-xtools-standalone` in that host's user directory when it creates a chat. Opening it for the first time may prompt you to trust the working directory.
-
-XTools remote hosts use the account currently signed in. Kimi Code Desktop must remain running with Remote Control enabled on each host. Files and execution stay on the computer that owns the chat. Native SSH hosts can coexist with XTools remote hosts. To create an SSH project, use Kimi Code Desktop's native SSH entry and select the host and directory. [Remote Control maintenance notes](docs/remote-control.md)
-
-The sidebar and project picker list local projects first, then group remote projects by host. If the bridge disconnects, both the sidebar and the device manager show **Disconnected** and label the last known device status when available.
-
-With the Windows installer, the remote terminal accepts an SSH alias, `user@host`, or `ssh://user@host:port`. Open it from the chat header or press Ctrl + backtick. Windows hosts open the default SSH shell, and other hosts start in the project directory when it is available. Clear the address and save to remove the binding.
+- **Settings → Interface & editing** controls reading width, spacing, user message color, font, and weight. On Windows, both the installer and the portable launcher offer optional startup at sign-in for the current user.
+- **Settings → Configuration transfer** lets you import or export settings, or manually sync portable settings, simple SSH aliases, and bookmark anchors via WebDAV. WebDAV uploads include the text of your prompt snippets.
+- **Features** has separate switches for custom CSS, appearance scripts, and outbound notifications. Notifications send anonymous status summaries. Credentials use Windows DPAPI, macOS Keychain, or Linux Secret Service. [Feature controls and limits](docs/feature-management.md)
 
 ### Interface language
 
-Open **XTools → Settings → Interface language** and choose **Follow Kimi Code**, **简体中文**, or **English**. XTools follows Desktop's language by default. Changes take effect immediately and are saved on this computer.
+Open **XTools → Settings → Interface & editing → Interface language** and choose **Follow Kimi Code**, **简体中文**, or **English**. XTools follows Desktop by default. Changes take effect immediately and are saved on this computer.
 
 ## Installation
 
@@ -174,6 +208,8 @@ For a custom install directory, append `-- --app "installation path"` to the com
 
 ### Feature management and safe mode
 
+**Desktop compatibility** The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, and 1.8.0. Unverified builds require confirmation. Open **XTools → Features** for individual checks, and check **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
+
 Open **XTools → Features** to choose **Auto**, **On**, or **Off** for each feature. Auto and On both run compatibility checks. The page shows effective state, dependencies, and any restart requirement.
 
 Re-enabling Remote Control starts the bridge and reconnects the selected devices. Remote chats and attachments can be toggled in the current window.
@@ -195,6 +231,8 @@ Safe mode restores the official startup entry. Disabling it reapplies the saved 
 
 ### GitHub Release updates on Windows
 
+With the Windows installer, choose **Stable** or **Beta** under **XTools → Settings → Version & maintenance → Update channel**. If the maintenance service is disconnected, select **Recover service** before checking for updates. For the portable launcher, download and extract a new package.
+
 In **XTools → Settings → Version & maintenance**, set **Check for updates automatically** and **Install updates when found** independently. The install option applies to updates found by either a manual or scheduled check. When it is off, select **Update now** to install an available release once.
 
 Run the command below from the source directory to enable both options. For a custom Desktop installation, append `--app "installation directory"` after `enable`.
@@ -203,7 +241,7 @@ Run the command below from the source directory to enable both options. For a cu
 npm run desktop:update -- enable
 ```
 
-With scheduled checks enabled, the Windows helper reads the selected channel’s static manifest on GitHub Pages every six hours. Stable tracks regular releases and Beta tracks prereleases. Static checks work without a GitHub login and during API rate limits. The installer downloads the package from GitHub Releases and verifies its size, SHA-256 and tagged commit. Windows requests administrator approval when it needs to write to a protected Desktop installation.
+With scheduled checks enabled, the Windows helper reads the selected channel's static manifest on GitHub Pages every six hours. Stable tracks regular releases, and Beta tracks prereleases. Manifest checks work without a GitHub login and remain unaffected by API rate limits. The installer still downloads the package from GitHub Releases and verifies its size, SHA-256, and tagged commit. Windows requests administrator approval when it needs to write to a protected Desktop installation.
 
 Idle windows reload after installation. Windows that are generating or contain an unsent draft show **Update ready, awaiting reload**. Select **Reload now** to refresh immediately. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
 
@@ -216,13 +254,13 @@ Idle windows reload after installation. Windows that are generating or contain a
 
 ### Configuration repair
 
-Under **Settings → Version & maintenance**, review deprecated `[loop_control]` keys before applying a change. XTools checks the file revision, validates the TOML and backs up the original. If you edited the file in the meantime, review the new preview before proceeding.
+Go to **Settings → Version & maintenance → Kimi Code config check** and click **Check config**. XTools also checks for deprecated `[loop_control]` keys in `config.toml` on startup. When you confirm a repair, XTools validates the TOML and backs up the original. If the file has changed, review the updated preview first.
 
 ### Repair after Kimi Code updates
 
-The Windows installer keeps an offline copy outside the Desktop directory. When a Kimi Code update replaces the XTools entry or its assets, the helper restores the last installed version only if the Desktop version and main bundle SHA-256 match a tested build. It pauses on unknown builds and blocks incompatible versions. This recovery runs independently of GitHub Release checks.
+The Windows installer keeps an offline copy outside the Desktop directory. When a Kimi Code update overwrites the XTools entry or its assets, the helper restores the last installed version only if both the Desktop version and the main bundle SHA-256 match a verified build. It pauses on unverified builds and blocks known incompatible versions. Offline repair runs independently of GitHub Release checks.
 
-If the status says the repair is waiting for a refresh, reopen Kimi Code or navigate to **New Session** before pressing Ctrl+R. See `npm run desktop:update -- status` for the installed Release and repair state.
+If the status says repair is waiting for a refresh, reopen Kimi Code or switch to **New Session** and press `Ctrl+R`. Run `npm run desktop:update -- status` to check the installed Release and repair state.
 
 ## License
 

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { featurePreset } from '../src/feature-config.mjs';
 import { createQuotaReservation, localQueue } from '../src/quota-continue.mjs';
 
 function platform() {
@@ -41,10 +40,26 @@ function fixture(shared = platform(), id = 'chat') {
   return { api, value, sample, usage, usages, logs, restore, make: () => createQuotaReservation(api) };
 }
 
-test('all presets are opt-in, native optimistic/in-flight messages, compactions and approvals prevent sending', () => {
-  for (const profile of ['standard', 'compatible', 'full']) {
-    for (const id of ['chat.orphan-sessions', 'chat.quota-continue']) assert.equal(featurePreset(profile).features[id], 'off');
+test('idle polling does not inspect a session, read quota or access storage before booking or after cancellation', async t => {
+  const { api, make } = fixture();
+  const calls = [t.mock.method(api, 'context'), t.mock.method(api, 'inspect'), t.mock.method(api, 'read'),
+    t.mock.method(api.storage, 'getItem'), t.mock.method(api.storage, 'setItem')];
+  const reserve = make();
+  async function pollIdle() {
+    assert.equal(reserve.active, false);
+    await reserve.poll();
+    await reserve.poll();
+    for (const fn of calls) assert.equal(fn.mock.callCount(), 0);
   }
+  await pollIdle();
+  await reserve.start();
+  assert.equal(reserve.status, 'waiting');
+  reserve.cancel();
+  for (const fn of calls) fn.mock.resetCalls();
+  await pollIdle();
+});
+
+test('native optimistic/in-flight messages, compactions and approvals prevent sending', () => {
   const prompts = { queueBySession: {}, queuedBySession: {}, optimisticMessagesBySession: {}, inFlightBySession: {},
     pendingCompactionBySession: {}, heldFirstPromptBySession: {} };
   const approvals = { approvalsBySession: {}, questionsBySession: {} };

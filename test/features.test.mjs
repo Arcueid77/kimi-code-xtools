@@ -41,7 +41,7 @@ test('the feature management table lists every supported feature once', async ()
   assert.deepEqual(ids.sort(), featureDefinitions.map((item) => item.id).sort());
 });
 import { createFeatureManager, createScope } from '../src/feature-manager.mjs';
-import { featurePreset, setFeatureMode } from '../src/feature-config.mjs';
+import { featurePreset, normalizeFeatures, setFeatureMode } from '../src/feature-config.mjs';
 import { createPatchManager } from '../src/patch-manager.mjs';
 import { createRemoteAdapter, installRemoteAdapter, nativeAccountDevices } from '../src/remote-adapter.mjs';
 import { startControlHost } from '../scripts/control-host.mjs';
@@ -52,6 +52,21 @@ import { readBridgeEndpoint } from '../scripts/update-state.mjs';
 
 const settings = (features) => ({ features });
 const supported = () => ({ state: 'supported' });
+
+test('quota reservations and orphan import default to available, respect saved modes and leave display math opt-in', () => {
+  for (const profile of ['standard', 'compatible', 'full', 'custom']) {
+    const preset = featurePreset(profile);
+    const expected = profile === 'full' ? 'on' : 'auto';
+    assert.equal(preset.features['appearance.math-center'], 'off');
+    for (const id of ['chat.quota-continue', 'chat.orphan-sessions']) {
+      assert.equal(preset.features[id], expected);
+      delete preset.features[id];
+      assert.equal(normalizeFeatures(preset).features[id], expected);
+      preset.features[id] = 'off';
+      assert.equal(normalizeFeatures(preset).features[id], 'off');
+    }
+  }
+});
 
 test('feature lifetimes follow dependencies, tolerate failures and remain idempotent', async () => {
   const trace = [];
