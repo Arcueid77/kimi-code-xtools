@@ -53,7 +53,10 @@ export function nativeControls(main, load) {
     }
     // The workspace loader is private in 1.7. The native device API it calls
     // is shared with the main bundle and already maps the wire representation.
-    const api = exported(source, /mergeListedWorkspaces\(await ([\w$]+)\(\)\.listWorkspaces\(\),/.exec(source)?.[1]);
+    // 1.6.1 calls the same client getter inside the store, before the list is merged.
+    const getter = /mergeListedWorkspaces\(await ([\w$]+)\(\)\.listWorkspaces\(\),/.exec(source)?.[1] ??
+      /function ([\w$]+)\(\)\{if\(([\w$]+)===null\)throw new Error\("\[@moonshot-ai\/app-client\] client api not initialized[^"]*"\);return \2\}/.exec(source)?.[1];
+    const api = getter && source.includes('await ' + getter + '().listWorkspaces()') && exported(source, getter);
     if (api && bindings.some((item) => item.file === file && item.symbol === api)) {
       controls.deviceApi = { file, symbol: api };
     }

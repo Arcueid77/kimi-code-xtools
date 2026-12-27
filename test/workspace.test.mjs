@@ -59,6 +59,12 @@ test('native discovery accepts only an imported shared workspace accessor, indep
   assert.deepEqual(discover(boot, vendor).workspaceViews, { file: 'shared.js', symbol: 'd$' });
   assert.equal(discover(boot.replace('d$', 'factory'), vendor).workspaceViews, undefined);
   assert.equal(discover(boot, vendor.replace(views, '')).workspaceViews, undefined);
+  const legacy = 'function client(){if(api===null)throw new Error("[@moonshot-ai/app-client] client api not initialized");return api}' +
+    'async function list(){const rows=await client().listWorkspaces();merge(rows)}';
+  const older = vendor.replace(views, legacy).replace('shared as d$', 'client as d$');
+  assert.deepEqual(discover(boot, older).deviceApi, { file: 'shared.js', symbol: 'd$' });
+  assert.equal(discover(boot, older.replace('await client()', 'await other()')).deviceApi, undefined);
+  assert.equal(discover(boot.replace('d$', 'factory'), older).deviceApi, undefined);
 });
 
 test('recognizes a remote implicit standalone group and preserves custom names', () => {
