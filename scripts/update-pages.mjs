@@ -69,7 +69,8 @@ async function readPublished(repository, channel) {
   return readManifestBytes(response);
 }
 
-export async function stageFeeds(repository, releases, { expectedTag, readAsset, tagCommit, current = readPublished }) {
+export async function stageFeeds(repository, releases, { expectedTag, readAsset, tagCommit, current = readPublished,
+  warn = message => console.warn('::warning::' + message) }) {
   const selected = selectReleases(releases, expectedTag);
   const feeds = new Map();
   for (const channel of updateChannels) {
@@ -80,11 +81,22 @@ export async function stageFeeds(repository, releases, { expectedTag, readAsset,
     if (!record || (prior && !versionAtLeast(record.tag_name, prior.tag))) {
       throw new Error('Refusing to regress the ' + channel + ' feed');
     }
-    const manifest = assetFor(record, 'update.json');
-    const bytes = await readAsset(manifest.id);
-    const release = verifyManifest(repository, record, await tagCommit(record.tag_name), bytes);
-    if (prior?.tag === release.tag && digest(previous) !== digest(bytes)) throw new Error('Published tag changed: ' + release.tag);
-    feeds.set(channel, bytes);
+    try {
+      const manifest = assetFor(record, 'update.json');
+      const bytes = await readAsset(manifest.id);
+      const release = verifyManifest(repository, record, await tagCommit(record.tag_name), bytes);
+      if (prior?.tag === release.tag && digest(previous) !== digest(bytes)) throw new Error('Published tag changed: ' + release.tag);
+      feeds.set(channel, bytes);
+    } catch (error) {
+      // Pages deploys the entire site. A broken candidate in another channel
+      // can only keep its existing bytes after independently revalidating them.
+      if (!prior || prior.tag === record.tag_name || releaseChannel(expectedTag) === channel) throw error;
+      const old = releases.find(r => r.tag_name === prior.tag && String(r.id) === prior.id);
+      if (!old) throw error;
+      verifyManifest(repository, old, await tagCommit(prior.tag), previous);
+      warn('Could not verify ' + record.tag_name + '. Retaining verified ' + prior.tag + '.');
+      feeds.set(channel, previous);
+    }
   }
   if (!feeds.size) throw new Error('No published releases');
   return feeds;

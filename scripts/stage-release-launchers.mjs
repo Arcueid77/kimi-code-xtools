@@ -31,7 +31,7 @@ async function verify(archive, root, version) {
   ]);
   const pkg = JSON.parse(metadata.toString('utf8'));
   if (pkg.name !== 'kimi-code-xtools' || pkg.version !== version || !bundle.length ||
-      (pkg.xtoolsDesktopTarget === 'canary') !== version.includes('-canary.')) {
+      pkg.xtoolsDesktopTarget !== (version.includes('-canary.') ? 'canary' : 'stable')) {
     throw new Error('Launcher package does not match v' + version + ': ' + archive);
   }
   return createHash('sha256').update(bundle).digest('hex');

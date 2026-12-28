@@ -10,12 +10,11 @@ export const desktopPolicy = {
     { version: '1.8.0', hash: 'ca70dda63a214ad4b32a86f64fb22d60908c26429307547d8169d31930b47591' },
     { version: '1.8.1', hash: 'efd3f011a8c7f952741e1c5b81b527a5dd7b1032e2d69ec70f817e321429e2c2' },
   ],
-  // Keep schema 1's numeric-only Stable list readable by older updaters.
-  canary: [
-    { version: '1.9.0-canary.20261228085019-2019fa3', hash: '05f7c11a0a7f603fd818ff6b02eb71f39806de056b9eeb1663f0a5dd50176370' },
-  ],
+  canary: [],
   blocked: [],
 };
+
+export const canaryBuild = desktopPolicy.canary.length > 0;
 
 export function isDesktopCanary(version) {
   return typeof version === 'string' && /^\d{1,4}\.\d{1,5}\.\d{1,5}-canary\.\d{14}-[a-f0-9]{7,40}$/.test(version);

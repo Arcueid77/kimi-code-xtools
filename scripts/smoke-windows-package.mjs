@@ -28,16 +28,14 @@ async function exercise(bundle, app) {
     unregister(preview) { assert.equal(preview, canary); registrations.clear(); },
   };
   try {
-    if (canary) {
-      const stable = join(dirname(app), 'stable');
-      const renderer = join(stable, 'resources', 'desktop-dist');
-      await mkdir(renderer, { recursive: true });
-      await writeFile(join(stable, 'Kimi Code.exe'), '');
-      await writeFile(join(renderer, 'index.html'), original);
-      await assert.rejects(installPackage(stable, { base, startup }), /Canary/);
-      assert.equal(await readFile(join(renderer, 'index.html'), 'utf8'), original);
-      assert.equal(registrations.size, 0);
-    }
+    const other = join(dirname(app), 'other-client');
+    const renderer = join(other, 'resources', 'desktop-dist');
+    await mkdir(renderer, { recursive: true });
+    await writeFile(join(other, canary ? 'Kimi Code.exe' : 'Kimi Code Canary.exe'), '');
+    await writeFile(join(renderer, 'index.html'), original);
+    await assert.rejects(installPackage(other, { base, startup }), /Canary/);
+    assert.equal(await readFile(join(renderer, 'index.html'), 'utf8'), original);
+    assert.equal(registrations.size, 0);
     await assert.rejects(maintainPackage(app, '--safe', 'on', { base, startup }), /matching installed package/);
     assert.equal((await maintainPackage(app, '--status', undefined, { base })).safe, false);
     const installed = await installPackage(app, { base, startup });

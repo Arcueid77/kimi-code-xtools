@@ -11,6 +11,7 @@ import { bridgeRequest, isCanaryProfile, liveBridge, readHelperEndpoint, windows
 import { isSafeMode } from './feature-settings.mjs';
 import { windowsLoader, windowsStartup } from './windows-startup.mjs';
 import { liveSupervisor, stopSupervisor } from './maintenance-supervisor.mjs';
+import { canaryBuild } from '../src/compatibility.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
@@ -23,7 +24,7 @@ export function isWindowsDesktop(renderer) {
   return Boolean(windowsDesktopExecutable(renderer));
 }
 
-export function profileDirectory(canary = false) {
+export function profileDirectory(canary = canaryBuild) {
   return join(homedir(), '.kimi-code-xtools', ...(canary ? ['canary'] : []), 'remote');
 }
 

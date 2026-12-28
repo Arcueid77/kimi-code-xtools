@@ -307,6 +307,25 @@ async function fixture(context) {
   return { directory, app, base, updates, launch };
 }
 
+test('mixed historical manifests cannot move an installed client to the other family, even with approval', async (t) => {
+  const { base } = await fixture(t);
+  const regular = { version: '2.0.0', hash: 'a'.repeat(64) };
+  const preview = { version: '2.0.0-canary.20261221010203-fedcba1', hash: 'b'.repeat(64) };
+  const compatibility = { schema: 1, tested: [regular], canary: [preview], blocked: [] };
+  for (const [channel, tag, client] of [
+    ['canary', 'v9.0.0-canary.1', regular], ['beta', 'v9.0.0-beta.1', preview], ['stable', 'v9.0.0', preview],
+  ]) {
+    await setUpdateChannel(base, channel);
+    const options = {
+      lookup: async () => ({ id: '87', tag, compatibility }), force: true,
+      identify: async () => ({ desktopVersion: client.version, bundleHash: client.hash }),
+      checkout: assert.fail, install: assert.fail,
+    };
+    assert.equal((await checkForRelease(base, options)).phase, 'incompatible');
+    assert.equal((await checkForRelease(base, { ...options, mode: 'install', approvedTag: tag })).phase, 'incompatible');
+  }
+});
+
 test('the manifest stops unknown or blocked automatic updates before checkout, then rechecks after download', async (t) => {
   const { base } = await fixture(t);
   const manifest = { ...updateManifest('v9.0.0', 'a'.repeat(40), Buffer.from('installer')), compatibility: desktopPolicy };
@@ -944,7 +963,7 @@ test('restores a replaced Kimi renderer from the offline cache and records a pen
   await writeFile(join(app, 'assets', 'main-upgraded.js'), 'export const upgraded = true;');
   const { stamp } = await probeRepair(base);
   assert.equal((await probeRepair(base)).stamp, stamp);
-  const { version, hash } = desktopPolicy.tested[0];
+  const { version, hash } = desktopPolicy.tested[0] ?? desktopPolicy.canary[0];
   const unknown = await checkForRepair(base, stamp, { install: () => assert.fail('unknown native build') });
   assert.equal(unknown.phase, 'unverified');
   for (const build of [{ desktopVersion: version, bundleHash: '0'.repeat(64) }, { desktopVersion: '99.0.0', bundleHash: hash }]) {
