@@ -25,7 +25,7 @@ export async function installRuntime(window, boot = {}, css) {
 
   let settings, metricsHidden;
   try {
-    settings = normalizeFeatures(JSON.parse(window.localStorage.getItem(featureStorageKey(boot.portable)) ?? 'null'));
+    settings = normalizeFeatures(JSON.parse(window.localStorage.getItem(featureStorageKey(boot.portable, boot.canary)) ?? 'null'));
     metricsHidden = window.localStorage.getItem('kimi-code-xtools.show-tps') === 'false';
   } catch {}
   const installed = normalizeFeatures(boot.settings) ?? featurePreset('standard', { terminalInstalled: boot.terminal });
@@ -80,7 +80,7 @@ export async function installRuntime(window, boot = {}, css) {
     void (async () => {
       const current = await runtime.control.settings().catch(() => null);
       if (controller.phase === 'closed') return;
-      if (current?.safe || (!current && await readSafetyMarker(window, fetch, boot.portable))) {
+      if (current?.safe || (!current && await readSafetyMarker(window, fetch, boot.portable, boot.canary))) {
         await controller.dispose();
         return;
       }

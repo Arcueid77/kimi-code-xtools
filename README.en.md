@@ -4,7 +4,7 @@
 
 **An open-source enhancement toolkit for Kimi Code Desktop.** Search past chats for a command from last week, bring a local CLI session into Desktop, or ask a second model to review code in the right sidebar. When you work across machines, you can continue remote chats and handle approvals in the same window.
 
-**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.3) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
+**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.3) · [Canary release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
 
 | Windows x64 | Choose this file | How to start |
 | --- | --- | --- |
@@ -208,7 +208,7 @@ For a custom install directory, append `-- --app "installation path"` to the com
 
 ### Feature management and safe mode
 
-**Desktop compatibility** The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, 1.8.0, and 1.8.1. Unverified builds require confirmation. Open **XTools → Features** for individual checks, and check **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
+**Desktop compatibility** The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, 1.8.0, and 1.8.1. Canary builds are reviewed individually. Unverified builds require confirmation. Open **XTools → Features** for individual checks, and check **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
 
 Open **XTools → Features** to choose **Auto**, **On**, or **Off** for each feature. Auto and On both run compatibility checks. The page shows effective state, dependencies, and any restart requirement.
 
@@ -231,7 +231,9 @@ Safe mode restores the official startup entry. Disabling it reapplies the saved 
 
 ### GitHub Release updates on Windows
 
-With the Windows installer, choose **Stable** or **Beta** under **XTools → Settings → Version & maintenance → Update channel**. If the maintenance service is disconnected, select **Recover service** before checking for updates. For the portable launcher, download and extract a new package.
+Using both Kimi Code and Kimi Code Canary? Keep your regular XTools installation and run `Install.cmd` from the [Canary package](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) for the Canary client. Each installation has its own updates, repair tools and uninstaller.
+
+Starting with v1.6.1-canary.1, Windows installer users can choose **Stable**, **Beta** or **Canary** under **XTools → Settings → Version & maintenance → Update channel**. If the maintenance service is disconnected, select **Recover service** before checking for updates. For the portable launcher, download and extract a new package.
 
 In **XTools → Settings → Version & maintenance**, set **Check for updates automatically** and **Install updates when found** independently. The install option applies to updates found by either a manual or scheduled check. When it is off, select **Update now** to install an available release once.
 
@@ -241,7 +243,7 @@ Run the command below from the source directory to enable both options. For a cu
 npm run desktop:update -- enable
 ```
 
-With scheduled checks enabled, the Windows helper reads the selected channel's static manifest on GitHub Pages every six hours. Stable tracks regular releases, and Beta tracks prereleases. Manifest checks work without a GitHub login and remain unaffected by API rate limits. The installer still downloads the package from GitHub Releases and verifies its size, SHA-256, and tagged commit. Windows requests administrator approval when it needs to write to a protected Desktop installation.
+With scheduled checks enabled, the Windows helper reads the selected channel's static manifest on GitHub Pages every six hours. Stable tracks regular releases, Beta previews new features and Canary follows Kimi Code Canary. Manifest checks work without a GitHub login and remain unaffected by API rate limits. The installer still downloads the package from GitHub Releases and verifies its size, SHA-256, and tagged commit. Windows requests administrator approval when it needs to write to a protected Desktop installation.
 
 Idle windows reload after installation. Windows that are generating or contain an unsent draft show **Update ready, awaiting reload**. Select **Reload now** to refresh immediately. Remote conversations reopen on their original hosts. If Desktop is closed, it loads the update the next time it opens.
 

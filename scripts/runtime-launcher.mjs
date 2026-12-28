@@ -14,10 +14,11 @@ import { createDesktopStartup } from './desktop-startup.mjs';
 import { desktopInstances, kimiDirectory } from './remote-auth.mjs';
 import { startMaintenanceSupervisor } from './maintenance-supervisor.mjs';
 import { diagnosticsPath, isSafeMode, readFeatures, setSafeMode } from './feature-settings.mjs';
-import { acquireProcessLock, inspectProcessLock, liveBridge, readJson, writeAtomic, writeJson } from './update-state.mjs';
+import { acquireProcessLock, inspectProcessLock, isCanaryProfile, liveBridge, readJson, writeAtomic, writeJson } from './update-state.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const runtimeHome = (platform = process.platform) => join(homedir(), '.kimi-code-xtools', ...(platform === 'win32' ? ['portable', 'remote'] : ['remote']));
+const runtimeHome = (platform = process.platform, canary = false) => join(homedir(), '.kimi-code-xtools',
+  ...(canary ? ['canary'] : []), ...(platform === 'win32' ? ['portable'] : []), 'remote');
 const launchFile = (base) => join(base, 'runtime-instance.json');
 const lockFile = (base) => join(base, 'runtime.pid');
 const safeOpen = '请正常退出 Kimi Code，再从 XTools 启动入口重开。';
@@ -29,8 +30,8 @@ export function desktopEntry(executable) {
     'Categories=Development;', 'StartupNotify=true', ''].join('\n');
 }
 
-async function setDesktopEntry(wrapper, install, app, startMenu) {
-  if (process.platform === 'win32') return setWindowsShortcut({ wrapper, app, install, startMenu });
+async function setDesktopEntry(wrapper, install, app, startMenu, canary) {
+  if (process.platform === 'win32') return setWindowsShortcut({ wrapper, app, install, startMenu, canary });
   if (startMenu) throw new Error('此开始菜单入口适用于 Windows。');
   if (process.platform !== 'linux') throw new Error('.desktop 入口适用于 Linux。');
   const folder = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'applications');
@@ -191,7 +192,7 @@ export async function launchRuntime({ app, platform = process.platform, base = r
         }
         const preferences = await readFeatures(base);
         const states = await attachment.update(bundle.content, { revision: bundle.revision, desktopVersion: app.version ?? identity?.version,
-          runtime: true, portable, terminal: false, settings: preferences.settings });
+          runtime: true, portable, canary: isCanaryProfile(base), terminal: false, settings: preferences.settings });
         if (states.some((state) => state.phase === 'running')) {
           hasRun = true;
           report('Kimi Code 已加载 XTools ' + bundle.revision.slice(0, 8) + '。');
@@ -235,7 +236,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
         !['--enable', '--safe', '--status', '--verify-package', '--inspect', '--remove-login-entry', '--login'].includes(values[0]))) {
       throw new Error('用法：runtime-launcher [--app 路径] [--bundle 文件] [--enable | --safe | --status | --inspect | --[remove-]desktop-entry | --[remove-]start-menu-entry | --remove-login-entry]');
     }
-    const base = runtimeHome();
+    const canary = (await readJson(join(root, 'package.json')))?.xtoolsDesktopTarget === 'canary' ||
+      (process.platform === 'win32' && Boolean(app && /[\\/]Kimi Code Canary(?:\.exe)?[\\/]*$/i.test(resolve(app))));
+    const base = runtimeHome(process.platform, canary);
     if (values.includes('--verify-package')) {
       const data = await loadBundle(bundle);
       console.log(JSON.stringify({ revision: data.revision, platform: process.platform, arch: process.arch }));
@@ -247,7 +250,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       await once(child, 'spawn');
       child.unref();
     } else if (shortcut) {
-      console.log(await setDesktopEntry(wrapper, !shortcut[1], app, shortcut[2] === 'start-menu'));
+      console.log(await setDesktopEntry(wrapper, !shortcut[1], app, shortcut[2] === 'start-menu', canary));
     } else if (values.includes('--remove-login-entry')) {
       if (process.platform !== 'win32') throw new Error('此开机启动入口适用于 Windows。');
       await createDesktopStartup({ stateDir: base, portable: true }).removePortable();
@@ -261,12 +264,12 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       console.log(JSON.stringify({ safe: await isSafeMode(base), launcher: state?.revision, renderer,
         desktopVersion: diagnostics?.desktopVersion, helperReady: Boolean(helper) }));
     } else {
-      const installation = await discoverKimi({ app });
+      const installation = await discoverKimi({ app, canaryOnly: canary });
       if (values.includes('--inspect')) console.log(JSON.stringify(installation));
       else {
         const shutdown = new AbortController();
         for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => shutdown.abort());
-        const state = await launchRuntime({ app: installation, bundlePath: bundle, signal: shutdown.signal,
+        const state = await launchRuntime({ app: installation, base, bundlePath: bundle, signal: shutdown.signal,
           log(message) {
             console.log(message);
             if (wrapper && message.includes(safeOpen)) reportLauncherError(message);

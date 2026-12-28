@@ -18,18 +18,31 @@ async function exercise(bundle, app) {
     await Promise.all([import(pathToFileURL(join(bundle, 'setup.mjs')).href), from('desktop-bridge-install.mjs'), from('desktop.mjs'),
       from('repair-state.mjs'), from('update-state.mjs'), from('release-updater.mjs'), from('maintenance-supervisor.mjs')]);
   const manifest = JSON.parse(await readFile(join(bundle, 'release.json'), 'utf8'));
-  const base = profileDirectory();
-  assert.equal(dirname(base), join(process.env.USERPROFILE, '.kimi-code-xtools'));
+  const canary = manifest.release.tag.includes('-canary.');
+  const base = profileDirectory(canary);
+  assert.equal(dirname(base), join(process.env.USERPROFILE, '.kimi-code-xtools', ...(canary ? ['canary'] : [])));
   const index = join(app, 'resources', 'desktop-dist', 'index.html');
   const registrations = new Set();
   const startup = {
-    register(loader) { registrations.add(loader); },
-    unregister() { registrations.clear(); },
+    register(loader, preview) { assert.equal(preview, canary); registrations.add(loader); },
+    unregister(preview) { assert.equal(preview, canary); registrations.clear(); },
   };
   try {
+    if (canary) {
+      const stable = join(dirname(app), 'stable');
+      const renderer = join(stable, 'resources', 'desktop-dist');
+      await mkdir(renderer, { recursive: true });
+      await writeFile(join(stable, 'Kimi Code.exe'), '');
+      await writeFile(join(renderer, 'index.html'), original);
+      await assert.rejects(installPackage(stable, { base, startup }), /Canary/);
+      assert.equal(await readFile(join(renderer, 'index.html'), 'utf8'), original);
+      assert.equal(registrations.size, 0);
+    }
     await assert.rejects(maintainPackage(app, '--safe', 'on', { base, startup }), /matching installed package/);
     assert.equal((await maintainPackage(app, '--status', undefined, { base })).safe, false);
     const installed = await installPackage(app, { base, startup });
+    const config = JSON.parse(await readFile(join(base, 'updates', 'config.json'), 'utf8'));
+    assert.equal(config.channel ?? 'stable', canary ? 'canary' : 'stable');
     assert.equal(inspectDesktop(app).releaseId, manifest.release.id);
     assert.equal((await probeRepair(base)).phase, 'healthy');
     assert.equal((await checkForRelease(base, { lookup: async () => manifest.release, force: true })).phase, 'current');
@@ -96,7 +109,9 @@ async function smoke(archive) {
       'function terminal(){return store??=factory(typeof window>"u"?void 0:window.kimiDesktop,target)}',
       'const toggles={__name:"ViewToggles"};',
     ].join(''));
-    await writeFile(join(app, 'Kimi Code.exe'), 'fixture');
+    const info = JSON.parse(await readFile(join(bundle, 'release.json'), 'utf8'));
+    const canary = info.release.tag.includes('-canary.');
+    await writeFile(join(app, canary ? 'Kimi Code Canary.exe' : 'Kimi Code.exe'), 'fixture');
     const env = { ...process.env, USERPROFILE: user, APPDATA: join(user, 'AppData', 'Roaming'),
       LOCALAPPDATA: join(user, 'AppData', 'Local') };
     const bundled = join(bundle, 'runtime', 'node.exe');
@@ -107,7 +122,7 @@ async function smoke(archive) {
     assert.equal(await readFile(join(renderer, 'index.html'), 'utf8'), original);
     const { stdout } = await run(bundled, [script, '--prepare', bundle], { env, windowsHide: true });
     const stable = stdout.trim();
-    assert.ok(stable.startsWith(join(user, '.kimi-code-xtools', 'runtime')));
+    assert.ok(stable.startsWith(join(user, '.kimi-code-xtools', ...(canary ? ['canary'] : []), 'runtime')));
     await run(stable, [script, '--exercise', bundle, app], { env, windowsHide: true, timeout: 90_000 });
     console.log('Windows package smoke passed: install, status, repair, safe mode, terminal configuration, update detection and uninstall.');
   } finally {

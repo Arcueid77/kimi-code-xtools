@@ -20,7 +20,7 @@ import { createFeatureManager, createScope, defineFeature } from './feature-mana
 import { createPatchManager } from './patch-manager.mjs';
 import { exportSettings, featureDefinitions, featurePreset, featureStorageKey, importSettings, normalizeFeatures,
   portableBookmarkAnchors, setFeatureMode, workflowOptions } from './feature-config.mjs';
-import { kapOrigin, localKap, readSafetyMarker } from './local-control.mjs';
+import { kapOrigin, localKap, readSafetyMarker, xtoolsDirectory } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
 import { createAttention, liveOutboundRows, projectActivity, trayCounts } from './attention.mjs';
 import { exportConversationBatch, exportSessionMarkdown } from './session-markdown.mjs';
@@ -95,7 +95,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   });
   const { draw, refresh } = scheduler;
   function schedule() { scheduler.request(); }
-  const featureKey = featureStorageKey(boot.portable);
+  const featureKey = featureStorageKey(boot.portable, boot.canary);
   let settings = initial;
   let manager;
   let stored = true;
@@ -185,7 +185,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   // The native app can connect before the helper's settings request resolves.
   if (['metrics.generation', 'metrics.requests'].some((id) => initial.features[id] !== 'off')) observeLocalMetrics();
   lifecycle.own(() => localMetrics?.());
-  const remote = createRemoteAdapter(window, { patches, language, observeFrame: metricsFeed.observe, onChange: schedule, portable: boot.portable,
+  const remote = createRemoteAdapter(window, { patches, language, observeFrame: metricsFeed.observe, onChange: schedule, portable: boot.portable, canary: boot.canary,
     onCapability: () => { void manager?.inspect(); },
     onStatus: () => { void manager?.inspect(); },
     onSessionsClosed: clearNativeRemoteState,
@@ -498,6 +498,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     };
   }
   const workflowPage = createWorkflowPage(window, {
+    directory: xtoolsDirectory(boot.portable, boot.canary),
     language, control, appearance, nativeUi, active: (id) => manager?.active(id),
     options: () => workflowOptions(settings.options),
     saveOptions: (options) => save({ ...settings, options: workflowOptions(options) }),
@@ -1519,7 +1520,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         lastReport = current;
       }
     } catch {
-      if (started && await readSafetyMarker(window, patches.fetch, boot.portable)) await close();
+      if (started && await readSafetyMarker(window, patches.fetch, boot.portable, boot.canary)) await close();
     }
   }
 

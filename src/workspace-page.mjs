@@ -54,12 +54,14 @@ const labels = {
     rollback: '回退至', tryUpdate: '确认试用', 'desktop-changed': '客户端已更改，请重新检查。',
     'rollback-unavailable': '回退条件已变化或无法检查旧版。', 'rollback-mismatch': '旧版校验失败，已停止回退。',
     automaticDescription: '每 6 小时检查当前频道。', automaticInstall: '发现后自动安装',
-    channel: '更新频道', channelDescription: 'Stable 接收正式版，Beta 接收预发布版。均优先读取静态清单，切换频道不会降级。',
+    channel: '更新频道', channelDescription: 'Stable 接收正式版，Beta 预览新功能，Canary 跟进 Kimi Code Canary。切换频道不会降级。',
     'manifest-stale': '更新清单比上次检查的版本旧，请稍后重试。',
     'manifest-mismatch': '更新清单与发布记录不匹配。', 'manifest-unavailable': '无法读取版本清单。',
     'beta-discovery-failed': '无法读取 Beta 发布列表。', 'beta-list-invalid': 'Beta 发布列表格式无效。',
     'beta-manifest-missing': 'Beta 版本缺少有效更新清单。', 'beta-manifest-mismatch': 'Beta 清单与发布记录不匹配。',
-    'stable-manifest-beta': 'Stable 清单包含 Beta 标签。',
+    'stable-manifest-mismatch': 'Stable 清单与发布频道不匹配。',
+    'canary-discovery-failed': '无法读取 Canary 发布列表。', 'canary-list-invalid': 'Canary 发布列表格式无效。',
+    'canary-manifest-missing': 'Canary 版本缺少有效更新清单。', 'canary-manifest-mismatch': 'Canary 清单与发布记录不匹配。',
     automaticInstallDescription: '发现新版时自动下载并安装。关闭时可点击「立即更新」。',
     sourceMissing: '运行安装脚本关联当前仓库后，即可检查更新。',
     release: 'Release 状态', repair: '客户端升级修复', version: '已安装版本',
@@ -119,12 +121,14 @@ const labels = {
     rollback: 'Roll back to', tryUpdate: 'Try update', 'desktop-changed': 'Desktop changed. Check again.',
     'rollback-unavailable': 'The previous build cannot be verified.', 'rollback-mismatch': 'Rollback package verification failed.',
     automaticDescription: 'Check the current channel every six hours.', automaticInstall: 'Install updates when found',
-    channel: 'Update channel', channelDescription: 'Stable tracks official releases and Beta tracks prereleases. Both check static manifests first. Switching never downgrades.',
+    channel: 'Update channel', channelDescription: 'Stable receives regular releases, Beta previews new features and Canary tracks Kimi Code Canary. Switching never downgrades.',
     'manifest-stale': 'The update manifest is older than the last version found. Try again later.',
     'manifest-mismatch': 'The update manifest does not match its release.', 'manifest-unavailable': 'Could not read the release manifest.',
     'beta-discovery-failed': 'Could not read the Beta release list.', 'beta-list-invalid': 'Invalid Beta release list.',
     'beta-manifest-missing': 'The Beta release has no valid update manifest.', 'beta-manifest-mismatch': 'The Beta manifest does not match its release.',
-    'stable-manifest-beta': 'The Stable manifest contains a Beta tag.',
+    'stable-manifest-mismatch': 'The manifest does not match the Stable channel.',
+    'canary-discovery-failed': 'Could not read the Canary release list.', 'canary-list-invalid': 'Invalid Canary release list.',
+    'canary-manifest-missing': 'The Canary release has no valid update manifest.', 'canary-manifest-mismatch': 'The Canary manifest does not match its release.',
     automaticInstallDescription: 'Download and install new versions when found. Use Update now when this is off.',
     sourceMissing: 'Run the installer to connect the current repository before checking for updates.',
     release: 'Release status', repair: 'Desktop upgrade repair', version: 'Installed version',
@@ -456,7 +460,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
                     <div class="xtools-workspace-row">
                       <div><label for="xtools-update-channel" data-copy="channel"></label><p data-copy="channelDescription"></p></div>
                       <select id="xtools-update-channel" class="xtools-workflow-select" data-action="channel">
-                        <option value="stable">Stable</option><option value="beta">Beta</option>
+                        <option value="stable">Stable</option><option value="beta">Beta</option><option value="canary">Canary</option>
                       </select>
                     </div>
                     <div class="xtools-workspace-row">
@@ -859,7 +863,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       setText(replace.nextElementSibling, library.incoming === undefined ? '' : snippetReplacementLabel(library, language()));
     }
     const channel = node('[data-action="channel"]');
-    channel.value = status?.channel === 'beta' ? 'beta' : 'stable';
+    channel.value = ['beta', 'canary'].includes(status?.channel) ? status.channel : 'stable';
     channel.disabled = updateUnavailable() || ['checking', 'installing'].includes(status?.phase);
     channel.onchange = () => void runUpdateAction('channel', channel.value);
     const version = status?.installedVersion ?? document.querySelector('meta[name="kimi-code-xtools-version"]')?.content;

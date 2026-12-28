@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { windowsPowerShell } from './runtime-platform.mjs';
 
 const globalSlot = createHash('sha256').update(JSON.stringify({
   oauthHost: 'https://auth.kimi.ai', baseUrl: 'https://api.kimi.ai/coding/v1',
@@ -33,7 +34,28 @@ function isAlive(pid) {
   }
 }
 
-export async function desktopInstances(directory) {
+// Stable and Canary share the native instance registry. host_version identifies
+// the KAP engine, so it cannot select the owning Desktop distribution.
+const images = new Map();
+async function windowsDesktopImage(record) {
+  const key = JSON.stringify([record.pid, record.server_id, record.started_at]);
+  const hit = images.get(key);
+  if (hit && hit.until > Date.now()) return hit.name;
+  const { stdout } = await windowsPowerShell(
+    '[Console]::Write((Get-Process -Id ([int]$env:XTOOLS_INSTANCE_PID)).ProcessName)',
+    { env: { ...process.env, XTOOLS_INSTANCE_PID: String(record.pid) }, timeout: 4000 });
+  if (images.size > 32) images.clear();
+  images.set(key, { name: stdout, until: Date.now() + 30_000 });
+  return stdout;
+}
+
+export async function selectDesktopInstances(records, canary, image = windowsDesktopImage) {
+  const names = await Promise.all(records.map(record => image(record).catch(() => null)));
+  return records.filter((_, i) => canary ? names[i] === 'Kimi Code Canary' :
+    ['Kimi Code', 'Kimi Code Preview'].includes(names[i]));
+}
+
+export async function desktopInstances(directory, canary) {
   const folder = join(directory, 'server', 'instances');
   const names = await readdir(folder).catch(() => []);
   const records = await Promise.all(names.filter((name) => name.endsWith('.json')).map(async (name) => {
@@ -43,19 +65,20 @@ export async function desktopInstances(directory) {
       return null;
     }
   }));
-  return records.filter((record) => record?.product === 'kimi-code-desktop' &&
+  const running = records.filter((record) => record?.product === 'kimi-code-desktop' &&
     ['127.0.0.1', 'localhost', '::1'].includes(record.host) && Number.isInteger(record.port) &&
     record.port > 0 && record.port < 65536 && isAlive(record.pid))
     .sort((left, right) => String(right.started_at).localeCompare(String(left.started_at)));
+  return process.platform === 'win32' && typeof canary === 'boolean' ? selectDesktopInstances(running, canary) : running;
 }
 
 function digest(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export async function desktopAccount(directory, fetcher = fetch, { includeSpace = false } = {}) {
+export async function desktopAccount(directory, fetcher = fetch, { includeSpace = false, canary } = {}) {
   const [instances, secret, localDevice] = await Promise.all([
-    desktopInstances(directory), readFile(join(directory, 'server.token'), 'utf8').catch(() => ''),
+    desktopInstances(directory, canary), readFile(join(directory, 'server.token'), 'utf8').catch(() => ''),
     readFile(join(directory, 'device_id'), 'utf8').catch(() => ''),
   ]);
   if (!instances.length || !secret.trim()) throw new RemoteError('desktop-unavailable');

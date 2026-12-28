@@ -71,55 +71,61 @@ export async function verifyPortableEntry(app) {
   }
 }
 
-async function windowsApp(supplied, env) {
+async function windowsApp(supplied, env, canaryOnly) {
   const roots = [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs'), env.ProgramW6432, env.ProgramFiles].filter(Boolean);
-  const inDirectory = (directory) => windowsNames.map((name) => join(directory, name + '.exe'));
+  const names = canaryOnly ? ['Kimi Code Canary'] : windowsNames;
+  const inDirectory = (directory) => names.map((name) => join(directory, name + '.exe'));
   const paths = supplied ? (/\.exe$/i.test(supplied) ? [supplied] : inDirectory(supplied))
-    : windowsNames.flatMap((name) => roots.flatMap((root) => inDirectory(join(root, name))));
+    : names.flatMap((name) => roots.flatMap((root) => inDirectory(join(root, name))));
   for (const path of new Set(paths)) {
     const file = await executable(path);
     if (!file || !/\.exe$/i.test(file)) continue;
+    if (canaryOnly && basename(file).toLowerCase() !== 'kimi code canary.exe') continue;
     const html = await windowsRenderer(file).catch(() => null);
     if (html && (patchedRenderer(html) || /<title>\s*Kimi Code(?: (?:Canary|Preview))?\s*<\/title>/i.test(html))) {
       return { file, format: 'windows' };
     }
   }
+  if (canaryOnly) throw new Error('未找到 Kimi Code Canary，请用 --app 指定安装目录。Kimi Code Canary not found. Specify its directory with --app.');
   throw new Error('找不到 Windows Kimi Code Desktop。用 --app 指定客户端 EXE 或安装目录。');
 }
 
 export async function discoverKimi({ app, platform = process.platform, home = homedir(), locations = linuxLocations,
-  env = process.env } = {}) {
+  env = process.env, canaryOnly = false } = {}) {
   const supplied = app ? resolve(app) : undefined;
-  if (platform === 'win32') return windowsApp(supplied, env);
+  if (platform === 'win32') return windowsApp(supplied, env, canaryOnly);
   if (platform === 'darwin') {
-    const apps = supplied ? [supplied] : macNames.flatMap((name) => ['/Applications', join(home, 'Applications')].map((dir) => join(dir, name)));
+    const names = canaryOnly ? ['Kimi Code Canary.app'] : macNames;
+    const apps = supplied ? [supplied] : names.flatMap((name) => ['/Applications', join(home, 'Applications')].map((dir) => join(dir, name)));
     for (const bundle of apps) {
       const found = await macApp(bundle);
-      if (found) return found;
+      if (found && (!canaryOnly || /canary/i.test(basename(bundle)))) return found;
     }
   } else if (platform === 'linux') {
     if (supplied) {
       const file = await executable(supplied);
-      if (file && (linuxImage.test(basename(supplied)) || /^kimi-code(?:-desktop|-canary)?$/.test(basename(file)))) {
+      if (file && (!canaryOnly || /canary/i.test(basename(file))) &&
+          (linuxImage.test(basename(supplied)) || /^kimi-code(?:-desktop|-canary)?$/.test(basename(file)))) {
         return { file, format: linuxImage.test(basename(supplied)) ? 'appimage' : 'installed' };
       }
     } else {
       for (const location of locations) {
         const file = await executable(location);
-        if (file) return { file, format: 'installed' };
+        if (file && (!canaryOnly || /canary/i.test(basename(file)))) return { file, format: 'installed' };
       }
       const images = [];
       for (const directory of [join(home, 'Applications'), join(home, '.local', 'bin')]) {
         const entries = await readdir(directory).catch(() => []);
         for (const entry of entries.filter((name) => linuxImage.test(name))) {
           const file = await executable(join(directory, entry));
-          if (file && !images.includes(file)) images.push(file);
+          if (file && (!canaryOnly || /canary/i.test(basename(file))) && !images.includes(file)) images.push(file);
         }
       }
       if (images.length === 1) return { file: images[0], format: 'appimage' };
       if (images.length > 1) throw new Error('找到多个 Kimi Code AppImage。用 --app 指定要打开的文件。');
     }
   }
+  if (canaryOnly) throw new Error('未找到 Kimi Code Canary。Kimi Code Canary not found. Specify its path with --app.');
   throw new Error(platform === 'darwin' ? '找不到官方 Kimi Code.app。用 --app 指定应用路径。' :
     '找不到官方 Kimi Code。用 --app 指定 AppImage 或桌面客户端二进制。');
 }
@@ -161,7 +167,7 @@ export async function windowsDebugIdentity(expected) {
     if ($after.StartTime.ToUniversalTime().Ticks.ToString() -ne $started) { throw 'Process changed during verification' }
     @{
       pid=[int]$after.Id; parent=[int]$ancestry.ParentProcessId; file=$after.Path; started=$started;
-      version=$after.ProductVersion; listeners=$listeners
+      version=$after.FileVersionInfo.FileVersion; listeners=$listeners
     } | ConvertTo-Json -Depth 3 -Compress
   `).catch(() => null);
   if (!result) return null;

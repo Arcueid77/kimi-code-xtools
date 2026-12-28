@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, readdir, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { releaseChannel } from './release-updater.mjs';
 
 const run = promisify(execFile);
 const launchers = [
@@ -29,14 +30,15 @@ async function verify(archive, root, version) {
     archiveEntry(archive, root + '/runtime/runtime.js'),
   ]);
   const pkg = JSON.parse(metadata.toString('utf8'));
-  if (pkg.name !== 'kimi-code-xtools' || pkg.version !== version || !bundle.length) {
+  if (pkg.name !== 'kimi-code-xtools' || pkg.version !== version || !bundle.length ||
+      (pkg.xtoolsDesktopTarget === 'canary') !== version.includes('-canary.')) {
     throw new Error('Launcher package does not match v' + version + ': ' + archive);
   }
   return createHash('sha256').update(bundle).digest('hex');
 }
 
 async function stageLaunchers(tag, builds, output) {
-  if (!/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag) || !builds || !output) throw new Error('Expected a release tag, artifact directory, and staging directory.');
+  if (!releaseChannel(tag) || !builds || !output) throw new Error('Expected a release tag, artifact directory, and staging directory.');
   await mkdir(output, { recursive: true });
   const verified = [];
   for (const launcher of launchers) {

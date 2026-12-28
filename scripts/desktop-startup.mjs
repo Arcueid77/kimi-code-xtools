@@ -5,7 +5,7 @@ import { isSafeMode } from './feature-settings.mjs';
 import { offlineCachePath } from './repair-state.mjs';
 import { discoverKimi, verifyPortableEntry, windowsPowerShell } from './runtime-platform.mjs';
 import { windowsShortcutArguments } from './runtime-shortcuts.mjs';
-import { readJson, withProcessLock } from './update-state.mjs';
+import { isCanaryProfile, readJson, withProcessLock } from './update-state.mjs';
 
 const launcherScript = fileURLToPath(new URL('./runtime-launcher.mjs', import.meta.url));
 const installerMark = 'kimi-code-xtools desktop login (installer)';
@@ -90,11 +90,11 @@ public class LoginLink {
 '@
 `;
 
-async function loginShortcut(shell, action, portable, launch) {
+async function loginShortcut(shell, action, portable, launch, canary) {
   const { stdout } = await shell(`
     $folder = [Environment]::GetFolderPath('Startup', 'DoNotVerify')
     if (!$folder) { throw 'The current-user Startup folder is unavailable.' }
-    $path = Join-Path $folder 'Kimi Code XTools.lnk'
+    $path = Join-Path $folder $env:XTOOLS_LOGIN_NAME
     $action = $env:XTOOLS_LOGIN_ACTION
     $mark = $env:XTOOLS_LOGIN_MARK
     $target = $env:XTOOLS_LOGIN_TARGET
@@ -146,7 +146,8 @@ async function loginShortcut(shell, action, portable, launch) {
     } else {
       [Console]::Write('missing-target')
     }
-  `, { env: { ...process.env, XTOOLS_LOGIN_ACTION: action, XTOOLS_LOGIN_MARK: portable ? portableMark : installerMark,
+  `, { env: { ...process.env, XTOOLS_LOGIN_ACTION: action,
+    XTOOLS_LOGIN_NAME: canary ? 'Kimi Code Canary XTools.lnk' : 'Kimi Code XTools.lnk', XTOOLS_LOGIN_MARK: portable ? portableMark : installerMark,
     XTOOLS_LOGIN_OTHER_MARK: portable ? installerMark : portableMark, XTOOLS_LOGIN_TARGET: launch?.file ?? '',
     XTOOLS_LOGIN_ARGUMENTS: launch?.args ?? '', XTOOLS_LOGIN_ICON: launch?.icon ?? '',
     XTOOLS_LOGIN_WINDOW: launch?.minimized ? '7' : '1' } });
@@ -156,6 +157,7 @@ async function loginShortcut(shell, action, portable, launch) {
 }
 
 export function createDesktopStartup({ stateDir, portable = false, launcher, platform = process.platform, shell = windowsPowerShell }) {
+  const shortcut = (action, launch) => loginShortcut(shell, action, portable, launch, isCanaryProfile(stateDir));
   const root = portable ? dirname(dirname(stateDir)) : dirname(stateDir);
   const lock = join(root, 'desktop-startup.pid');
   const supported = platform === 'win32';
@@ -169,7 +171,7 @@ export function createDesktopStartup({ stateDir, portable = false, launcher, pla
   return {
     async status() {
       if (!supported) return { state: 'unsupported' };
-      return loginShortcut(shell, 'status', portable, await launchTarget().catch(() => null));
+      return shortcut('status', await launchTarget().catch(() => null));
     },
     async setEnabled(enabled) {
       if (!supported) return { state: 'unsupported' };
@@ -177,19 +179,19 @@ export function createDesktopStartup({ stateDir, portable = false, launcher, pla
         if (await isSafeMode(stateDir)) return { state: 'unsupported' };
         const launch = enabled ? await launchTarget().catch(() => null) : null;
         if (enabled && !launch) return { state: 'missing-target' };
-        return loginShortcut(shell, enabled ? 'enable' : 'disable', portable, launch);
+        return shortcut(enabled ? 'enable' : 'disable', launch);
       });
       return result ?? { state: 'busy' };
     },
     async removeInstalled(renderer) {
       if (!supported || portable) return;
       const launch = await installedLaunch(renderer).catch(() => null);
-      if (launch && !await withProcessLock(lock, () => loginShortcut(shell, 'cleanup', false, launch))) {
+      if (launch && !await withProcessLock(lock, () => shortcut('cleanup', launch))) {
         throw new Error('XTools 开机启动设置正在修改，请重试。');
       }
     },
     async removePortable() {
-      if (supported && portable && !await withProcessLock(lock, () => loginShortcut(shell, 'remove-portable', true))) {
+      if (supported && portable && !await withProcessLock(lock, () => shortcut('remove-portable'))) {
         throw new Error('XTools 开机启动设置正在修改，请重试。');
       }
     },

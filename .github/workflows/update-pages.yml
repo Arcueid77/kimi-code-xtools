@@ -46,12 +46,12 @@ jobs:
         with:
           node-version: '24'
       - uses: actions/configure-pages@v5
-      - name: Select published releases and verify both feeds
+      - name: Select published releases and verify all channel feeds
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
         run: node scripts/update-pages.mjs docs
-      - name: Keep the existing docs site and both manifests in one deployment
+      - name: Keep the docs site and all manifests in one deployment
         uses: actions/jekyll-build-pages@v1
         with:
           source: ./docs

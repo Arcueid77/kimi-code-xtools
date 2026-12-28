@@ -1,22 +1,31 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { configureTerminal, inspectDesktop, installDesktopWithElevation, setDesktopSafe, uninstallWindowsDesktop } from './payload/scripts/desktop.mjs';
 import { doctor } from './payload/scripts/desktop-doctor.mjs';
 import { isWindowsDesktop, profileDirectory } from './payload/scripts/desktop-bridge-install.mjs';
 import { offlineCachePath } from './payload/scripts/repair-state.mjs';
+import { discoverKimi } from './payload/scripts/runtime-platform.mjs';
+import { releaseChannel } from './payload/scripts/release-updater.mjs';
 import { readJson, updateDirectory, withProcessLock, writeJson } from './payload/scripts/update-state.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const bundle = dirname(script);
 const bundledRuntime = join(bundle, 'runtime');
 const info = await readJson(join(bundle, 'release.json'));
+const canary = releaseChannel(info.release.tag) === 'canary';
+const defaultBase = profileDirectory(canary);
+
+async function packageTarget(input) {
+  if (!canary) return input;
+  const target = await discoverKimi({ app: input, platform: 'win32', canaryOnly: true });
+  return dirname(target.file);
+}
 
 export async function prepareRuntime() {
-  const parent = join(homedir(), '.kimi-code-xtools', 'runtime');
+  const parent = join(dirname(defaultBase), 'runtime');
   await mkdir(parent, { recursive: true });
   if (await realpath(parent) !== parent) throw new Error('运行环境目录指向其他位置。');
   const directory = join(parent, `node-${info.node.version}-win-x64`);
@@ -48,9 +57,9 @@ export async function prepareRuntime() {
   return ready;
 }
 
-export async function installPackage(input, { base = profileDirectory(), startup, repair = false } = {}) {
+export async function installPackage(input, { base = defaultBase, startup, repair = false } = {}) {
   const cache = repair && await readJson(offlineCachePath(base)).catch(() => null);
-  const desktop = inspectDesktop(input ?? cache?.app);
+  const desktop = inspectDesktop(!input && cache?.app ? cache.app : await packageTarget(input));
   if (!isWindowsDesktop(desktop.directory)) throw new Error('请选择 Windows 版 Kimi Code Desktop 的安装目录。');
   if (repair && cache?.app === desktop.directory && cache.releaseId && cache.releaseId !== info.release.id) {
     throw new Error('请用已安装版本的 Repair.cmd。Use Repair.cmd from the installed version.');
@@ -63,12 +72,14 @@ export async function installPackage(input, { base = profileDirectory(), startup
       const configured = await readJson(configPath);
       const { repository, remote } = info;
       const app = receipt.directory;
-      if (!configured) await writeJson(configPath, { enabled: false, autoInstall: false, repository, remote, app });
+      if (!configured) await writeJson(configPath, { enabled: false, autoInstall: false, repository, remote, app,
+        ...(canary ? { channel: 'canary' } : {}) });
       if (!configured || (configured.repository === repository && configured.app === app)) {
         const { revision, bridgeBuild } = receipt;
         const { tag } = info.release;
         const current = { ...info.release, commit: info.commit, repository, app, revision, bridgeBuild };
-        await writeJson(join(updates, 'status.json'), { phase: 'installed', tag, installed: current, checkedAt: Date.now() });
+        const channel = configured ? configured.channel : canary ? 'canary' : undefined;
+        await writeJson(join(updates, 'status.json'), { phase: 'installed', tag, channel, installed: current, checkedAt: Date.now() });
       }
     } catch {
       console.warn('安装已完成，未能保存 Release 更新来源。');
@@ -79,8 +90,9 @@ export async function installPackage(input, { base = profileDirectory(), startup
   return installed;
 }
 
-export async function removePackage(input, { base = profileDirectory(), startup } = {}) {
-  const removed = await withProcessLock(join(updateDirectory(base), 'check.pid'), () => uninstallWindowsDesktop(input, { base, startup }));
+export async function removePackage(input, { base = defaultBase, startup } = {}) {
+  const target = !input && (await readJson(offlineCachePath(base)))?.app || await packageTarget(input);
+  const removed = await withProcessLock(join(updateDirectory(base), 'check.pid'), () => uninstallWindowsDesktop(target, { base, startup }));
   if (!removed) throw new Error('XTools 正在检查更新，请稍后再试。');
   return removed;
 }
@@ -88,12 +100,13 @@ export async function removePackage(input, { base = profileDirectory(), startup 
 const usage = 'Install.cmd [--status | --safe on|off|status | --terminal on|off] [--app "Kimi Code Desktop directory"]\n' +
   'Repair.cmd / Uninstall.cmd [--app "Kimi Code Desktop directory"]';
 
-export async function maintainPackage(input, command, mode, { base = profileDirectory(), startup } = {}) {
+export async function maintainPackage(input, command, mode, { base = defaultBase, startup } = {}) {
   const status = command === '--status' || (command === '--safe' && mode === 'status');
   if (!status && (!['--safe', '--terminal'].includes(command) || !['on', 'off'].includes(mode))) throw new Error(usage);
   const cached = () => readJson(offlineCachePath(base)).catch(() => null);
   if (status) {
-    const { loader, safe, helper, terminal } = await doctor(input ?? (await cached())?.app, { base });
+    const target = !input && (await cached())?.app || await packageTarget(input);
+    const { loader, safe, helper, terminal } = await doctor(target, { base });
     return { loader, safe, helperRunning: helper.running, terminalInstalled: terminal.installed };
   }
   const result = await withProcessLock(join(updateDirectory(base), 'check.pid'), async () => {

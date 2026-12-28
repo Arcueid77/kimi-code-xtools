@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, realpath, stat, writeFile } from 'n
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { releaseChannel } from './release-updater.mjs';
 
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -36,8 +37,8 @@ export async function buildWindowsPackage({ tag, archive, destination, commit, r
   const sha256 = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
   const runtimeZip = await realpath(archive);
   if (await sha256(runtimeZip) !== node.zipSha256) throw new Error('Node.js archive checksum did not match the official release.');
-  if (!/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag) || !/^[a-f0-9]{40}$/.test(commit) ||
-      Boolean(release.prerelease) !== tag.includes('-beta.') || release.tag_name !== tag ||
+  if (!releaseChannel(tag) || !/^[a-f0-9]{40}$/.test(commit) ||
+      Boolean(release.prerelease) !== (releaseChannel(tag) !== 'stable') || release.tag_name !== tag ||
       !Number.isSafeInteger(release.id) || release.id < 1 ||
       (!release.draft && !Number.isFinite(Date.parse(release.published_at)))) {
     throw new Error('The Release metadata does not match the build.');
@@ -102,7 +103,7 @@ export async function buildWindowsPackage({ tag, archive, destination, commit, r
 
 async function main() {
   const [tag, archive, destination, releaseId, ...extra] = process.argv.slice(2);
-  if (!/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag ?? '') || !archive || !destination || (releaseId && !/^\d+$/.test(releaseId)) || extra.length) {
+  if (!releaseChannel(tag) || !archive || !destination || (releaseId && !/^\d+$/.test(releaseId)) || extra.length) {
     throw new Error('Usage: node scripts/package-windows.mjs <tag> <official Node.js ZIP> <output> [Release ID]');
   }
   const ref = `refs/tags/${tag}`;

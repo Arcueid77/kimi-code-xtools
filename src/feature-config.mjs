@@ -1,7 +1,8 @@
 import { containsSecrets } from './secret-redaction.mjs';
 
 export const featureVersion = 1;
-export const featureStorageKey = (portable) => portable ? 'kimi-code-xtools.portable.features.v1' : 'kimi-code-xtools.features.v1';
+export const featureStorageKey = (portable, canary) => 'kimi-code-xtools.' + (canary ? 'canary.' : '') +
+  (portable ? 'portable.' : '') + 'features.v1';
 export const modes = ['auto', 'on', 'off'];
 export const profiles = ['standard', 'compatible', 'full', 'custom'];
 

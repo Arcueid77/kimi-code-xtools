@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { bridgeRequest, liveBridge, readHelperEndpoint, writeAtomic } from './update-state.mjs';
+import { bridgeRequest, isCanaryProfile, liveBridge, readHelperEndpoint, windowsDesktopExecutable, writeAtomic } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 import { windowsLoader, windowsStartup } from './windows-startup.mjs';
 import { liveSupervisor, stopSupervisor } from './maintenance-supervisor.mjs';
@@ -20,10 +20,12 @@ const helperSource = ['feature-config.mjs', 'request-metrics.mjs', 'workspace.mj
   'local-control.mjs', 'compatibility.mjs', 'cli-sources.mjs', 'remote-project.mjs', 'project-files.mjs'];
 
 export function isWindowsDesktop(renderer) {
-  return process.platform === 'win32' && existsSync(join(dirname(dirname(renderer)), 'Kimi Code.exe'));
+  return Boolean(windowsDesktopExecutable(renderer));
 }
 
-export function profileDirectory() { return join(homedir(), '.kimi-code-xtools', 'remote'); }
+export function profileDirectory(canary = false) {
+  return join(homedir(), '.kimi-code-xtools', ...(canary ? ['canary'] : []), 'remote');
+}
 
 export async function bridgeStatus(base = profileDirectory()) {
   return (await liveBridge(base))?.health ?? null;
@@ -138,7 +140,7 @@ export async function installBridge({ base = profileDirectory(), startup = windo
       if (oldLoader) await writeAtomic(loader, oldLoader);
       else await unlink(loader);
     }
-    if (registered && !oldLoader) startup.unregister();
+    if (registered && !oldLoader) startup.unregister(isCanaryProfile(base));
     if (child) {
       const current = await liveSupervisor(base);
       if (current?.pid === child.pid) await stopSupervisor(base, current);
@@ -161,7 +163,7 @@ export async function installBridge({ base = profileDirectory(), startup = windo
     }
     await waitForBridge(base, async ({ health }) => health.build === revision &&
       (await liveSupervisor(base))?.pid === (child?.pid ?? priorSupervisor?.pid));
-    startup.register(loader);
+    startup.register(loader, isCanaryProfile(base));
     registered = true;
     await writeAtomic(loader, contents);
     changed = true;
@@ -175,7 +177,7 @@ export async function installBridge({ base = profileDirectory(), startup = windo
 }
 
 export async function uninstallBridge({ base = profileDirectory(), startup = windowsStartup } = {}) {
-  startup.unregister();
+  startup.unregister(isCanaryProfile(base));
   const supervisor = await liveSupervisor(base);
   if (supervisor) await stopSupervisor(base, supervisor);
   const current = await liveBridge(base);

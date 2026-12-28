@@ -2,6 +2,7 @@ import { mkdir, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { featureDefinitions, featurePreset, modes, normalizeFeatures } from '../src/feature-config.mjs';
 import { readJson, writeJson } from './update-state.mjs';
+import { isDesktopCanary } from '../src/compatibility.mjs';
 
 export const settingsPath = (base) => join(base, 'features.json');
 export const safetyPath = (base) => join(basename(base) === 'remote' ? dirname(base) : base, 'disabled');
@@ -73,7 +74,7 @@ export function sanitizeDiagnostics(value) {
     }]];
   }));
   return { features, revision: revision.test(value?.revision) ? value.revision : undefined,
-    desktopVersion: version.test(value?.desktopVersion) ? value.desktopVersion : undefined,
+    desktopVersion: version.test(value?.desktopVersion) || isDesktopCanary(value?.desktopVersion) ? value.desktopVersion : undefined,
     bundle: bundle.test(value?.bundle) ? value.bundle : undefined,
     bundleHash: revision.test(value?.bundleHash) ? value.bundleHash : undefined,
     hookConflicts: ['fetch', 'WebSocket', 'XMLHttpRequest'].filter((key) => Array.isArray(value?.hookConflicts) && value.hookConflicts.includes(key)),

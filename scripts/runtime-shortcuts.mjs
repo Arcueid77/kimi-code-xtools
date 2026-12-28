@@ -7,7 +7,7 @@ export function windowsShortcutArguments(values) {
   return values.map((value) => '"' + value.replace(/\\+$/, (trailing) => trailing.repeat(2)) + '"').join(' ');
 }
 
-export async function setWindowsShortcut({ wrapper, app, install, startMenu = false, shell = windowsPowerShell } = {}) {
+export async function setWindowsShortcut({ wrapper, app, install, startMenu = false, canary = false, shell = windowsPowerShell } = {}) {
   let launch, target, args;
   if (install) {
     if (!wrapper || basename(wrapper).toLowerCase() !== 'launch.cmd') throw new Error('请通过便携包内的 Launch.cmd 创建快捷方式。');
@@ -22,7 +22,7 @@ export async function setWindowsShortcut({ wrapper, app, install, startMenu = fa
     $kind = [Environment+SpecialFolder]$env:XTOOLS_SHORTCUT_FOLDER
     $folder = [Environment]::GetFolderPath($kind, [Environment+SpecialFolderOption]::DoNotVerify)
     if (!$folder) { throw 'Current-user shortcut folder is unavailable.' }
-    $path = Join-Path $folder 'Kimi Code XTools Portable.lnk'
+    $path = Join-Path $folder $env:XTOOLS_SHORTCUT_NAME
     $mark = 'kimi-code-xtools Windows portable launcher'
     $shell = New-Object -ComObject WScript.Shell
     if (Test-Path -LiteralPath $path) {
@@ -43,6 +43,7 @@ export async function setWindowsShortcut({ wrapper, app, install, startMenu = fa
     }
     [Console]::Write($path)
   `, { env: { ...process.env, XTOOLS_SHORTCUT_FOLDER: startMenu ? 'Programs' : 'DesktopDirectory',
+    XTOOLS_SHORTCUT_NAME: canary ? 'Kimi Code Canary XTools Portable.lnk' : 'Kimi Code XTools Portable.lnk',
     XTOOLS_SHORTCUT_INSTALL: install ? '1' : '0', XTOOLS_SHORTCUT_TARGET: target ?? '',
     XTOOLS_SHORTCUT_ARGS: args ?? '', XTOOLS_SHORTCUT_WRAPPER: launch ?? '' } });
   return stdout.trim();

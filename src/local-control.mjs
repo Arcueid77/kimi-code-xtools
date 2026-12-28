@@ -39,21 +39,21 @@ export async function localKap(window, fetch, path, { body, signal, timeout = 12
   return envelope.data;
 }
 
-const xtoolsDirectory = (portable) => portable ? '.kimi-code-xtools/portable' : '.kimi-code-xtools';
+export const xtoolsDirectory = (portable, canary) => '.kimi-code-xtools' + (canary ? '/canary' : '') + (portable ? '/portable' : '');
 
-export async function readSafetyMarker(window, fetch, portable = false) {
+export async function readSafetyMarker(window, fetch, portable = false, canary = false) {
   const origin = kapOrigin(window);
   if (!origin) return false;
   const params = { headers: nativeHeaders(window), signal: AbortSignal.timeout(1200), cache: 'no-store' };
   try {
     const home = (await (await fetch(origin + '/api/v1/fs:home', params)).json()).data?.home;
     if (typeof home !== 'string') return false;
-    const path = `${home.replace(/[\\/]+$/, '')}/${xtoolsDirectory(portable)}/disabled`;
+    const path = `${home.replace(/[\\/]+$/, '')}/${xtoolsDirectory(portable, canary)}/disabled`;
     return (await fetch(`${origin}/api/v1/fs:content?${new URLSearchParams({ path })}`, params)).ok;
   } catch { return false; }
 }
 
-export function createLocalClient(window, fetch, filename, portable = false) {
+export function createLocalClient(window, fetch, filename, portable = false, canary = false) {
   let endpoint;
   let expires = 0;
   let request;
@@ -65,7 +65,7 @@ export function createLocalClient(window, fetch, filename, portable = false) {
     const params = { headers: nativeHeaders(window), signal: AbortSignal.timeout(1800), cache: 'no-store' };
     const home = (await (await fetch(origin + '/api/v1/fs:home', params)).json()).data?.home;
     if (typeof home !== 'string' || !home) throw new Error('desktop-unavailable');
-    const file = `${home.replace(/[\\/]+$/, '')}/${xtoolsDirectory(portable)}/remote/${filename}`;
+    const file = `${home.replace(/[\\/]+$/, '')}/${xtoolsDirectory(portable, canary)}/remote/${filename}`;
     const response = await fetch(`${origin}/api/v1/fs:content?${new URLSearchParams({ path: file })}`, params);
     if (!response.ok) throw new Error('bridge-unavailable');
     const config = await response.json();
@@ -113,9 +113,9 @@ export function createLocalClient(window, fetch, filename, portable = false) {
   };
 }
 
-export function createControlClient(window, fetch, legacy, portable = false) {
-  const client = createLocalClient(window, fetch, 'control.json', portable);
-  const recovery = createLocalClient(window, fetch, 'recovery.json', portable);
+export function createControlClient(window, fetch, legacy, portable = false, canary = false) {
+  const client = createLocalClient(window, fetch, 'control.json', portable, canary);
+  const recovery = createLocalClient(window, fetch, 'recovery.json', portable, canary);
   async function query(path, body, fallback = false, signal, timeout = 12_000) {
     const init = body === undefined ? {} : {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),

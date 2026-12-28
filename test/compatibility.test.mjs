@@ -5,12 +5,14 @@ import { workspaceActionProbe, workspaceLoader } from '../src/workspace.mjs';
 import { checkDesktopSupport } from '../scripts/desktop.mjs';
 import { inspectInstaller, parseFeed, verifyContract, verifyRoutes } from '../scripts/compatibility-check.mjs';
 import { nativeStoreAccessor } from '../scripts/compatibility-browser.mjs';
+import { kapController } from '../scripts/desktop-contract.mjs';
+import { sanitizeDiagnostics } from '../scripts/feature-settings.mjs';
 import { promptRoute } from '../scripts/remote-bridge.mjs';
 import { patchTerminalEntry } from '../scripts/terminal-entry.mjs';
 import { readFile } from 'node:fs/promises';
 
-test('the bundled installer and runtime require the exact stable version and renderer digest', () => {
-  for (const { version, hash } of desktopPolicy.tested) {
+test('the bundled installer and runtime require the exact approved Desktop version and renderer digest', () => {
+  for (const { version, hash } of [...desktopPolicy.tested, ...desktopPolicy.canary]) {
     const build = { desktopVersion: version, bundleHash: hash };
     assert.equal(desktopSupport(build), 'matched');
     checkDesktopSupport(build, true);
@@ -36,6 +38,34 @@ test('1.8 stable patches share capabilities but require separate renderer approv
     assert.equal(desktopSupport(other), 'unverified');
     assert.throws(() => checkDesktopSupport(other, true), /Unverified/);
   }
+});
+
+test('Canary approval pins the timestamp, build and digest without accepting a similarly named Stable', () => {
+  const { version, hash } = desktopPolicy.canary.find(r => r.version === '1.9.0-canary.20261228085019-2019fa3');
+  const build = { desktopVersion: version, bundleHash: hash };
+  assert.equal(desktopSupport(build), 'matched');
+  assert.equal(sanitizeDiagnostics(build).desktopVersion, version);
+  assert.equal(sanitizeDiagnostics({ desktopVersion: version + '/private' }).desktopVersion, undefined);
+  assert.equal(desktopSupport(build, { ...desktopPolicy, canary: undefined }), 'unverified');
+  assert.equal(validDesktopPolicy({ ...desktopPolicy, canary: [{ version: '1.9.0', hash }] }), false);
+  assert.equal(validDesktopPolicy({ ...desktopPolicy, canary: [{ version, hash: 'bad' }] }), false);
+  for (const desktopVersion of ['1.9.0', '1.9.0.0', version.replace('2019fa3', '2019fa4'), version.replace('2026', '2027')]) {
+    assert.throws(() => checkDesktopSupport({ ...build, desktopVersion }, true), /Unverified/);
+  }
+});
+
+test('KAP probes follow the actual engine imports and fail closed on missing or ambiguous routes', () => {
+  const route = 'method:\x60PUT\x60,path:\x60/sessions/{session_id}/prompts/{prompt_id}\x60';
+  const files = { 'src-unrelated.cjs': route, 'src-kap.cjs': route };
+  const read = name => files[name];
+  assert.equal(kapController(read, 'legacy'), 'legacy');
+  files['engine.cjs'] = 'require("./engine-host-new.cjs")';
+  files['engine-host-new.cjs'] = 'require("./src-other.cjs")';
+  assert.throws(() => kapController(read, route), /engine routes/);
+  files['engine-host-new.cjs'] += ';require("./src-kap.cjs")';
+  assert.equal(kapController(read, 'legacy'), route);
+  files['engine-host-new.cjs'] += ';require("./src-unrelated.cjs")';
+  assert.throws(() => kapController(read, 'legacy'), /engine routes/);
 });
 
 test('the browser probe matches literal dollar signs in minified Pinia symbols without accepting a different store', () => {
@@ -70,7 +100,7 @@ test('verified native folder drops and turn undo require the actual Desktop capa
     const build = { desktopVersion: row.version, bundleHash: row.hash };
     for (const action of actions) {
       const state = workspaceActionProbe(action, build, context).state;
-      assert.equal(state, row.version.includes('canary') ? 'unsupported' : 'superseded');
+      assert.equal(state, desktopSupport(build) === 'matched' ? 'superseded' : 'unsupported');
       for (const unknown of [{ ...build, bundleHash: '1'.repeat(64) }, { ...build, desktopVersion: '1.7.9' }]) {
         assert.equal(workspaceActionProbe(action, unknown, context).state, 'unsupported');
       }

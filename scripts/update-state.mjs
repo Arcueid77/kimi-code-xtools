@@ -6,19 +6,44 @@ import { createServer } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { isDesktopCanary } from '../src/compatibility.mjs';
 
 const execute = promisify(execFile);
 
+// The client installation owns its profile. Changing XTools update channels
+// must never switch the maintenance worker to another copy of Desktop.
+export function isCanaryProfile(base) {
+  const parent = dirname(base);
+  return basename(basename(parent) === 'portable' ? dirname(parent) : parent) === 'canary';
+}
+
+export function isCanaryDesktop(directory) {
+  return basename(windowsDesktopExecutable(directory) ?? '') === 'Kimi Code Canary.exe';
+}
+
+export function windowsDesktopExecutable(directory) {
+  if (process.platform !== 'win32') return;
+  const root = dirname(dirname(directory));
+  return ['Kimi Code.exe', 'Kimi Code Canary.exe'].map(file => join(root, file)).find(existsSync);
+}
+
 export function readDesktopVersion(directory) {
-  const exe = join(dirname(dirname(directory)), 'Kimi Code.exe');
-  if (process.platform !== 'win32' || !existsSync(exe)) return;
-  try {
-    const version = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      '(Get-Item -LiteralPath $env:XTOOLS_OFFICIAL_EXE).VersionInfo.FileVersion'], {
-      env: { ...process.env, XTOOLS_OFFICIAL_EXE: exe }, encoding: 'utf8', timeout: 4000, windowsHide: true,
-    }).trim();
-    return /^\d+(?:\.\d+){1,3}$/.test(version) ? version : undefined;
-  } catch { return undefined; }
+  const exe = windowsDesktopExecutable(directory);
+  if (!exe) return;
+  // A cold PowerShell start can time out just after unpacking Desktop.
+  // Retry the read only. Never substitute ProductVersion (it drops the Canary suffix).
+  for (const timeout of [4000, 8000]) {
+    try {
+      const version = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '(Get-Item -LiteralPath $env:XTOOLS_OFFICIAL_EXE).VersionInfo.FileVersion'], {
+        env: { ...process.env, XTOOLS_OFFICIAL_EXE: exe }, encoding: 'utf8', timeout, windowsHide: true,
+      }).trim();
+      if (basename(exe) === 'Kimi Code Canary.exe') return isDesktopCanary(version) ? version : undefined;
+      return /^\d+(?:\.\d+){1,3}$/.test(version) ? version : undefined;
+    } catch (error) {
+      if (error.code !== 'ETIMEDOUT') return;
+    }
+  }
 }
 
 export async function readDesktopBuild(directory) {
@@ -201,7 +226,7 @@ export function rendererBuild(html) {
   const document = html.replace(/<!--[\s\S]*?-->/g, '');
   const loaded = document.match(/<script\b[^>]*\bsrc=["']\/kimi-code-xtools\/([a-f0-9]{16})\/xtools\.mjs["']/);
   const release = document.match(/<meta name="kimi-code-xtools-release" content="([0-9]+)">/);
-  const version = document.match(/<meta name="kimi-code-xtools-version" content="(\d+\.\d+\.\d+(?:-beta\.\d+)?)">/);
+  const version = document.match(/<meta name="kimi-code-xtools-version" content="(\d+\.\d+\.\d+(?:-(?:beta|canary)\.\d+)?)">/);
   const repair = document.match(/<meta name="kimi-code-xtools-repair" content="([a-f0-9-]{36})">/);
   const bridge = document.match(/<meta name="kimi-code-xtools-bridge-build" content="([a-f0-9]{16})">/);
   return { revision: loaded?.[1], version: version?.[1], releaseId: release?.[1], repairId: repair?.[1], bridgeBuild: bridge?.[1] };

@@ -57,7 +57,7 @@ export async function doctor(input, { base = profileDirectory() } = {}) {
   const features = Object.fromEntries(featureDefinitions.map(({ id, risk, restartPolicy, dependencies }) => {
     const last = (rawRuntime?.lastStarted ?? rawRuntime?.lastVerified)?.[id];
     const lastStarted = /^[a-f0-9]{64}$/.test(last?.hash) ? {
-      hash: last.hash, desktopVersion: /^\d+(?:\.\d+){1,3}$/.test(last.desktopVersion) ? last.desktopVersion : undefined,
+      hash: last.hash, desktopVersion: sanitizeDiagnostics(last).desktopVersion,
     } : undefined;
     return [id, { mode: prefs.settings.features[id], risk, dependencies, restartPolicy,
       state: safe || prefs.settings.features[id] === 'off' ? 'disabled' : 'unverified',

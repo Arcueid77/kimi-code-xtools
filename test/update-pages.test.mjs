@@ -19,7 +19,7 @@ function fixture(tag, id) {
     assets: ['windows-x64.zip', 'macos-arm64.zip', 'macos-x64.zip', 'linux-x64.tar.gz', 'linux-arm64.tar.gz'].map(asset),
     windowsPortable: asset('windows-x64-portable.zip') };
   const bytes = Buffer.from(JSON.stringify(manifest, null, 2) + '\n');
-  const record = { tag_name: tag, id, published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: tag.includes('-beta.'),
+  const record = { tag_name: tag, id, published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: tag.includes('-'),
     assets: [...manifest.assets, manifest.windowsPortable].map(item => ({
       name: item.name, browser_download_url: item.url, size: item.size, digest: 'sha256:' + item.sha256, state: 'uploaded',
     })) };
@@ -41,7 +41,7 @@ function build(items, previous = new Map(), expectedTag) {
 }
 
 test('fixed Pages URLs share the existing project site and restrict the channel', () => {
-  for (const name of ['stable', 'beta']) {
+  for (const name of ['stable', 'beta', 'canary']) {
     assert.equal(pagesManifestUrl(repository, name), 'https://example.github.io/kimi-code-xtools/updates/' + name + '/update.json');
   }
   assert.throws(() => pagesManifestUrl('owner/../other', 'stable'));
@@ -62,7 +62,18 @@ test('an older finishing job rebuilds both current manifests byte-for-byte witho
   await assert.rejects(build([release], previous, 'v1.4.0-beta.3'), /missing/);
 });
 
-test('drafts, unpublished releases, unrelated tags and incorrectly marked releases cannot enter either feed', () => {
+test('Canary publishes independently and never promotes or erases either existing channel', async () => {
+  const older = fixture('v1.3.1-canary.2', 5);
+  const newest = fixture('v1.3.1-canary.10', 6);
+  const previous = await build([stable, beta10]);
+  const feeds = await build([newest, stable, beta10, older], previous, newest.record.tag_name);
+  assert.deepEqual(feeds, new Map([...previous, ['canary', newest.bytes]]));
+  assert.throws(() => verifyManifest(repository, { ...newest.record, prerelease: false }, commit, newest.bytes), /channel/);
+  await assert.rejects(build([older, stable, beta10], feeds), /regress the canary/);
+  await assert.rejects(build([stable, beta10], feeds), /regress the canary/);
+});
+
+test('drafts, unpublished releases, unrelated tags and incorrectly marked releases cannot enter any feed', () => {
   const { record } = stable;
   const candidates = [
     { ...record, draft: true }, { ...record, published_at: null }, { ...record, prerelease: true },

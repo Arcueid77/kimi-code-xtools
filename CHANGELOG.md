@@ -1,5 +1,9 @@
 # 更新记录
 
+## v1.6.1-canary.1
+
+- 新增独立的 Canary 更新频道，支持 Kimi Code Canary 1.9.0 的 `2019fa3` 构建。Windows 安装版可与正式版并存，分别设置、升级、修复和卸载。[版本说明](docs/releases/v1.6.1-canary.1.md)
+
 ## v1.6.0
 
 - 支持 Kimi Code Desktop 1.8.1。发送第一条消息前即可预览项目文件，也可以从同项目的近期会话中插入文件引用。

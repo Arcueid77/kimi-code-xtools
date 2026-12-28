@@ -4,6 +4,9 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { selectDesktopInstances } from '../scripts/remote-auth.mjs';
+import { isCanaryProfile } from '../scripts/update-state.mjs';
+import { featureStorageKey } from '../src/feature-config.mjs';
 import { WebSocketServer } from 'ws';
 import { buildRuntime } from '../scripts/build-runtime.mjs';
 import { launcherVersion } from '../scripts/package-runtime.mjs';
@@ -16,9 +19,10 @@ import { setSafeMode, isSafeMode } from '../scripts/feature-settings.mjs';
 import { createLocalClient, readSafetyMarker } from '../src/local-control.mjs';
 import { installRuntime } from '../src/runtime-bootstrap.mjs';
 
-test('launcher packaging accepts Stable and Beta project versions and formats macOS bundle metadata', () => {
+test('launcher packaging accepts Stable, Beta and Canary project versions and formats macOS bundle metadata', () => {
   assert.deepEqual(launcherVersion('1.3.2'), { short: '1.3.2', build: '1.3.2' });
   assert.deepEqual(launcherVersion('1.4.0-beta.2'), { short: '1.4.0', build: '1.4.0b2' });
+  assert.deepEqual(launcherVersion('1.4.0-canary.2'), { short: '1.4.0', build: '1.4.0d2' });
   assert.equal(launcherVersion('1.4.0-beta.255').build, '1.4.0b255');
   assert.equal(launcherVersion('1.4.0-beta.256').build, '1.4.0');
   for (const tag of [undefined, 'v1.4.0', '1.4', '1.4.0-rc.1', '1.4.0-beta', '1.4.0-beta.2x']) {
@@ -126,8 +130,13 @@ test('Windows discovery uses current-user and machine installations and allows a
   assert.equal((await discoverKimi({ platform: 'win32', app: custom })).file, custom);
   assert.equal((await discoverKimi({ platform: 'win32', env: { ProgramFiles: dirname(dirname(preview)) },
     app: preview })).format, 'windows');
-  const canary = await create(join(temp, 'Canary Program Files', 'Kimi Code Canary'), 'Kimi Code Canary.exe');
-  assert.equal((await discoverKimi({ platform: 'win32', env: { ProgramFiles: dirname(dirname(canary)) } })).file, canary);
+  const only = { platform: 'win32', env, canaryOnly: true };
+  await assert.rejects(discoverKimi(only), /Canary/);
+  const canary = await create(join(env.ProgramFiles, 'Kimi Code Canary'), 'Kimi Code Canary.exe');
+  assert.equal((await discoverKimi(only)).file, canary);
+  assert.equal((await discoverKimi({ platform: 'win32', env })).file, personal);
+  await assert.rejects(discoverKimi({ ...only, app: machine }), /Canary/);
+  assert.equal((await discoverKimi({ ...only, app: dirname(canary) })).file, canary);
 });
 
 test('Windows portable launch rejects installed or partial entry patches before starting a helper or process', async (t) => {
@@ -187,6 +196,39 @@ test('Windows portable shortcuts use current-user folders and pass the executabl
   assert.ok(!calls[0].script.includes(app));
   assert.equal(calls[1].env.XTOOLS_SHORTCUT_FOLDER, 'Programs');
   assert.equal(calls[1].env.XTOOLS_SHORTCUT_INSTALL, '0');
+});
+
+test('Canary selects only its own KAP process and never falls back to another open window', async () => {
+  const records = [1, 2, 3].map(pid => ({ pid, host_version: '2.11.1' }));
+  const image = async ({ pid }) => {
+    if (pid === 3) throw new Error('exited');
+    return pid === 1 ? 'Kimi Code' : 'Kimi Code Canary';
+  };
+  assert.deepEqual(await selectDesktopInstances(records, true, image), [records[1]]);
+  assert.deepEqual(await selectDesktopInstances(records.slice().reverse(), false, image), [records[0]]);
+  assert.deepEqual(await selectDesktopInstances([records[0]], true, image), []);
+});
+
+test('installed and portable Stable and Canary windows resolve distinct helpers and safety markers', async t => {
+  const root = await fixture(t);
+  const window = { location: { href: 'app://renderer/?kimi_origin=http://127.0.0.1:8123' }, localStorage: { getItem: () => null } };
+  const profiles = new Set();
+  for (const canary of [false, true]) for (const portable of [false, true]) {
+    const requests = [];
+    const fetcher = async raw => {
+      const url = new URL(raw);
+      if (url.pathname.endsWith('/fs:home')) return Response.json({ data: { home: root } });
+      requests.push(url.searchParams.get('path'));
+      return new Response(null, { status: 404 });
+    };
+    const path = root + '/.kimi-code-xtools' + (canary ? '/canary' : '') + (portable ? '/portable' : '');
+    profiles.add(featureStorageKey(portable, canary));
+    assert.equal(isCanaryProfile(join(path, 'remote')), canary);
+    await assert.rejects(createLocalClient(window, fetcher, 'control.json', portable, canary).request('/features'));
+    assert.equal(await readSafetyMarker(window, fetcher, portable, canary), false);
+    assert.deepEqual(requests, [path + '/remote/control.json', path + '/disabled']);
+  }
+  assert.equal(profiles.size, 4);
 });
 
 test('portable control and safe mode use a separate user directory and do not offer installer updates', async (t) => {

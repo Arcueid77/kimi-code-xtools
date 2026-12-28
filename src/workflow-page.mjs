@@ -44,7 +44,7 @@ const words = {
   },
 };
 
-export function createWorkflowPage(window, { language, nativeUi, options, saveOptions, active, control, appearance, exportPortable, previewPortable }) {
+export function createWorkflowPage(window, { language, nativeUi, options, saveOptions, active, control, appearance, exportPortable, previewPortable, directory = '.kimi-code-xtools' }) {
   const document = window.document;
   const labels = [], updates = [];
   let view, capability, loading, operation, preview, etag, connection;
@@ -137,7 +137,9 @@ export function createWorkflowPage(window, { language, nativeUi, options, saveOp
     panel.className = 'xtools-workflow-group';
     detail.setAttribute('role', 'status');
     const reload = button(reloadLabel, () => void appearance.reload(kind));
-    panel.append(element('p', note), actions(reload), detail);
+    const hint = element('p');
+    labels.push(() => { hint.textContent = copy()[note].replace('.kimi-code-xtools', directory); });
+    panel.append(hint, actions(reload), detail);
     featureDetails[id] = panel;
     updates.push(() => {
       const status = appearance.status()[kind];

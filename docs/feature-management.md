@@ -99,7 +99,7 @@
 
 在「功能」页启用 WebDAV 后，到「设置 → 配置迁移」配置 HTTPS JSON 文件地址。凭据由 DPAPI、macOS 钥匙串或 Linux Secret Service 保护。测试连通后可创建空远端文件，已有文件先下载预览再应用。条件写入核对连接版本和强 ETag，或要求文件不存在。冲突时重新下载。同步为手动操作，范围为语言、可移植功能开关、外观和编辑偏好、提示词片段、简单 SSH 别名与书签锚点。远控和高风险开关逐设备启用。凭据、令牌、会话标题、书签备注和会话正文留在本机。
 
-Windows 默认 Stable，接收 `vX.Y.Z` 正式版。Beta 接收 `vX.Y.Z-beta.N` 预发布版。两个频道分别从 GitHub Pages 读取静态清单，核对 Release ID、标签、提交、兼容范围、包大小与 SHA-256。切换频道不会降级。
+Windows 正式版默认 Stable，接收 `vX.Y.Z`。Beta 接收 `vX.Y.Z-beta.N`。Canary 安装包首次安装默认选择 Canary，只接收 `vX.Y.Z-canary.N`。三个频道分别从 GitHub Pages 读取静态清单，核对 Release ID、标签、提交、兼容范围、包大小与 SHA-256。切换频道不会降级。基础版本相同时，版本从低到高为 Canary、Beta、Stable，同频道内按序号比较。切换频道不改变已绑定的客户端目录。
 
 ## 本机 CLI 会话交接
 
@@ -195,7 +195,7 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 
 维护者可运行 `npm run compat:check` 检查矩阵和投递组合，Windows 下用 `npm run compat:verify` 核验固定版本官方包。需要 7-Zip 和 Chrome，路径可用 `XTOOLS_7Z`、`CHROME_PATH` 指定。已下载的原名安装包可放在 `XTOOLS_DESKTOP_FIXTURES`。更新 `scripts/desktop-builds.json` 和 `src/compatibility.mjs` 后运行 `node scripts/compatibility-check.mjs --write` 生成矩阵。
 
-每小时的工作流读取 Windows、macOS、Linux 的 Stable 和 Canary 清单，记录各架构发布包摘要。Windows 新包校验大小和 SHA-512 后提取资源做静态探测，只缓存检查记录。正式版未匹配时工作流报错，Canary 变化用于预警。固定版本的正式包回归失败会阻止发布。预警不会自动发布 XTools 或修改用户设置。
+每小时的工作流读取 Windows、macOS、Linux 的 Stable 和 Canary 清单，记录各架构发布包摘要。Windows 新包校验大小和 SHA-512 后提取资源做静态探测，只缓存检查记录。正式版未匹配时工作流报错，新 Canary 构建变化用于预警。已审核的 Canary 和正式包回归失败会阻止发布。预警不会自动发布 XTools 或修改用户设置。
 
 `npm run compat:verify` 使用固定安装包和隔离浏览器。原生目录拖入解析器、撤回请求方法、历史事件处理、主机 Store 和 Vue 控件来自安装包。文件、网络响应和事件使用夹具。测试在同一页面重复挂载和关闭，核对原生接口恢复、无项目菜单和阅读宽度清理。
 
@@ -217,11 +217,11 @@ Patch Manager 负责 `fetch`、`WebSocket` 和 `XMLHttpRequest` 的全局入口�
 
 [正式 Release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)提供各平台发布包和 `update.json`。开发包状态和目标平台的桌面验收范围见[平台支持矩阵](support.md)。
 
-Windows 自动更新优先读取同一站点的 [Stable 清单](https://arcueid77.github.io/kimi-code-xtools/updates/stable/update.json) 或 [Beta 清单](https://arcueid77.github.io/kimi-code-xtools/updates/beta/update.json)。每次请求带独立的缓存参数。静态地址不可用时，Stable 会先尝试原有的 `/releases/latest/download/update.json`。必要时再通过公开 API 或本机已登录的 GitHub CLI 查看发布记录。API 限流期间仍会手动或定时读取清单。清单损坏、频道不符或版本落后于本机已发现的版本时停止安装。
+Windows 自动更新优先读取同一站点的 [Stable 清单](https://arcueid77.github.io/kimi-code-xtools/updates/stable/update.json)、[Beta 清单](https://arcueid77.github.io/kimi-code-xtools/updates/beta/update.json) 或 [Canary 清单](https://arcueid77.github.io/kimi-code-xtools/updates/canary/update.json)。每次请求带独立的缓存参数。静态地址不可用时，Stable 会先尝试原有的 `/releases/latest/download/update.json`。必要时再通过公开 API 或本机已登录的 GitHub CLI 查看发布记录。API 限流期间仍会手动或定时读取清单。清单损坏、频道不符或版本落后于本机已发现的版本时停止安装。
 
 运行同版本包内的 `Repair.cmd` 可以恢复客户端入口。`Uninstall.cmd` 恢复官方入口并关闭 XTools 后台，保留功能和设备偏好。macOS 和 Linux 从发布页下载新版启动器替换，步骤见[安装与升级说明](installation.md)。
 
-打版本标签后，发布工作流从该提交构建 Windows 安装包、Windows 便携包和四个 macOS/Linux 启动器开发包。校验通过后，工作流上传全部包和 `update.json`，回读核对附件大小和摘要，再发布。正式版标记为 Latest，Beta 标记为预发布。兼容旧安装器的 `assets` 保留原来五项，`windowsPortable` 记录便携包的版本化下载地址、大小和 SHA-256。
+打版本标签后，发布工作流从该提交构建 Windows 安装包、Windows 便携包和四个 macOS/Linux 启动器开发包。校验通过后，工作流上传全部包和 `update.json`，回读核对附件大小和摘要，再发布。正式版标记为 Latest，Beta 和 Canary 各自标记为预发布，互不覆盖。兼容旧安装器的 `assets` 保留原来五项，`windowsPortable` 记录便携包的版本化下载地址、大小和 SHA-256。
 
 仓库沿用原有 Pages 站点。首次启用时在 **Settings → Pages → Source** 选择 **GitHub Actions**，从 `main` 运行 **Publish update manifests**。此后标签发布成功或站点文档变更时，工作流自动重新部署。需要重试时可手动运行同一工作流。
 

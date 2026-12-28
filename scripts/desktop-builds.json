@@ -196,5 +196,30 @@
     "composer": true,
     "size": 152737712,
     "digest": "tfnRyIrqs8CmqJwo77d5pxCpBexnc9o95z6njrCF94Jir0ZNBDdu86M+ssFdBXoo383tMKRtxJFXi+BTUN1Ckg=="
+  },
+  {
+    "version": "1.9.0-canary.20261228085019-2019fa3",
+    "hash": "05f7c11a0a7f603fd818ff6b02eb71f39806de056b9eeb1663f0a5dd50176370",
+    "method": "PUT",
+    "accepted": [
+      "POST",
+      "PUT"
+    ],
+    "refresh": "api",
+    "sessionUi": true,
+    "transport": true,
+    "metrics": true,
+    "preview": true,
+    "folderDrop": true,
+    "undo": true,
+    "cancel": true,
+    "steer": true,
+    "terminal": true,
+    "tray": true,
+    "workspace": "accessor",
+    "controls": true,
+    "composer": true,
+    "size": 153867064,
+    "digest": "7dY77OPUxLMTHyPPeSTrnd+hE/qKxdlr3I6lqyVjIiRlPV7fav+reunNKeQymJtoJ56C/cJVzLteR9pGf8T6kw=="
   }
 ]

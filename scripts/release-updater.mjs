@@ -39,16 +39,16 @@ export function repositoryOrigin(cwd) {
 
 const maxArchiveBytes = 180 * 1024 * 1024;
 const maxManifestBytes = 16 * 1024;
-const versionTag = /^v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/;
-const betaTag = /^v\d+\.\d+\.\d+-beta\.\d+$/;
-const updateChannel = (value) => value === 'beta' ? 'beta' : 'stable';
+const versionTag = /^v(\d+)\.(\d+)\.(\d+)(?:-(beta|canary)\.(\d+))?$/;
+export const updateChannels = ['stable', 'beta', 'canary'];
+const updateChannel = (value) => updateChannels.includes(value) ? value : 'stable';
 const commitHash = /^[a-f0-9]{40}$/;
 const downloadHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 const platforms = ['windows-x64.zip', 'macos-arm64.zip', 'macos-x64.zip', 'linux-x64.tar.gz', 'linux-arm64.tar.gz'];
 
 export function releaseChannel(tag) {
-  if (typeof tag !== 'string' || !versionTag.test(tag)) return;
-  return betaTag.test(tag) ? 'beta' : 'stable';
+  const match = typeof tag === 'string' && versionTag.exec(tag);
+  if (match) return match[4] ?? 'stable';
 }
 
 function packageUrl(repository, tag) {
@@ -65,7 +65,7 @@ function apiRepository({ repository }) {
 export function pagesManifestUrl(repository, channel) {
   apiRepository({ repository });
   const [owner, project] = repository.split('/');
-  if (!/^[a-z\d-]+$/i.test(owner) || !['stable', 'beta'].includes(channel)) throw new Error('Invalid Pages channel');
+  if (!/^[a-z\d-]+$/i.test(owner) || !updateChannels.includes(channel)) throw new Error('Invalid Pages channel');
   return `https://${owner.toLowerCase()}.github.io/${project}/updates/${channel}/update.json`;
 }
 
@@ -143,7 +143,7 @@ async function legacyRelease(repository, repo, options) {
   if (response.ok) {
     const record = await response.json();
     const release = formalRelease(record, repository);
-    if (release && betaTag.test(release.tag)) throw new Error('stable-manifest-beta');
+    if (release && versionTag.test(release.tag) && releaseChannel(release.tag) !== 'stable') throw new Error('stable-manifest-mismatch');
     if (release && record.assets?.some(asset => asset.name === 'update.json')) {
       return taggedManifest(repository, release, options.fetcher);
     }
@@ -190,7 +190,7 @@ export function manifestRelease(value, repository, channel) {
       !/^[1-9]\d*$/.test(releaseId) || typeof tag !== 'string' || !versionTag.test(tag) ||
       typeof commit !== 'string' || !commitHash.test(commit) ||
       !Array.isArray(assets) || assets.length !== platforms.length) throw invalid();
-  if (channel && releaseChannel(tag) !== channel) throw new Error(channel === 'beta' ? 'beta-manifest-mismatch' : 'stable-manifest-beta');
+  if (channel && releaseChannel(tag) !== channel) throw new Error(channel + '-manifest-mismatch');
   const byName = new Map(assets.map((asset) => [asset?.name, asset]));
   for (const platform of platforms) {
     const name = `kimi-code-xtools-${tag}-${platform}`;
@@ -207,29 +207,29 @@ export function manifestRelease(value, repository, channel) {
 
 async function taggedManifest(repository, expected, fetcher) {
   if (!versionTag.test(expected.tag)) throw new Error('Invalid release tag');
-  const beta = betaTag.test(expected.tag);
+  const channel = releaseChannel(expected.tag);
   const url = new URL('https://github.com/' + repository + '/releases/download/' + expected.tag + '/update.json');
   const manifest = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000));
   if (!manifest?.ok || !manifest.body) {
     await manifest?.body?.cancel().catch(() => {});
-    throw new Error(beta ? 'beta-manifest-missing' : 'manifest-unavailable');
+    throw new Error(channel === 'stable' ? 'manifest-unavailable' : channel + '-manifest-missing');
   }
   const release = manifestRelease(await readUpdateManifest(manifest), repository);
   if (release.tag !== expected.tag || release.id !== expected.id) {
-    throw new Error(beta ? 'beta-manifest-mismatch' : 'manifest-mismatch');
+    throw new Error(channel === 'stable' ? 'manifest-mismatch' : channel + '-manifest-mismatch');
   }
   return release;
 }
 
-async function latestBeta(config, repo, options) {
+async function latestPrerelease(config, repo, options, channel) {
   const response = await githubRequest(repo + '/releases?per_page=100', options, AbortSignal.timeout(15_000));
-  if (!response.ok) throw new Error('beta-discovery-failed');
+  if (!response.ok) throw new Error(channel + '-discovery-failed');
   const releases = await response.json();
-  if (!Array.isArray(releases)) throw new Error('beta-list-invalid');
-  const candidates = releases.filter(value => !value?.draft && value?.prerelease === true && betaTag.test(value.tag_name) &&
+  if (!Array.isArray(releases)) throw new Error(channel + '-list-invalid');
+  const candidates = releases.filter(value => value?.draft === false && value.prerelease === true && releaseChannel(value.tag_name) === channel &&
     Number.isSafeInteger(value.id) && value.id > 0);
-  const beta = candidates.reduce((left, right) => !left || !versionAtLeast(left.tag_name, right.tag_name) ? right : left, null);
-  return beta && taggedManifest(config.repository, { tag: beta.tag_name, id: String(beta.id) }, options.fetcher);
+  const latest = candidates.reduce((left, right) => !left || !versionAtLeast(left.tag_name, right.tag_name) ? right : left, null);
+  return latest && taggedManifest(config.repository, { tag: latest.tag_name, id: String(latest.id) }, options.fetcher);
 }
 
 export async function latestRelease(config, { fetcher = fetch, retryAt, gh = command, onLimit } = {}) {
@@ -248,7 +248,7 @@ export async function latestRelease(config, { fetcher = fetch, retryAt, gh = com
   if (response?.ok) return manifestRelease(await readUpdateManifest(response), config.repository, channel);
   await response?.body?.cancel().catch(() => {});
   const options = { fetcher, retryAt, gh, onLimit };
-  if (channel === 'beta') return latestBeta(config, repo, options);
+  if (channel !== 'stable') return latestPrerelease(config, repo, options, channel);
   const url = new URL(`https://github.com/${config.repository}/releases/latest/download/update.json`);
   response = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000)).catch(() => null);
   if (response?.ok && response.body) {
@@ -381,7 +381,11 @@ export function versionAtLeast(current, candidate) {
   const right = candidateParts.slice(1, 4).map(BigInt);
   const difference = left.findIndex((value, index) => value !== right[index]);
   if (difference !== -1) return left[difference] > right[difference];
-  return currentParts[4] === undefined || (candidateParts[4] !== undefined && BigInt(currentParts[4]) >= BigInt(candidateParts[4]));
+  // At the same base version Canary precedes Beta, then Stable. Only
+  // compare prerelease sequence numbers within the same channel.
+  const rank = parts => updateChannels.indexOf(parts[4] ?? 'stable');
+  if (rank(currentParts) !== rank(candidateParts)) return rank(currentParts) < rank(candidateParts);
+  return currentParts[5] === undefined || BigInt(currentParts[5]) >= BigInt(candidateParts[5]);
 }
 
 export function automaticInstallation(config) {
@@ -398,7 +402,7 @@ export async function previousInstallation(stateDir, entry, nextVersion) {
   const { installed } = await readJson(join(updateDirectory(stateDir), 'status.json')) ?? {};
   if (!installed || installed.app !== entry.directory || installed.id !== entry.releaseId ||
       installed.revision !== entry.revision || installed.bridgeBuild !== entry.bridgeBuild ||
-      !commitHash.test(installed.commit) || !versionTag.test(installed.tag) || betaTag.test(installed.tag) ||
+      !commitHash.test(installed.commit) || releaseChannel(installed.tag) !== 'stable' ||
       versionAtLeast(installed.tag, 'v' + nextVersion)) return;
   const runtime = await readJson(diagnosticsPath(stateDir));
   if (!sameBuild(entry, runtime) || runtime.revision !== entry.revision || runtime.hookConflicts?.length ||
@@ -417,14 +421,14 @@ async function rollbackTarget(root, config, entry) {
   const saved = await readJson(join(root, 'rollback.json')).catch(() => null);
   if (!saved || saved.app !== config.app || saved.repository !== config.repository ||
       saved.fromId !== entry.releaseId || saved.fromRevision !== entry.revision ||
-      !versionTag.test(saved.tag) || betaTag.test(saved.tag) || !commitHash.test(saved.commit) ||
+      releaseChannel(saved.tag) !== 'stable' || !commitHash.test(saved.commit) ||
       !/^[1-9]\d*$/.test(saved.id) || versionAtLeast(saved.tag, 'v' + entry.version)) return;
   return saved;
 }
 
 export async function rollbackRelease(target, fetcher = fetch) {
   apiRepository(target);
-  if (!versionTag.test(target.tag) || betaTag.test(target.tag)) throw new Error('rollback-unavailable');
+  if (releaseChannel(target.tag) !== 'stable') throw new Error('rollback-unavailable');
   const url = new URL(`https://github.com/${target.repository}/releases/download/${target.tag}/update.json`);
   const response = await releaseAssetResponse(url, fetcher, AbortSignal.timeout(15_000));
   if (!response?.ok || !response.body) throw new Error('rollback-unavailable');
@@ -473,7 +477,7 @@ export async function checkForRelease(stateDir, {
     const retryAt = quotaRetryAt(previous);
     const channel = updateChannel(config.channel);
     const seen = previous.seen?.repository === config.repository ? previous.seen : { repository: config.repository };
-    const stable = { installed: previous.installed, checkedAt, retryAt, seen, ...(channel === 'beta' ? { channel } : {}) };
+    const stable = { installed: previous.installed, checkedAt, retryAt, seen, ...(channel !== 'stable' ? { channel } : {}) };
     let release;
     let installing;
     async function finish(fields) {
@@ -651,7 +655,7 @@ export async function setAutomaticUpdates(stateDir, enabled, preference = 'enabl
 }
 
 export function setUpdateChannel(stateDir, channel) {
-  if (!['stable', 'beta'].includes(channel)) return undefined;
+  if (!updateChannels.includes(channel)) return undefined;
   return withProcessLock(join(updateDirectory(stateDir), 'check.pid'),
     () => setAutomaticUpdates(stateDir, channel, 'channel'));
 }

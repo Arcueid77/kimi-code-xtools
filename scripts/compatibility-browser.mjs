@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { nativeControls, nativeImports } from './native-ui.mjs';
+import { desktopSupport } from '../src/compatibility.mjs';
 
 // This test runs only for pinned archives. It imports native stores and controls,
 // with a local fixture replacing the API bootstrap. It never starts the client.
@@ -100,7 +101,7 @@ async function exercise(manifest, boot) {
     const context = { workspaces: ws, sessions, api: runtime.nativeUi.deviceApi, desktop, origin: location.origin };
     for (const action of ['chat.folder-drop', 'chat.rewind']) {
       const probe = workspaceActionProbe(action, { ...boot, nativeUi: manifest }, context);
-      const expected = boot.desktopVersion.includes('canary') ? 'unsupported' : 'superseded';
+      const expected = boot.reviewed ? 'superseded' : 'unsupported';
       if (probe.state !== expected) throw new Error(action + ' ' + probe.reason);
     }
     const load = workspaceLoader(ws, runtime.nativeUi);
@@ -206,7 +207,7 @@ async function exercise(manifest, boot) {
     for (const id of Object.keys(settings.features)) {
       const result = await catalog.implementations[id].probe();
       const workspaceAction = id === 'chat.rewind' || id === 'chat.folder-drop';
-      const expected = workspaceAction ? (boot.desktopVersion.includes('canary') ? 'unsupported' : 'superseded')
+      const expected = workspaceAction ? (boot.reviewed ? 'superseded' : 'unsupported')
         : id === 'remote.core' ? 'degraded' : 'supported';
       if (result.state !== expected || (id === 'remote.core' && result.reason !== 'waiting-for-bridge')) {
         throw new Error(id + ' probe: ' + result.state + ' ' + result.reason);
@@ -1054,6 +1055,7 @@ export async function verifyBrowser(directory, resources, contract) {
   const file = manifest.MenuItem.file;
   const source = load(file);
   const boot = { desktopVersion: contract.version, bundleHash: contract.hash, terminal: contract.terminal, tray: contract.tray };
+  boot.reviewed = desktopSupport(boot) === 'matched';
   const provider = /\.provide\(([\w$]+),([\w$]+)=>([\w$]+)\(\2\)\?\.component\)/.exec(main);
   if (provider && manifest.Icon) {
     const bindings = nativeImports(main).filter(item => item.file === manifest.Icon.file);
@@ -1077,9 +1079,8 @@ export async function verifyBrowser(directory, resources, contract) {
     store('sessions')[1] + ' as testSessions', store('hosts')[1] + ' as testHosts', reduce + ' as testReduce'];
   const init = /let ([\w$]+)=null;function ([\w$]+)\(e\)\{\1=e\}function [\w$]+\(\)\{if\(\1===null\)throw new Error\("\[@moonshot-ai\/app-client\] client api not initialized/.exec(source);
   if (init) exports.push(init[2] + ' as testInit');
-  // All stable 1.8 patch releases must exercise the editor and quota stores.
-  // Keep the older prerelease fixtures on their original contract.
-  if (/^1\.8\.\d+$/.test(contract.version)) {
+  // Exercise the editor and quota stores for reviewed 1.8+ clients.
+  if (boot.reviewed && !/^1\.[67]\./.test(contract.version)) {
     for (const name of ['prompt', 'approvals', 'connection']) {
       exports.push(store(name)[1] + ' as test' + name[0].toUpperCase() + name.slice(1));
     }

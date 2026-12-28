@@ -6,8 +6,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { desktopAccount, desktopInstances, kimiDirectory, RelayConnection, relayPath, RemoteError } from './remote-auth.mjs';
-import { launchUpdateWorker, releaseStatus, setAutomaticUpdates, setUpdateChannel, startReleaseMonitor } from './release-updater.mjs';
-import { acquireProcessLock, writeJson } from './update-state.mjs';
+import { launchUpdateWorker, releaseChannel, releaseStatus, setAutomaticUpdates, setUpdateChannel, startReleaseMonitor, updateChannels } from './release-updater.mjs';
+import { acquireProcessLock, isCanaryProfile, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 import { standaloneRoot } from '../src/workspace.mjs';
 import { accessProjectFiles } from '../src/project-files.mjs';
@@ -110,7 +110,7 @@ export async function handleUpdateRequest(req, res, stateDir, build, updateWorke
     }
     if (!current.configured) json(res, 409, { error: 'update-unconfigured' });
     else if ((mode === 'rollback' && (!current.rollbackTag || tag !== current.rollbackTag)) ||
-        (tag !== undefined && (typeof tag !== 'string' || !/^v\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(tag)))) {
+        (tag !== undefined && (!releaseChannel(tag) || (mode === 'install' && releaseChannel(tag) !== current.channel)))) {
       json(res, 409, { error: 'update-target-changed' });
     }
     else {
@@ -134,7 +134,7 @@ export async function handleUpdateRequest(req, res, stateDir, build, updateWorke
   } else if (req.method === 'POST' && req.url === '/updates/channel') {
     let channel;
     try { channel = JSON.parse((await bodyOf(req, 1024))?.toString())?.channel; } catch {}
-    if (!['stable', 'beta'].includes(channel)) json(res, 400, { error: 'invalid-setting' });
+    if (!updateChannels.includes(channel)) json(res, 400, { error: 'invalid-setting' });
     else if (await setUpdateChannel(stateDir, channel)) json(res, 200, await releaseStatus(stateDir, build));
     else json(res, 409, { error: 'update-settings-busy' });
   } else return false;
@@ -142,7 +142,7 @@ export async function handleUpdateRequest(req, res, stateDir, build, updateWorke
 }
 
 export async function startRemoteBridge({
-  directory = kimiDirectory(), stateDir = bridgeDirectory(), loadAccount = () => desktopAccount(directory),
+  directory = kimiDirectory(), stateDir = bridgeDirectory(), loadAccount = () => desktopAccount(directory, fetch, { canary: isCanaryProfile(stateDir) }),
   relay = new RelayConnection(directory), Socket = WebSocket, build, monitorUpdates = false, updateWorker = launchUpdateWorker,
   allowed = () => true, updates = true,
 } = {}) {
@@ -453,7 +453,7 @@ export async function startRemoteBridge({
     stopUpdates = monitorUpdates ? startReleaseMonitor(stateDir) : undefined;
     monitor = setInterval(() => {
       if (browserSockets.size) void state().catch(() => closeStreams());
-      else if (cached) void desktopInstances(directory).then((records) => {
+      else if (cached) void desktopInstances(directory, isCanaryProfile(stateDir)).then((records) => {
         if (!records.length) { cached = undefined; lastAccount = undefined; relay.clear(); }
       });
     }, 5_000).unref();

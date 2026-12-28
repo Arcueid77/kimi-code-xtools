@@ -5,13 +5,12 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { manifestRelease, pagesManifestUrl, readManifestBytes, releaseChannel, versionAtLeast } from './release-updater.mjs';
+import { manifestRelease, pagesManifestUrl, readManifestBytes, releaseChannel, updateChannels, versionAtLeast } from './release-updater.mjs';
 
 const execute = promisify(execFile);
-const channels = ['stable', 'beta'];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
-// Rebuild BOTH feeds from the public catalog after acquiring the Pages lock.
+// Rebuild all feeds from the public catalog after acquiring the Pages lock.
 // Tag jobs may complete out of order, and GitHub can coalesce pending jobs.
 export function selectReleases(releases, expectedTag) {
   const selected = new Map();
@@ -19,7 +18,7 @@ export function selectReleases(releases, expectedTag) {
   for (const record of releases) {
     const tag = record.tag_name;
     const channel = releaseChannel(tag);
-    if (!channel || record.draft !== false || record.prerelease !== (channel === 'beta') ||
+    if (!channel || record.draft !== false || record.prerelease !== (channel !== 'stable') ||
         !Number.isFinite(Date.parse(record.published_at))) continue;
     if (tag === expectedTag) found = true;
     const previous = selected.get(channel);
@@ -41,7 +40,9 @@ export function verifyManifest(repository, record, commit, bytes) {
     throw new Error('Release manifest size or digest mismatch');
   }
   const manifest = JSON.parse(bytes.toString('utf8'));
-  const release = manifestRelease(manifest, repository, record.prerelease ? 'beta' : 'stable');
+  const channel = releaseChannel(record.tag_name);
+  if (!channel || record.prerelease !== (channel !== 'stable')) throw new Error('Release channel mismatch');
+  const release = manifestRelease(manifest, repository, channel);
   if (record.draft !== false || !record.published_at || record.tag_name !== release.tag ||
       String(record.id) !== release.id || release.commit !== commit) throw new Error('Release manifest identity mismatch');
   const portable = manifest.windowsPortable;
@@ -71,10 +72,10 @@ async function readPublished(repository, channel) {
 export async function stageFeeds(repository, releases, { expectedTag, readAsset, tagCommit, current = readPublished }) {
   const selected = selectReleases(releases, expectedTag);
   const feeds = new Map();
-  for (const channel of channels) {
+  for (const channel of updateChannels) {
     const previous = await current(repository, channel);
     const record = selected.get(channel);
-    if (!record && !previous) continue; // No release yet. Never invent a Beta tag.
+    if (!record && !previous) continue; // No release in this channel yet.
     const prior = previous && manifestRelease(JSON.parse(previous.toString('utf8')), repository, channel);
     if (!record || (prior && !versionAtLeast(record.tag_name, prior.tag))) {
       throw new Error('Refusing to regress the ' + channel + ' feed');
@@ -90,7 +91,7 @@ export async function stageFeeds(repository, releases, { expectedTag, readAsset,
 }
 
 async function verifyDeployment(repository, output) {
-  for (const channel of channels) {
+  for (const channel of updateChannels) {
     const expected = await readFile(join(output, 'updates', channel, 'update.json')).catch(error => {
       if (error.code !== 'ENOENT') throw error;
     });

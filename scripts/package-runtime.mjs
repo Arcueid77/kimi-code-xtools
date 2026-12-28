@@ -77,13 +77,14 @@ const windowsLauncher = [
 ].join('\r\n');
 
 export function launcherVersion(version) {
-  const parts = typeof version === 'string' && /^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$/.exec(version);
+  const parts = typeof version === 'string' && /^(\d+\.\d+\.\d+)(?:-(beta|canary)\.(\d+))?$/.exec(version);
   if (!parts) throw new Error('Invalid project version.');
   // Keep the full release version in payload/package.json. Only the macOS
-  // bundle uses the numeric marketing version and Apple's short beta suffix.
+  // bundle uses a numeric marketing version and short development or beta suffix.
   const short = parts[1];
-  const beta = Number(parts[2]);
-  return { short, build: beta >= 1 && beta <= 255 ? short + 'b' + beta : short };
+  const sequence = Number(parts[3]);
+  const suffix = parts[2] === 'canary' ? 'd' : 'b';
+  return { short, build: sequence >= 1 && sequence <= 255 ? short + suffix + sequence : short };
 }
 
 function plist(version, arch) {
@@ -121,7 +122,8 @@ export async function packageRuntime({ archive, output, platform = process.platf
   const destination = resolve(output);
   await mkdir(destination, { recursive: true });
   const work = await mkdtemp(join(destination, 'runtime-build-'));
-  const version = launcherVersion(JSON.parse(await readFile(join(project, 'package.json'), 'utf8')).version);
+  const pkg = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
+  const version = launcherVersion(pkg.version);
   const mac = platform === 'darwin';
   const app = join(work, mac ? 'Kimi XTools.app' : 'Kimi XTools');
   const content = mac ? join(app, 'Contents', 'Resources') : app;
@@ -146,7 +148,10 @@ export async function packageRuntime({ archive, output, platform = process.platf
     await cp(source, join(payload, 'node_modules', name), { recursive: true });
   }
   for (const file of scripts) await cp(join(project, 'scripts', file), join(payload, 'scripts', file));
-  await cp(join(project, 'package.json'), join(payload, 'package.json'));
+  // Only the distributed Canary launcher targets Canary by default. A checkout
+  // may be used with multiple versions, including existing login shortcuts.
+  if (pkg.version.includes('-canary.')) pkg.xtoolsDesktopTarget = 'canary';
+  await writeFile(join(payload, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
   await cp(join(project, 'LICENSE'), join(content, 'LICENSE'));
 
   const bundle = join(runtime, 'runtime.js');

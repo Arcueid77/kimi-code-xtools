@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { installWindowsDesktop, runDesktop } from '../scripts/desktop.mjs';
 import { liveSupervisor, stopSupervisor } from '../scripts/maintenance-supervisor.mjs';
 import { checkInterval, downloadRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease as discover, releaseStatus,
-  previousInstallation, rollbackRelease,
+  previousInstallation, rollbackRelease, releaseChannel, versionAtLeast, setUpdateChannel,
   startReleaseMonitor } from '../scripts/release-updater.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { cacheSource, createRepairVerifier, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
@@ -38,7 +38,7 @@ const [major, minor] = packageVersion.split('.');
 const nextStableTag = `v${major}.${Number(minor) + 1}.0`;
 
 function withoutManifest(fetcher) {
-  return (url, options) => [pages('stable'), pages('beta'), manifestUrl].includes(staticPath(url))
+  return (url, options) => [pages('stable'), pages('beta'), pages('canary'), manifestUrl].includes(staticPath(url))
     ? new Response(null, { status: 404 }) : fetcher(url, options);
 }
 
@@ -53,8 +53,8 @@ function updateManifest(tag, commit, bytes) {
   };
 }
 
-for (const channel of ['stable', 'beta']) {
-  const tag = nextStableTag + (channel === 'beta' ? '-beta.2' : '');
+for (const channel of ['stable', 'beta', 'canary']) {
+  const tag = nextStableTag + (channel === 'stable' ? '' : '-' + channel + '.2');
   const commit = 'e'.repeat(40);
   const bytes = Buffer.from('pages fixture ' + channel);
   const manifest = updateManifest(tag, commit, bytes);
@@ -81,7 +81,7 @@ for (const channel of ['stable', 'beta']) {
   });
 
   test(channel + ' fails closed on invalid or cross-channel Pages data without a second source', async () => {
-    const wrong = updateManifest(channel === 'beta' ? nextStableTag : nextStableTag + '-beta.1', commit, bytes);
+    const wrong = updateManifest(channel !== 'stable' ? nextStableTag : nextStableTag + '-beta.1', commit, bytes);
     for (const response of [Response.json(wrong), Response.json({ ...manifest, repository: 'bad/repository' }),
       Response.json({ ...manifest, commit: '' }), new Response(null, { status: 204 }), new Response('{'),
       new Response(' '.repeat(16384) + JSON.stringify(manifest))]) {
@@ -95,7 +95,7 @@ for (const channel of ['stable', 'beta']) {
   });
 
   test(channel + ' falls back to logged-in gh on anonymous 403 and skips REST during cooldown', async () => {
-    const published = { id: Number(manifest.releaseId), tag_name: tag, draft: false, prerelease: channel === 'beta',
+    const published = { id: Number(manifest.releaseId), tag_name: tag, draft: false, prerelease: channel !== 'stable',
       published_at: release.publishedAt, assets: [{ name: 'update.json' }] };
     for (const cached of [false, true]) {
       const commands = [];
@@ -118,7 +118,7 @@ for (const channel of ['stable', 'beta']) {
           assert.equal(file, 'gh');
           assert.ok(options.timeout);
           if (args[0] === 'auth') return {};
-          return { stdout: JSON.stringify(channel === 'beta' ? [published] : published) };
+          return { stdout: JSON.stringify(channel !== 'stable' ? [published] : published) };
         },
       });
       assert.equal(result.commit, commit);
@@ -127,7 +127,7 @@ for (const channel of ['stable', 'beta']) {
       assert.equal(requests.filter(url => url.startsWith('https://api.github.com/')).length, cached ? 0 : 1);
       assert.equal(Boolean(limited), !cached);
       assert.deepEqual(commands, [['auth', 'status', '--hostname', 'github.com'], ['api', '--hostname', 'github.com',
-        '/repos/' + origin.repository + (channel === 'beta' ? '/releases?per_page=100' : '/releases/latest')]]);
+        '/repos/' + origin.repository + (channel !== 'stable' ? '/releases?per_page=100' : '/releases/latest')]]);
     }
     const retryAt = Date.now() + checkInterval;
     await assert.rejects(latestRelease(config, { retryAt, fetcher: withoutManifest(assert.fail),
@@ -183,6 +183,31 @@ test('an old CDN response cannot replace a newer offer even after a channel swit
   assert.equal((await check('beta', nextStableTag + '-beta.10')).phase, 'available');
 });
 
+test('Canary stays separate from Beta and Stable in version checks, settings and fallback discovery', async context => {
+  const tags = ['v1.6.0', 'v1.6.1-canary.2', 'v1.6.1-canary.10', 'v1.6.1-beta.1', 'v1.6.1', 'v1.6.2-canary.1'];
+  for (const [i, a] of tags.entries()) for (const [j, b] of tags.entries()) {
+    assert.equal(versionAtLeast(a, b), i >= j, a + ' vs ' + b);
+  }
+  assert.equal(releaseChannel('v1.6.1-canary.1'), 'canary');
+  for (const tag of ['v1.6.1-canary', 'v1.6.1-canary.1-extra', 'v1.6.1-canary.1/next']) assert.equal(releaseChannel(tag), undefined);
+  const { base } = await fixture(context);
+  assert.equal(await setUpdateChannel(base, 'canary'), true);
+  assert.equal((await releaseStatus(base)).channel, 'canary');
+  assert.equal(await setUpdateChannel(base, 'other'), undefined);
+  const fetcher = withoutManifest(async url => {
+    if (url.startsWith('https://api.github.com/')) return Response.json([
+      { id: 12, draft: false, prerelease: true, tag_name: 'v9.0.0-beta.1' },
+      { id: 13, draft: true, prerelease: true, tag_name: tags[5] },
+      ...tags.slice(1, 3).map(tag_name => ({ id: Number(release.id), draft: false, prerelease: true, tag_name })),
+    ]);
+    assert.ok(url.endsWith('/' + tags[2] + '/update.json'));
+    return Response.json(updateManifest(tags[2], 'd'.repeat(40), Buffer.from('fixture')));
+  });
+  assert.equal((await latestRelease({ ...origin, channel: 'canary' }, { fetcher })).tag, tags[2]);
+  assert.equal(await setUpdateChannel(base, 'beta'), true);
+  assert.equal((await releaseStatus(base)).channel, 'beta');
+});
+
 test('Beta uses prerelease discovery and verifies the corresponding static manifest', async () => {
   const tag = 'v1.2.0-beta.10';
   const commit = 'a'.repeat(40);
@@ -195,6 +220,7 @@ test('Beta uses prerelease discovery and verifies the corresponding static manif
         { id: 1, tag_name: 'v1.3.0-beta.1', prerelease: true, draft: true },
         { id: 2, tag_name: 'v1.2.0', prerelease: false, draft: false },
         { id: 3, tag_name: 'v1.2.0-beta.2', prerelease: true, draft: false },
+        { id: 4, tag_name: 'v9.0.0-canary.1', prerelease: true, draft: false },
         { id: Number(release.id), tag_name: tag, prerelease: true, draft: false },
       ]);
     }
@@ -206,7 +232,7 @@ test('Beta uses prerelease discovery and verifies the corresponding static manif
   assert.equal(log.at(-1), 'https://github.com/' + origin.repository + '/releases/download/' + tag + '/update.json');
   manifest.releaseId = '55';
   await assert.rejects(latestRelease({ ...origin, channel: 'beta' }, { fetcher: withoutManifest(fetcher) }), /beta-manifest-mismatch/);
-  await assert.rejects(latestRelease(origin, { fetcher: async () => Response.json(manifest) }), /stable-manifest-beta/);
+  await assert.rejects(latestRelease(origin, { fetcher: async () => Response.json(manifest) }), /stable-manifest-mismatch/);
 });
 
 test('switching to Stable never downgrades a newer installed Beta', async (context) => {

@@ -4,7 +4,7 @@
 
 **Kimi Code Desktop 的开源增强工具箱。** 在历史会话里找回上周跑过的命令，把本机 CLI 会话导入桌面，或请另一个模型在右侧栏审阅代码。用多台电脑时，还能在同一窗口继续远端对话并处理审批。
 
-**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.3) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
+**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.0-beta.3) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
 
 | Windows x64 | 选择安装包 | 怎么打开 |
 | --- | --- | --- |
@@ -208,7 +208,7 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 
 ### 功能管理与安全模式
 
-**客户端兼容性**　Windows 安装版按 Kimi Code 的版本和前端文件摘要判断是否自动安装。已核对 1.6.1、1.7.0、1.7.1、1.7.2、1.8.0 和 1.8.1 的指定构建。其他构建默认只提示。打开 **XTools → 功能** 查看各项探测结果。符合回退条件时，**设置 → 版本与维护** 提供上一版入口。[查看兼容矩阵](docs/compatibility.md)
+**客户端兼容性**　Windows 安装版按 Kimi Code 的版本和前端文件摘要判断是否自动安装。已核对 1.6.1、1.7.0、1.7.1、1.7.2、1.8.0 和 1.8.1 的指定构建。Canary 单独按构建审核。其他构建默认只提示。打开 **XTools → 功能** 查看各项探测结果。符合回退条件时，**设置 → 版本与维护** 提供上一版入口。[查看兼容矩阵](docs/compatibility.md)
 
 在 **XTools → 功能** 可以逐项选择 **自动、开启或关闭**。自动和开启都会执行兼容探测。关闭会清理该功能的界面和运行资源。界面会显示受影响的依赖、降级原因及重启要求。
 
@@ -236,7 +236,9 @@ npm run desktop:doctor
 
 ### Windows 的 GitHub Release 自动更新
 
-Windows 安装版可在 **XTools → 设置 → 版本与维护 → 更新频道** 选择 **Stable** 或 **Beta**。若维护后台未连接，点 **恢复后台**，恢复后再检查更新。便携版请下载并解压新包。
+同时装了 Kimi Code 和 Kimi Code Canary？保留正式版里的 XTools，另用 [Canary 安装包](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) 的 `Install.cmd` 安装到 Canary。两个客户端分别管理更新、修复和卸载。[双版本安装说明](docs/installation.md#正式版与-canary-并存)
+
+从 v1.6.1-canary.1 起，Windows 安装版可在 **XTools → 设置 → 版本与维护 → 更新频道** 选择 **Stable**、**Beta** 或 **Canary**。若维护后台未连接，点 **恢复后台**，恢复后再检查更新。便携版请下载并解压新包。
 
 在 **XTools → 设置 → 版本与维护**，可以分别开启 **自动检查更新** 和 **发现后自动安装**。开启自动安装后，手动或定时检查发现新版都会开始安装。关闭自动安装时，发现新版后可点击 **立即更新** 安装一次。
 
@@ -246,7 +248,7 @@ Windows 安装版可在 **XTools → 设置 → 版本与维护 → 更新频道
 npm run desktop:update -- enable
 ```
 
-开启定时检查后，Windows 维护后台每 6 小时读取所选频道的 GitHub Pages 静态清单。Stable 跟踪正式版，Beta 跟踪预发布版。清单检查不需要登录 GitHub，也不受 API 限流影响。安装包仍从 GitHub Release 下载，安装前校验大小、SHA-256 和标签提交。写入受保护的客户端目录时，Windows 会请求管理员授权。
+开启定时检查后，Windows 维护后台每 6 小时读取所选频道的 GitHub Pages 静态清单。Stable 跟踪正式版，Beta 预览新功能，Canary 跟进 Kimi Code Canary。清单检查不需要登录 GitHub，也不受 API 限流影响。安装包仍从 GitHub Release 下载，安装前校验大小、SHA-256 和标签提交。写入受保护的客户端目录时，Windows 会请求管理员授权。
 
 安装确认后，空闲窗口会加载新版，远端会话会回到原来的主机和会话。正在生成或有未发草稿时，设置页显示「更新已就绪，待刷新」，可等安全时机或点击「立即刷新」。客户端关闭时，下次打开会直接加载新版。
 

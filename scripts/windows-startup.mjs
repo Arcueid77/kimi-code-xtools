@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 
 const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
-const name = 'KimiCodeXToolsRemote';
+const name = canary => canary ? 'KimiCodeXToolsRemoteCanary' : 'KimiCodeXToolsRemote';
 const quote = (value) => `"${value}"`;
 
 export function windowsLoader(base, entry, revision) {
@@ -13,12 +13,12 @@ export function windowsLoader(base, entry, revision) {
 }
 
 export const windowsStartup = {
-  register(loader) {
-    execFileSync('reg.exe', ['add', key, '/v', name, '/t', 'REG_SZ', '/d', `wscript.exe ${quote(loader)}`, '/f'],
+  register(loader, canary) {
+    execFileSync('reg.exe', ['add', key, '/v', name(canary), '/t', 'REG_SZ', '/d', `wscript.exe ${quote(loader)}`, '/f'],
       { windowsHide: true, stdio: 'ignore' });
   },
-  unregister() {
-    try { execFileSync('reg.exe', ['delete', key, '/v', name, '/f'], { windowsHide: true, stdio: 'ignore' }); } catch {}
+  unregister(canary) {
+    try { execFileSync('reg.exe', ['delete', key, '/v', name(canary), '/f'], { windowsHide: true, stdio: 'ignore' }); } catch {}
   },
   restart(loader) {
     const child = spawn('wscript.exe', [loader], { detached: true, stdio: 'ignore', windowsHide: true });

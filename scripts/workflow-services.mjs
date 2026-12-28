@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { desktopInstances, kimiDirectory } from './remote-auth.mjs';
-import { readJson, writeJson } from './update-state.mjs';
+import { isCanaryProfile, readJson, writeJson } from './update-state.mjs';
 import { editorChoices, featureDefinitions, modes, normalizeSnippets, portableBookmarkAnchors, workflowOptions } from '../src/feature-config.mjs';
 
 export class WorkflowError extends Error {
@@ -194,9 +194,9 @@ export function editorArgument(path, line) {
   return Number.isSafeInteger(line) && line > 0 && line <= 10_000_000 ? path + ':' + line + ':1' : path;
 }
 
-async function desktopSession(id, signal, fetcher) {
+async function desktopSession(id, signal, fetcher, canary) {
   const home = kimiDirectory();
-  const instances = await desktopInstances(home);
+  const instances = await desktopInstances(home, canary);
   if (!instances.length) throw new WorkflowError('local-kap-unavailable', 503);
   const token = (await readFile(join(home, 'server.token'), 'utf8')).trim();
   if (!token) throw new WorkflowError('local-kap-unavailable', 503);
@@ -383,7 +383,7 @@ export function createWorkflowServices(base, {
         !anchor.test(input.session) || typeof input?.path !== 'string' || !isAbsolute(input.path) || input.path.length > 4096) {
       throw new WorkflowError('invalid-editor');
     }
-    const session = await readSession(input.session, signal, fetcher);
+    const session = await readSession(input.session, signal, fetcher, isCanaryProfile(base));
     if (session.host_id || (session.environment_id != null && session.environment_id !== 'local')) {
       throw new WorkflowError('local-editor-only', 403);
     }

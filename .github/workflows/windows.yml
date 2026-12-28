@@ -77,9 +77,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:GITHUB_REF_NAME
-          if ($tag -notmatch '^v\d+\.\d+\.\d+(-beta\.\d+)?$') { throw 'Use vX.Y.Z or vX.Y.Z-beta.N.' }
-          $beta = $tag.Contains('-beta.')
-          $pre = $beta.ToString().ToLowerInvariant()
+          if ($tag -cnotmatch '^v\d+\.\d+\.\d+(-(beta|canary)\.\d+)?$') { throw 'Use vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-canary.N.' }
+          $prerelease = $tag.Contains('-')
+          $pre = $prerelease.ToString().ToLowerInvariant()
           $sha = git rev-parse "$tag^{commit}"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if ($sha -notmatch '^[a-f0-9]{40}$') { throw 'The release tag does not resolve to a commit.' }
@@ -92,7 +92,7 @@ jobs:
               if ($release.tag_name -eq $tag) { $draft = $release }
             }
           }
-          if ($draft -and (-not $draft.draft -or [bool]$draft.prerelease -ne $beta)) { throw 'This tag already has a public or mismatched Release.' }
+          if ($draft -and (-not $draft.draft -or [bool]$draft.prerelease -ne $prerelease)) { throw 'This tag already has a public or mismatched Release.' }
           if (!$draft) {
             $response = gh api $path --method POST -f "tag_name=$tag" -f "target_commitish=$sha" -f "name=XTools $tag" -F draft=true -F "prerelease=$pre"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -173,7 +173,7 @@ jobs:
           $response = gh api "$path/$($draft.id)"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $ready = $response | ConvertFrom-Json
-          if (-not $ready.draft -or [bool]$ready.prerelease -ne $beta -or $ready.tag_name -ne $tag) { throw 'The release draft changed.' }
+          if (-not $ready.draft -or [bool]$ready.prerelease -ne $prerelease -or $ready.tag_name -ne $tag) { throw 'The release draft changed.' }
           foreach ($package in $packages) {
             $asset = @($ready.assets | Where-Object { $_.name -ceq $package.name -and $_.state -eq 'uploaded' -and $_.digest -eq $package.digest })
             if ($asset.Count -ne 1 -or $asset[0].size -ne $package.size) {
@@ -215,6 +215,6 @@ jobs:
           if ($ready.body -and -not $ready.body.Contains($download)) { $prefix += "`n`n" + $ready.body }
           [IO.File]::WriteAllText($notes, $prefix, [Text.UTF8Encoding]::new($false))
           $publication = @('--latest')
-          if ($beta) { $publication = @('--prerelease', '--latest=false') }
+          if ($prerelease) { $publication = @('--prerelease', '--latest=false') }
           gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file $notes --draft=false @publication
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

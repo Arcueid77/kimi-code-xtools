@@ -62,16 +62,20 @@ export function verifyContract(row) {
   assert.ok(['PUT', 'POST'].includes(row.method) && row.accepted.includes(row.method), 'Unexpected prompt route');
 }
 
+function approved(row) {
+  return desktopSupport({ desktopVersion: row.version, bundleHash: row.hash }) === 'matched';
+}
+
 function generate(rows) {
   const lines = [
     '# Kimi Code Desktop 兼容矩阵 / Compatibility',
     '',
-    '由官方 Windows x64 资源生成。精确版本和主模块摘要同时匹配才会自动安装。Canary 只用于预警。',
-    'Generated from Windows x64 resources. Automatic installation requires a matching version and renderer digest. Canary is for early warning.',
+    '由官方 Windows x64 资源生成。自动安装要求完整版本和主模块摘要同时匹配。Canary 逐个构建审核，未勾选的构建仅用于预警。',
+    'Generated from Windows x64 resources. Automatic installation requires the exact version and renderer digest. Each Canary build is reviewed separately. Unchecked builds are monitored only.',
     '',
     '| Desktop | 入口摘要 / SHA-256 | 项目列表 / Projects | 刷新 / Refresh | 发送 / Send | 接收 / Accept | 原生拖入 / Drop | 撤回 / Undo | 取消 / Cancel | 终端接入 / Hook | 自动安装 / Auto |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
-    ...rows.map(r => `| ${r.version} | ${r.hash.slice(0, 12)} | ${r.workspace} | ${r.refresh} | ${r.method} | ${r.accepted.join(', ')} | ${[r.folderDrop, r.undo, r.cancel, r.terminal].map(ok => ok ? '✓' : '—').join(' | ')} | ${r.version.includes('canary') ? '—' : '✓'} |`),
+    ...rows.map(r => `| ${r.version} | ${r.hash.slice(0, 12)} | ${r.workspace} | ${r.refresh} | ${r.method} | ${r.accepted.join(', ')} | ${[r.folderDrop, r.undo, r.cancel, r.terminal].map(ok => ok ? '✓' : '—').join(' | ')} | ${approved(r) ? '✓' : '—'} |`),
     '',
     `验证 ${rows.length ** 2} 组发送路由，每组覆盖排队和插队。终端接入仅指安装版匹配到唯一入口。便携版不改入口。`,
     `The ${rows.length ** 2} simulated pairs cover queue and steer. The terminal column denotes a unique installer hook. Launchers leave the app untouched.`,
@@ -137,7 +141,7 @@ async function verifyInstallers(rows) {
       assert.deepEqual(observed, { version, ...expected });
       await summary(`✓ ${version} · official package, feature probes, native stores, drop, undo, reconnect, bilingual selection and remount`);
     } catch (error) {
-      if (!canary) throw error;
+      if (!canary || approved(record)) throw error;
       console.warn('::warning::Canary probe: ' + error.message.split('\n')[0]);
     }
   }
@@ -204,7 +208,7 @@ async function monitor(rows) {
       if (name === 'latest' && desktopSupport({ desktopVersion: row.version, bundleHash: row.hash }) !== 'matched') {
         throw new Error('New stable renderer. Review before allowing automatic installation.');
       }
-      if (name === 'canary' && !rows.some(r => r.hash === row.hash)) console.warn('::warning::New Canary renderer. Review the contract report.');
+      if (name === 'canary' && !approved(row)) console.warn('::warning::New Canary renderer. Review the contract report.');
     } catch (error) {
       if (name.startsWith('latest')) failed = true;
       console.error('::' + (name.startsWith('latest') ? 'error' : 'warning') + '::' + name + ' · ' + error.message.split('\n')[0]);
@@ -221,6 +225,8 @@ async function main(action) {
   for (const row of rows) verifyContract(row);
   const stable = rows.filter(r => !r.version.includes('canary'));
   assert.deepEqual(stable.map(({ version, hash }) => ({ version, hash })), desktopPolicy.tested);
+  assert.deepEqual(rows.filter(row => row.version.includes('canary') && approved(row))
+    .map(({ version, hash }) => ({ version, hash })), desktopPolicy.canary);
   assert.ok(stable.length >= 3 && rows.length > stable.length);
   verifyRoutes(rows);
   const content = generate(rows);

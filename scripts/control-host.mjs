@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { acceptRenderer, bodyOf, bridgeDirectory, bridgeVersion, handleUpdateRequest, json, startRemoteBridge } from './remote-bridge.mjs';
-import { acquireProcessLock, readJson, writeJson } from './update-state.mjs';
+import { acquireProcessLock, isCanaryProfile, readJson, writeJson } from './update-state.mjs';
 import { isSafeMode, readFeatures, recordDiagnostics, saveFeatures, setSafeMode } from './feature-settings.mjs';
 import { cacheSource, offlineCachePath } from './repair-state.mjs';
 import { launchUpdateWorker, startReleaseMonitor } from './release-updater.mjs';
@@ -32,7 +32,7 @@ async function applySafetyEntry(stateDir) {
 export async function startControlHost({
   stateDir = bridgeDirectory(), build, monitorUpdates = true, startBridge = startRemoteBridge,
   applySafety = applySafetyEntry, updateWorker = launchUpdateWorker, installerUpdates = true,
-  loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true }),
+  loadHistoryIdentity = () => desktopAccount(kimiDirectory(), fetch, { includeSpace: true, canary: isCanaryProfile(stateDir) }),
   cliImportOptions, workflowOptions, timingHome = kimiDirectory(), configHome = timingHome, startupLauncher, startupOptions,
 } = {}) {
   if (await isSafeMode(stateDir)) return null;

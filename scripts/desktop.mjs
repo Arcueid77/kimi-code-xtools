@@ -5,12 +5,12 @@ import { unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { bridgeReady, bridgeStatus, installBridge, isWindowsDesktop, profileDirectory, uninstallBridge } from './desktop-bridge-install.mjs';
+import { bridgeStatus, installBridge, isWindowsDesktop, profileDirectory, uninstallBridge } from './desktop-bridge-install.mjs';
 import { patchTerminalEntry } from './terminal-entry.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from './repair-state.mjs';
-import { readDesktopVersion, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
+import { isCanaryDesktop, isCanaryProfile, readDesktopVersion, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
 import { desktopSupport } from '../src/compatibility.mjs';
-import { automaticInstallation, defaultUpdateOrigin, previousInstallation, repositoryOrigin } from './release-updater.mjs';
+import { automaticInstallation, defaultUpdateOrigin, previousInstallation, releaseChannel, repositoryOrigin } from './release-updater.mjs';
 import { featurePreset, modes, setFeatureMode } from '../src/feature-config.mjs';
 import { isSafeMode, readFeatures, saveFeatures, setSafeMode } from './feature-settings.mjs';
 import { nativeControls } from './native-ui.mjs';
@@ -76,13 +76,23 @@ function loadRenderer(input) {
       if (!existsSync(index)) continue;
       const html = readFileSync(index, 'utf8');
       const clean = splitLoader(html);
-      if (!/<title>\s*Kimi Code\s*<\/title>/i.test(clean.html) || !hostScript.test(clean.html)) continue;
+      if (!/<title>\s*Kimi Code(?: Canary)?\s*<\/title>/i.test(clean.html) || !hostScript.test(clean.html)) continue;
       const dir = realpathSync(candidate);
       if (realpathSync(index) !== join(dir, 'index.html')) throw new Error('Kimi Code 渲染入口指向其他位置。');
       return { dir, index, original: html, ...clean };
     }
   }
   throw new Error('找不到可识别的 Kimi Code Desktop 渲染目录。可用 --app 指定安装目录。');
+}
+
+function desktopProfile(input) {
+  return profileDirectory(input && isCanaryDesktop(loadRenderer(input).dir));
+}
+
+function checkProfile(renderer, base) {
+  if (process.platform === 'win32' && isCanaryDesktop(renderer.dir) !== isCanaryProfile(base)) {
+    throw new Error('安装目录与 XTools 后台不匹配。Use the matching Desktop or Canary installation.');
+  }
 }
 
 function verifyInside(parent, child) {
@@ -182,10 +192,11 @@ function prepareRenderer(renderer, { releaseId, repairId, bridgeBuild, sourceDir
   const main = readAsset(native.bundle);
   const nativeUi = main && nativeControls(main, readAsset);
   const terminalRequested = ['remote.core', 'remote.sessions', 'remote.terminal'].every((id) => settings.features[id] !== 'off');
-  const boot = { settings, revision, terminal, terminalRequested, nativeUi, desktopVersion: desktopVersion(renderer), ...native };
+  const boot = { settings, revision, terminal, terminalRequested, nativeUi, desktopVersion: desktopVersion(renderer),
+    canary: isCanaryDesktop(renderer.dir), ...native };
   const version = JSON.parse(readFileSync(join(sourceDir, 'package.json'), 'utf8')).version;
   const block = [start];
-  if (typeof version === 'string' && /^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version)) block.push(`<meta name="kimi-code-xtools-version" content="${version}">`);
+  if (releaseChannel('v' + version)) block.push(`<meta name="kimi-code-xtools-version" content="${version}">`);
   if (releaseId) block.push(`<meta name="kimi-code-xtools-release" content="${releaseId}">`);
   if (repairId) block.push(`<meta name="kimi-code-xtools-repair" content="${repairId}">`);
   if (bridgeBuild) block.push(`<meta name="kimi-code-xtools-bridge-build" content="${bridgeBuild}">`);
@@ -239,6 +250,7 @@ export function checkDesktopSupport(identity, automatic) {
 async function installCachedRenderer(input, options) {
   const { base, sourceDir, bridgeBuild, repairId } = options;
   const renderer = loadRenderer(input);
+  checkProfile(renderer, base);
   if (await isSafeMode(base)) throw new Error('XTools 安全模式已开启。');
   if (isWindowsDesktop(renderer.dir)) checkDesktopSupport(inspectDesktop(input), options.automatic);
   const { settings } = await readFeatures(base, { terminalInstalled: renderer.terminal });
@@ -284,9 +296,10 @@ function stageOfflineCache(base, app, bridge) {
 }
 
 export async function installWindowsDesktop(input, {
-  base = profileDirectory(), startup, applyRenderer, repair, release, refresh = false,
+  base = desktopProfile(input), startup, applyRenderer, repair, release, refresh = false,
 } = {}) {
   const renderer = loadRenderer(input);
+  checkProfile(renderer, base);
   const app = isWindowsDesktop(renderer.dir) ? dirname(dirname(renderer.dir)) : renderer.dir;
   const cacheLocation = relative(app, base);
   if (!cacheLocation || (!isAbsolute(cacheLocation) && !/^\.\.(?:[\\/]|$)/.test(cacheLocation))) {
@@ -402,7 +415,7 @@ async function applyConfiguredEntry(input, base, startup, releaseId) {
   return installDesktopWithElevation(renderer.dir, { base, startup, releaseId });
 }
 
-export async function installDesktopWithElevation(input, { base = profileDirectory(), startup, releaseId, refresh = false } = {}) {
+export async function installDesktopWithElevation(input, { base = desktopProfile(input), startup, releaseId, refresh = false } = {}) {
   const receipt = join(base, `renderer-install-${randomUUID()}.json`);
   try {
     return await installWindowsDesktop(input, { base, startup, refresh, applyRenderer: (app, info) =>
@@ -412,7 +425,7 @@ export async function installDesktopWithElevation(input, { base = profileDirecto
   }
 }
 
-export async function setDesktopSafe(input, enabled, { base = profileDirectory(), startup, releaseId } = {}) {
+export async function setDesktopSafe(input, enabled, { base = desktopProfile(input), startup, releaseId } = {}) {
   const cached = await readJson(offlineCachePath(base)).catch(() => null);
   const target = input ?? cached?.app;
   if (enabled) {
@@ -420,6 +433,7 @@ export async function setDesktopSafe(input, enabled, { base = profileDirectory()
     try {
       const restored = await withProcessLock(join(base, 'install.pid'), async () => {
         const renderer = loadRenderer(target);
+        checkProfile(renderer, base);
         const preferences = await readFeatures(base, { terminalInstalled: renderer.terminal });
         if (preferences.origin === 'default') await saveFeatures(base, preferences.settings);
         try { runDesktop('uninstall', renderer.dir); }
@@ -444,9 +458,10 @@ export async function setDesktopSafe(input, enabled, { base = profileDirectory()
   }
 }
 
-export async function configureTerminal(input, mode, { base = profileDirectory(), startup, releaseId } = {}) {
+export async function configureTerminal(input, mode, { base = desktopProfile(input), startup, releaseId } = {}) {
   if (!modes.includes(mode)) throw new Error('终端选项必须是 auto、on 或 off。');
   const renderer = loadRenderer(input);
+  checkProfile(renderer, base);
   const { settings } = await readFeatures(base, { terminalInstalled: renderer.terminal });
   const next = await saveFeatures(base, setFeatureMode(settings, 'remote.terminal', mode));
   if (await isSafeMode(base)) return { settings: next, safe: true, restartRequired: true };
@@ -460,9 +475,10 @@ async function disableUpdates(base) {
   if (config) await writeJson(path, { ...config, enabled: false, autoInstall: false });
 }
 
-export async function uninstallWindowsDesktop(input, { base = profileDirectory(), startup } = {}) {
+export async function uninstallWindowsDesktop(input, { base = desktopProfile(input), startup } = {}) {
   const cache = await readJson(offlineCachePath(base)).catch(() => null);
   const renderer = loadRenderer(input ?? cache?.app);
+  checkProfile(renderer, base);
   const result = await withProcessLock(join(base, 'install.pid'), async () => {
     let uninstalled;
     try { uninstalled = runDesktop('uninstall', renderer.dir); }
@@ -483,7 +499,7 @@ export async function uninstallWindowsDesktop(input, { base = profileDirectory()
 }
 
 async function associateUpdateSource(app) {
-  const settings = join(updateDirectory(profileDirectory()), 'config.json');
+  const settings = join(updateDirectory(desktopProfile(app)), 'config.json');
   if (await readJson(settings)) return;
   const origin = await repositoryOrigin(sourceRoot).catch(() => null) ?? defaultUpdateOrigin;
   await writeJson(settings, { enabled: false, autoInstall: false, ...origin, app });
@@ -512,7 +528,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (command === 'safe') {
       const [action, ...parameters] = args;
       const flags = parseArgs(command, parameters);
-      const base = flags['--state-dir'] ?? profileDirectory();
+      const base = flags['--state-dir'] ?? desktopProfile(flags['--app']);
       if (!['on', 'off', 'status'].includes(action)) throw new Error('用法：npm run desktop:safe -- on|off|status');
       const result = action === 'status' ? { safe: await isSafeMode(base) } : await setDesktopSafe(flags['--app'], action === 'on', { base });
       console.log(result.safe ? 'XTools 安全模式开启。' : 'XTools 安全模式关闭。');
@@ -559,7 +575,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
         result = await uninstallWindowsDesktop(input);
       } else result = runDesktop(command, input);
       if (windows && command === 'status' && result.installed) {
-        console.log(await bridgeReady() ? 'XTools 维护后台已就绪。' : 'XTools 维护后台未连接。');
+        console.log(await bridgeStatus(desktopProfile(input)) ? 'XTools 维护后台已就绪。' : 'XTools 维护后台未连接。');
       }
       console.log(`XTools ${result.installed ? '已加载到启动入口' : '启动入口未加载'}。\n${result.directory}`);
     }
