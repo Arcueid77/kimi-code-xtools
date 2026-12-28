@@ -13,19 +13,22 @@ import { setSafeMode } from '../scripts/feature-settings.mjs';
 import { offlineCachePath } from '../scripts/repair-state.mjs';
 import { windowsPowerShell } from '../scripts/runtime-platform.mjs';
 import { writeJson } from '../scripts/update-state.mjs';
+import { canaryBuild } from '../src/compatibility.mjs';
+
+const client = canaryBuild ? 'Kimi Code Canary' : 'Kimi Code';
 
 async function fixture(t) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'xtools-desktop-startup-'));
   t.after(async () => { if (dirname(root) === parent && await realpath(root) === root) await rm(root, { recursive: true }); });
   const directory = join(root, "自定义 & App's % location");
-  const app = join(directory, 'Kimi Code.exe');
+  const app = join(directory, client + '.exe');
   const renderer = join(directory, 'resources', 'desktop-dist');
-  const stateDir = join(root, 'remote');
+  const stateDir = join(root, ...(canaryBuild ? ['canary'] : []), 'remote');
   await mkdir(renderer, { recursive: true });
   await mkdir(dirname(offlineCachePath(stateDir)), { recursive: true });
   await writeFile(app, 'fixture', { mode: 0o755 });
-  await writeFile(join(renderer, 'index.html'), '<title>Kimi Code</title><script type="module" src="/assets/main-Fixture.js"></script>');
+  await writeFile(join(renderer, 'index.html'), '<title>' + client + '</title><script type="module" src="/assets/main-Fixture.js"></script>');
   await writeJson(offlineCachePath(stateDir), { app: renderer });
   return { root, app, renderer, stateDir };
 }
@@ -70,7 +73,7 @@ test('Windows startup creates and verifies one owned shortcut for the installed 
 }, async (t) => {
   const { root, app, renderer, stateDir } = await fixture(t);
   const folder = join(root, 'isolated Startup');
-  const link = join(folder, 'Kimi Code XTools.lnk');
+  const link = join(folder, client + ' XTools.lnk');
   const unrelated = join(folder, 'Other App.lnk');
   const shell = (script, { env }) => windowsPowerShell(
     script.replace("[Environment]::GetFolderPath('Startup', 'DoNotVerify')", '$env:XTOOLS_FIXTURE_STARTUP'),
@@ -111,13 +114,20 @@ test('Windows startup creates and verifies one owned shortcut for the installed 
   const bundle = join(root, 'long portable path '.repeat(5) + '目录', 'current bundle.js');
   await mkdir(dirname(bundle));
   await writeFile(bundle, '');
-  const portable = createDesktopStartup({ stateDir: join(root, 'portable', 'remote'), portable: true, launcher: { app, bundle }, shell });
+  const portable = createDesktopStartup({ stateDir: join(dirname(stateDir), 'portable', 'remote'), portable: true, launcher: { app, bundle }, shell });
   assert.deepEqual(await portable.status(), { state: 'other-target' });
   assert.deepEqual(await portable.setEnabled(true), { state: 'on' });
   const launched = await inspect();
   assert.equal(launched.target.toLowerCase(), process.execPath.toLowerCase());
   assert.equal(launched.window, 7);
   const launcher = fileURLToPath(new URL('../scripts/runtime-launcher.mjs', import.meta.url));
+  const inspectTarget = target => promisify(execFile)(process.execPath, [launcher, '--inspect', '--app', target],
+    { windowsHide: true, timeout: 10_000 });
+  assert.equal(JSON.parse((await inspectTarget(app)).stdout).file, app);
+  const other = join(dirname(app), canaryBuild ? 'Kimi Code.exe' : 'Kimi Code Canary.exe');
+  await writeFile(other, 'fixture');
+  await assert.rejects(inspectTarget(other), /Kimi Code/);
+  await rm(other);
   // Shell.Application truncates long arguments. Check the complete Unicode
   // string in the file as well as the launcher's own readback.
   const args = `"${launcher}" "--login" "--bundle" "${bundle}" "--app" "${app}"`;
@@ -128,7 +138,7 @@ test('Windows startup creates and verifies one owned shortcut for the installed 
   // Exercise the handoff with a temporary user profile. The launcher prepares
   // its directory before checking the safety marker and never starts Desktop.
   const user = join(root, 'login user');
-  const portableRoot = join(user, '.kimi-code-xtools', 'portable');
+  const portableRoot = join(user, '.kimi-code-xtools', ...(canaryBuild ? ['canary'] : []), 'portable');
   await mkdir(portableRoot, { recursive: true });
   await writeFile(join(portableRoot, 'disabled'), 'safe');
   await promisify(execFile)(launched.target, [launcher, '--login', '--bundle', bundle, '--app', app], {

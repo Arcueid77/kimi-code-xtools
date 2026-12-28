@@ -12,6 +12,7 @@ import { discoverKimi, ownsDebugPort, sameWindowsPath, verifyPortableEntry, wind
 import { setWindowsShortcut } from './runtime-shortcuts.mjs';
 import { createDesktopStartup } from './desktop-startup.mjs';
 import { desktopInstances, kimiDirectory } from './remote-auth.mjs';
+import { canaryBuild } from '../src/compatibility.mjs';
 import { startMaintenanceSupervisor } from './maintenance-supervisor.mjs';
 import { diagnosticsPath, isSafeMode, readFeatures, setSafeMode } from './feature-settings.mjs';
 import { acquireProcessLock, inspectProcessLock, isCanaryProfile, liveBridge, readJson, writeAtomic, writeJson } from './update-state.mjs';
@@ -236,10 +237,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
         !['--enable', '--safe', '--status', '--verify-package', '--inspect', '--remove-login-entry', '--login'].includes(values[0]))) {
       throw new Error('用法：runtime-launcher [--app 路径] [--bundle 文件] [--enable | --safe | --status | --inspect | --[remove-]desktop-entry | --[remove-]start-menu-entry | --remove-login-entry]');
     }
-    const target = (await readJson(join(root, 'package.json')))?.xtoolsDesktopTarget;
-    const canary = target === 'canary' ||
-      (!target && process.platform === 'win32' && Boolean(app && /[\\/]Kimi Code Canary(?:\.exe)?[\\/]*$/i.test(resolve(app))));
-    const base = runtimeHome(process.platform, canary);
+    const target = canaryBuild ? 'canary' : 'stable';
+    const packaged = (await readJson(join(root, 'package.json')))?.xtoolsDesktopTarget;
+    if (packaged && packaged !== target) throw new Error('启动器与兼容策略不匹配。Launcher target mismatch.');
+    const base = runtimeHome(process.platform, canaryBuild);
     if (values.includes('--verify-package')) {
       const data = await loadBundle(bundle);
       console.log(JSON.stringify({ revision: data.revision, platform: process.platform, arch: process.arch }));
@@ -251,7 +252,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       await once(child, 'spawn');
       child.unref();
     } else if (shortcut) {
-      console.log(await setDesktopEntry(wrapper, !shortcut[1], app, shortcut[2] === 'start-menu', canary));
+      console.log(await setDesktopEntry(wrapper, !shortcut[1], app, shortcut[2] === 'start-menu', canaryBuild));
     } else if (values.includes('--remove-login-entry')) {
       if (process.platform !== 'win32') throw new Error('此开机启动入口适用于 Windows。');
       await createDesktopStartup({ stateDir: base, portable: true }).removePortable();
@@ -265,7 +266,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       console.log(JSON.stringify({ safe: await isSafeMode(base), launcher: state?.revision, renderer,
         desktopVersion: diagnostics?.desktopVersion, helperReady: Boolean(helper) }));
     } else {
-      const installation = await discoverKimi({ app, target: canary ? 'canary' : target });
+      const installation = await discoverKimi({ app, target });
       if (values.includes('--inspect')) console.log(JSON.stringify(installation));
       else {
         const shutdown = new AbortController();
