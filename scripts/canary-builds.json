@@ -1,0 +1,77 @@
+[
+  {
+    "version": "1.8.0-canary.20261218032515-de6c33a",
+    "hash": "30f548cfa67011f402eb3bf597a28332a2c03c022a5c1a886f3934f1fa316aa5",
+    "method": "PUT",
+    "accepted": [
+      "POST",
+      "PUT"
+    ],
+    "refresh": "api",
+    "sessionUi": true,
+    "transport": true,
+    "metrics": true,
+    "preview": true,
+    "folderDrop": true,
+    "undo": true,
+    "cancel": true,
+    "steer": true,
+    "terminal": true,
+    "tray": true,
+    "workspace": "accessor",
+    "controls": true,
+    "composer": true,
+    "size": 152730672,
+    "digest": "m1A56fYyhjiZiyEguGf9DBkGUnzuDsYXBUSahJ6APVkhckZZ1S7O3vYj4Lz0nyJhyWRTeYwoaB7pCcCr5gD+Xg=="
+  },
+  {
+    "version": "1.8.0-canary.20261222032348-8306c65",
+    "hash": "299983fb120b1754cfc6c917b62c7174cc90531e7d208bb09c99099cdd194d35",
+    "method": "PUT",
+    "accepted": [
+      "POST",
+      "PUT"
+    ],
+    "refresh": "api",
+    "sessionUi": true,
+    "transport": true,
+    "metrics": true,
+    "preview": true,
+    "folderDrop": true,
+    "undo": true,
+    "cancel": true,
+    "steer": true,
+    "terminal": true,
+    "tray": true,
+    "workspace": "accessor",
+    "controls": true,
+    "composer": true,
+    "size": 152737712,
+    "digest": "tfnRyIrqs8CmqJwo77d5pxCpBexnc9o95z6njrCF94Jir0ZNBDdu86M+ssFdBXoo383tMKRtxJFXi+BTUN1Ckg=="
+  },
+  {
+    "version": "1.9.0-canary.20261228085019-2019fa3",
+    "hash": "05f7c11a0a7f603fd818ff6b02eb71f39806de056b9eeb1663f0a5dd50176370",
+    "method": "PUT",
+    "accepted": [
+      "POST",
+      "PUT"
+    ],
+    "refresh": "api",
+    "sessionUi": true,
+    "transport": true,
+    "metrics": true,
+    "preview": true,
+    "folderDrop": true,
+    "undo": true,
+    "cancel": true,
+    "steer": true,
+    "terminal": true,
+    "tray": true,
+    "workspace": "accessor",
+    "controls": true,
+    "composer": true,
+    "size": 153867064,
+    "digest": "7dY77OPUxLMTHyPPeSTrnd+hE/qKxdlr3I6lqyVjIiRlPV7fav+reunNKeQymJtoJ56C/cJVzLteR9pGf8T6kw=="
+  }
+]

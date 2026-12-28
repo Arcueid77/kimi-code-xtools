@@ -3,7 +3,7 @@ name: Windows validation and release
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, canary]
     tags: ['v*']
 
 permissions:
@@ -14,9 +14,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Check target branch, version and Desktop approvals
+        run: node scripts/release-track.mjs
       - run: npm ci --ignore-scripts
       # Keep PowerShell process inspection within its timeout on Windows runners.
       - run: npm test -- --test-concurrency=1
@@ -66,6 +70,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Recheck tag provenance before creating a Release
+        run: node scripts/release-track.mjs
       - uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/xtools-launchers
@@ -142,7 +148,7 @@ jobs:
           $portable = @($entries | Where-Object name -ceq $portableName)
           if ($portable.Count -ne 1) { throw 'The Windows portable launcher is missing.' }
           $compatibility = node --input-type=module -e "import {desktopPolicy} from './src/compatibility.mjs'; console.log(JSON.stringify(desktopPolicy))" | ConvertFrom-Json
-          if ($LASTEXITCODE -or !$compatibility.tested.Count) { throw 'Missing Desktop compatibility metadata.' }
+          if ($LASTEXITCODE -or !($compatibility.tested.Count + $compatibility.canary.Count)) { throw 'Missing Desktop compatibility metadata.' }
           $update = [ordered]@{
             schema = 1
             repository = $env:GITHUB_REPOSITORY

@@ -5,17 +5,21 @@ import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { desktopPolicy, desktopSupport } from '../src/compatibility.mjs';
+import { canaryBuild, desktopPolicy, desktopSupport, isDesktopCanary } from '../src/compatibility.mjs';
 import { promptRoute } from './remote-bridge.mjs';
 import { inspectResources } from './desktop-contract.mjs';
 import { verifyBrowser } from './compatibility-browser.mjs';
 
 const policy = new URL('../src/compatibility.mjs', import.meta.url);
 const matrix = new URL('../docs/compatibility.md', import.meta.url);
-const dataset = new URL('./desktop-builds.json', import.meta.url);
+const dataset = new URL(canaryBuild ? './canary-builds.json' : './desktop-builds.json', import.meta.url);
 const cdn = 'https://cdn.kimi.com/kimi-code/desktop/';
 const sha = (bytes) => createHash('sha512').update(bytes).digest('base64');
 const channels = ['latest', 'canary'].flatMap(name => [name, name + '-mac', name + '-linux']);
+
+export function monitorFeeds(canary) {
+  return channels.filter(name => name.startsWith(canary ? 'canary' : 'latest'));
+}
 
 export function parseFeed(name, text) {
   if (!channels.includes(name) || text.length > 64 * 1024) throw new Error('Unknown Desktop feed');
@@ -66,12 +70,32 @@ function approved(row) {
   return desktopSupport({ desktopVersion: row.version, bundleHash: row.hash }) === 'matched';
 }
 
+export function verifyMatrix(rows, policy = desktopPolicy) {
+  const canary = Boolean(policy.canary?.length);
+  const expected = canary ? policy.canary : policy.tested;
+  assert.ok(expected.length && !(canary && policy.tested.length), 'Expected one Desktop family');
+  if (!canary) assert.ok(expected.length >= 3, 'Keep the historical Stable regression set');
+  for (const row of rows) {
+    assert.equal(isDesktopCanary(row.version), canary, 'Unexpected Desktop family: ' + row.version);
+    verifyContract(row);
+  }
+  const pinned = canary ? rows.filter(row => desktopSupport({
+    desktopVersion: row.version, bundleHash: row.hash,
+  }, policy) === 'matched') : rows;
+  assert.deepEqual(pinned.map(({ version, hash }) => ({ version, hash })), expected);
+  verifyRoutes(rows);
+  return pinned;
+}
+
 function generate(rows) {
+  const target = canaryBuild ? 'Canary' : 'Stable / Beta';
   const lines = [
-    '# Kimi Code Desktop 兼容矩阵 / Compatibility',
+    '# Kimi Code Desktop 兼容矩阵 / Compatibility · ' + target,
     '',
-    '由官方 Windows x64 资源生成。自动安装要求完整版本和主模块摘要同时匹配。Canary 逐个构建审核，未勾选的构建仅用于预警。',
-    'Generated from Windows x64 resources. Automatic installation requires the exact version and renderer digest. Each Canary build is reviewed separately. Unchecked builds are monitored only.',
+    '由官方 Windows x64 资源生成。自动安装要求完整版本和主模块摘要同时匹配。未勾选的历史构建仅用于对照。',
+    'Generated from Windows x64 resources. Automatic installation requires the exact version and renderer digest. Unchecked historical builds are for reference only.',
+    '',
+    '[Stable / Beta](https://github.com/Arcueid77/kimi-code-xtools/blob/main/docs/compatibility.md) · [Canary](https://github.com/Arcueid77/kimi-code-xtools/blob/canary/docs/compatibility.md) · [发布规范 / Release policy](releasing.md)',
     '',
     '| Desktop | 入口摘要 / SHA-256 | 项目列表 / Projects | 刷新 / Refresh | 发送 / Send | 接收 / Accept | 原生拖入 / Drop | 撤回 / Undo | 取消 / Cancel | 终端接入 / Hook | 自动安装 / Auto |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
@@ -86,7 +110,7 @@ function generate(rows) {
     '这些结果覆盖静态接口和隔离测试。真实设备投递、SSH 登录、跨平台桌面操作及性能验收范围见[支持说明](support.md)。',
     'These results cover interface checks and isolated tests. See [support](support.md) for live device, SSH, platform and performance limits.',
     '',
-    '[每小时检测 / Hourly checks](https://github.com/Arcueid77/kimi-code-xtools/actions/workflows/compatibility.yml) · [构建记录 / Build records](../scripts/desktop-builds.json)',
+    '[每小时检测 / Hourly checks](https://github.com/Arcueid77/kimi-code-xtools/actions/workflows/compatibility.yml) · [构建记录 / Build records](../scripts/' + (canaryBuild ? 'canary' : 'desktop') + '-builds.json)',
     '',
   ];
   return lines.join('\n');
@@ -135,15 +159,10 @@ async function verifyInstallers(rows) {
     const canary = version.includes('canary');
     const file = `KimiCode${canary ? 'Canary' : ''}-${version}-win-x64.exe`;
     const relative = `binaries/${version}/${file}`;
-    try {
-      const input = await installerBytes(relative, size);
-      const observed = await inspectInstaller(input, record, true);
-      assert.deepEqual(observed, { version, ...expected });
-      await summary(`✓ ${version} · official package, feature probes, native stores, drop, undo, reconnect, bilingual selection and remount`);
-    } catch (error) {
-      if (!canary || approved(record)) throw error;
-      console.warn('::warning::Canary probe: ' + error.message.split('\n')[0]);
-    }
+    const input = await installerBytes(relative, size);
+    const observed = await inspectInstaller(input, record, true);
+    assert.deepEqual(observed, { version, ...expected });
+    await summary(`✓ ${version} · official package, feature probes, native stores, drop, undo, reconnect, bilingual selection and remount`);
   }
 }
 
@@ -172,7 +191,8 @@ async function summary(content) {
 async function monitor(rows) {
   const cache = process.env.XTOOLS_COMPAT_CACHE || join(tmpdir(), 'xtools-contracts');
   await mkdir(cache, { recursive: true });
-  const feeds = await Promise.allSettled(channels.map(async name =>
+  const names = monitorFeeds(canaryBuild);
+  const feeds = await Promise.allSettled(names.map(async name =>
     parseFeed(name, (await download(name + '.yml', 65536)).toString('utf8'))));
   const report = [];
   let failed = false;
@@ -182,7 +202,7 @@ async function monitor(rows) {
   }
   const revision = signature.digest('hex');
   for (const [i, item] of feeds.entries()) {
-    const name = channels[i];
+    const name = names[i];
     try {
       if (item.status === 'rejected') throw item.reason;
       const feed = item.value;
@@ -204,7 +224,7 @@ async function monitor(rows) {
       feed.contract = row;
       await summary('Renderer · ' + JSON.stringify(row));
       verifyContract(row);
-      verifyRoutes([...rows.filter(r => !r.version.includes('canary')), row]);
+      verifyRoutes([...rows, row]);
       if (name === 'latest' && desktopSupport({ desktopVersion: row.version, bundleHash: row.hash }) !== 'matched') {
         throw new Error('New stable renderer. Review before allowing automatic installation.');
       }
@@ -222,15 +242,9 @@ async function main(action) {
   const rows = JSON.parse(await readFile(dataset, 'utf8'));
   if (action === '--monitor') return monitor(rows);
   if (action === '--inspect') return summary(JSON.stringify(inspectResources(process.argv[3])));
-  for (const row of rows) verifyContract(row);
-  const stable = rows.filter(r => !r.version.includes('canary'));
-  assert.deepEqual(stable.map(({ version, hash }) => ({ version, hash })), desktopPolicy.tested);
-  assert.deepEqual(rows.filter(row => row.version.includes('canary') && approved(row))
-    .map(({ version, hash }) => ({ version, hash })), desktopPolicy.canary);
-  assert.ok(stable.length >= 3 && rows.length > stable.length);
-  verifyRoutes(rows);
+  const pinned = verifyMatrix(rows);
   const content = generate(rows);
-  if (action === '--verify') await verifyInstallers(rows);
+  if (action === '--verify') await verifyInstallers(pinned);
   else if (action === '--write') await writeFile(matrix, content);
   else if (action === '--check') assert.equal((await readFile(matrix, 'utf8')).replaceAll('\r\n', '\n'), content, 'Regenerate docs/compatibility.md');
   else throw new Error('Expected --monitor, --inspect, --verify, --write or --check');

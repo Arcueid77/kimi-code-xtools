@@ -307,9 +307,33 @@ async function fixture(context) {
   return { directory, app, base, updates, launch };
 }
 
+test('mixed historical manifests cannot move an installed client to the other family, even with approval', async (t) => {
+  const { base } = await fixture(t);
+  const regular = { version: '2.0.0', hash: 'a'.repeat(64) };
+  const preview = { version: '2.0.0-canary.20261221010203-fedcba1', hash: 'b'.repeat(64) };
+  const compatibility = { schema: 1, tested: [regular], canary: [preview], blocked: [] };
+  for (const [channel, tag, client] of [
+    ['canary', 'v9.0.0-canary.1', regular], ['beta', 'v9.0.0-beta.1', preview], ['stable', 'v9.0.0', preview],
+  ]) {
+    await setUpdateChannel(base, channel);
+    const options = {
+      lookup: async () => ({ id: '87', tag, compatibility }), force: true,
+      identify: async () => ({ desktopVersion: client.version, bundleHash: client.hash }),
+      checkout: assert.fail, install: assert.fail,
+    };
+    assert.equal((await checkForRelease(base, options)).phase, 'incompatible');
+    assert.equal((await checkForRelease(base, { ...options, mode: 'install', approvedTag: tag })).phase, 'incompatible');
+  }
+});
+
+// Old Stable release manifests remain valid input for the updater. They
+// must not add Stable builds to this installer's Canary-only allowlist.
+const stableBuilds = JSON.parse(await readFile(new URL('../scripts/desktop-builds.json', import.meta.url)));
+const stablePolicy = { schema: 1, blocked: [], tested: stableBuilds.map(({ version, hash }) => ({ version, hash })) };
+
 test('the manifest stops unknown or blocked automatic updates before checkout, then rechecks after download', async (t) => {
   const { base } = await fixture(t);
-  const manifest = { ...updateManifest('v9.0.0', 'a'.repeat(40), Buffer.from('installer')), compatibility: desktopPolicy };
+  const manifest = { ...updateManifest('v9.0.0', 'a'.repeat(40), Buffer.from('installer')), compatibility: stablePolicy };
   const lookup = () => latestRelease(origin, { fetcher: async () => Response.json(manifest) });
   let build = { desktopVersion: '1.7.1', bundleHash: 'c'.repeat(64) };
   const options = { lookup, force: true, identify: async () => build, checkout: assert.fail, install: assert.fail };
@@ -317,22 +341,22 @@ test('the manifest stops unknown or blocked automatic updates before checkout, t
   assert.equal((await checkForRelease(base, { ...options, mode: 'install' })).phase, 'unverified');
   manifest.compatibility = { schema: 1, tested: [], blocked: ['1.7.1'] };
   assert.equal((await checkForRelease(base, { ...options, mode: 'install', approvedTag: manifest.tag })).phase, 'incompatible');
-  manifest.compatibility = { ...desktopPolicy, schema: 0 };
+  manifest.compatibility = { ...stablePolicy, schema: 0 };
   await assert.rejects(lookup);
-  manifest.compatibility = desktopPolicy;
+  manifest.compatibility = stablePolicy;
   let downloads = 0;
   const replaceBuild = async () => { downloads++; build = { ...build, bundleHash: 'b'.repeat(64) }; return {}; };
   assert.equal((await checkForRelease(base, {
     ...options, mode: 'install', approvedTag: manifest.tag, checkout: replaceBuild,
   })).reason, 'desktop-changed');
-  build = { ...build, bundleHash: desktopPolicy.tested.find(item => item.version === '1.7.1').hash };
+  build = { ...build, bundleHash: stablePolicy.tested.find(item => item.version === '1.7.1').hash };
   assert.equal((await checkForRelease(base, { ...options, checkout: replaceBuild })).reason, 'desktop-changed');
   const reviewed = ['1.7.2', '1.8.0', '1.8.1'];
   for (const desktopVersion of reviewed) {
-    build = { desktopVersion, bundleHash: desktopPolicy.tested.find(item => item.version === desktopVersion).hash };
-    manifest.compatibility = { ...desktopPolicy, tested: desktopPolicy.tested.filter(item => item.version !== desktopVersion) };
+    build = { desktopVersion, bundleHash: stablePolicy.tested.find(item => item.version === desktopVersion).hash };
+    manifest.compatibility = { ...stablePolicy, tested: stablePolicy.tested.filter(item => item.version !== desktopVersion) };
     assert.equal((await checkForRelease(base, options)).phase, 'unverified');
-    manifest.compatibility = desktopPolicy;
+    manifest.compatibility = stablePolicy;
     assert.equal((await checkForRelease(base, { ...options, checkout: replaceBuild })).reason, 'desktop-changed');
   }
   assert.equal(downloads, 2 + reviewed.length);
@@ -370,7 +394,7 @@ test('rollback needs an observed healthy release, matching Desktop, exact consen
     lookup: assert.fail, checkout: assert.fail, install: assert.fail };
   assert.equal((await checkForRelease(base, { ...options, approvedTag: 'v0.7.6' })).reason, 'rollback-unavailable');
   assert.equal((await checkForRelease(base, { ...options, identify: async () => ({}) })).reason, 'rollback-unavailable');
-  const upgraded = { desktopVersion: '1.7.2', bundleHash: desktopPolicy.tested.find(item => item.version === '1.7.2').hash };
+  const upgraded = { desktopVersion: '1.7.2', bundleHash: stablePolicy.tested.find(item => item.version === '1.7.2').hash };
   assert.equal((await checkForRelease(base, { ...options, identify: async () => upgraded })).reason, 'rollback-unavailable');
   const result = await checkForRelease(base, { ...options, checkout: async () => ({ commit: old.commit }),
     install: async (_, config, target, candidate, flags) => {
@@ -944,7 +968,7 @@ test('restores a replaced Kimi renderer from the offline cache and records a pen
   await writeFile(join(app, 'assets', 'main-upgraded.js'), 'export const upgraded = true;');
   const { stamp } = await probeRepair(base);
   assert.equal((await probeRepair(base)).stamp, stamp);
-  const { version, hash } = desktopPolicy.tested[0];
+  const { version, hash } = desktopPolicy.tested[0] ?? desktopPolicy.canary[0];
   const unknown = await checkForRepair(base, stamp, { install: () => assert.fail('unknown native build') });
   assert.equal(unknown.phase, 'unverified');
   for (const build of [{ desktopVersion: version, bundleHash: '0'.repeat(64) }, { desktopVersion: '99.0.0', bundleHash: hash }]) {

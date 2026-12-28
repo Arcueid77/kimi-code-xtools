@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { liveBridge, readDesktopBuild, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
 import { cacheSource, createRepairVerifier, offlineCachePath, probeRepair, readRepairStatus } from './repair-state.mjs';
 import { diagnosticsPath, isSafeMode } from './feature-settings.mjs';
-import { desktopSupport, validDesktopPolicy } from '../src/compatibility.mjs';
+import { desktopSupport, isDesktopCanary, validDesktopPolicy } from '../src/compatibility.mjs';
 
 const execute = promisify(execFile);
 export const checkInterval = 6 * 60 * 60_000;
@@ -517,6 +517,11 @@ export async function checkForRelease(stateDir, {
       const manual = mode === 'install' || rollingBack;
       const desktop = release.compatibility && await identify(config.app);
       if (desktop) {
+        // The first Canary manifest also listed Stable builds. A channel change
+        // must never install that package over the other client, even manually.
+        if (desktop.desktopVersion && isDesktopCanary(desktop.desktopVersion) !== (releaseChannel(release.tag) === 'canary')) {
+          return await finish({ phase: 'incompatible', tag: release.tag, desktopVersion: desktop.desktopVersion });
+        }
         const support = desktopSupport(desktop, release.compatibility);
         if (support === 'incompatible' || (support === 'unverified' && !rollingBack && (!manual || approvedTag !== release.tag))) {
           return await finish({ phase: support, tag: release.tag, desktopVersion: desktop.desktopVersion });

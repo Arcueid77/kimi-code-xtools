@@ -134,6 +134,10 @@ test('Windows discovery uses current-user and machine installations and allows a
   await assert.rejects(discoverKimi(only), /Canary/);
   const canary = await create(join(env.ProgramFiles, 'Kimi Code Canary'), 'Kimi Code Canary.exe');
   assert.equal((await discoverKimi(only)).file, canary);
+  const regular = { platform: 'win32', env, target: 'stable' };
+  assert.equal((await discoverKimi(regular)).file, personal);
+  await assert.rejects(discoverKimi({ ...regular, app: canary }));
+  await assert.rejects(discoverKimi({ ...regular, target: 'canary', app: personal }));
   assert.equal((await discoverKimi({ platform: 'win32', env })).file, personal);
   await assert.rejects(discoverKimi({ ...only, app: machine }), /Canary/);
   assert.equal((await discoverKimi({ ...only, app: dirname(canary) })).file, canary);

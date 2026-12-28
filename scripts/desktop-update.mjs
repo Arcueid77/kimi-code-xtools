@@ -4,6 +4,7 @@ import { bridgeStatus, isWindowsDesktop, profileDirectory } from './desktop-brid
 import { runDesktop } from './desktop.mjs';
 import { checkForRelease, defaultUpdateOrigin, releaseStatus, repositoryOrigin } from './release-updater.mjs';
 import { readJson, updateDirectory, writeJson } from './update-state.mjs';
+import { canaryBuild } from '../src/compatibility.mjs';
 
 const [action, flag, input, extra] = process.argv.slice(2);
 try {
@@ -24,7 +25,8 @@ try {
     const localOrigin = prior?.repository && prior.remote ? { repository: prior.repository, remote: prior.remote } : null;
     const origin = localOrigin ?? await repositoryOrigin(process.cwd()).catch(() => null) ?? defaultUpdateOrigin;
     await mkdir(root, { recursive: true });
-    await writeJson(settings, { enabled: true, autoInstall: true, ...origin, app: desktop.directory });
+    await writeJson(settings, { enabled: true, autoInstall: true, ...origin, app: desktop.directory,
+      channel: prior?.channel ?? (canaryBuild ? 'canary' : 'stable') });
     console.log(`已为 ${origin.repository} 开启自动检查和自动安装。后台每 6 小时检查一次。`);
   } else if (action === 'disable') {
     const config = await readJson(settings);

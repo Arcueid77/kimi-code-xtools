@@ -9,7 +9,7 @@ import { bridgeStatus, installBridge, isWindowsDesktop, profileDirectory, uninst
 import { patchTerminalEntry } from './terminal-entry.mjs';
 import { cacheSource, offlineCachePath, probeRepair } from './repair-state.mjs';
 import { isCanaryDesktop, isCanaryProfile, readDesktopVersion, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
-import { desktopSupport } from '../src/compatibility.mjs';
+import { canaryBuild, desktopSupport } from '../src/compatibility.mjs';
 import { automaticInstallation, defaultUpdateOrigin, previousInstallation, releaseChannel, repositoryOrigin } from './release-updater.mjs';
 import { featurePreset, modes, setFeatureMode } from '../src/feature-config.mjs';
 import { isSafeMode, readFeatures, saveFeatures, setSafeMode } from './feature-settings.mjs';
@@ -65,10 +65,11 @@ function splitLoader(html) {
 }
 
 function loadRenderer(input) {
+  const name = canaryBuild ? 'Kimi Code Canary' : 'Kimi Code';
   const roots = input ? [input] : [
-    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs', 'Kimi Code'),
-    process.env.ProgramW6432 && join(process.env.ProgramW6432, 'Kimi Code'),
-    process.env.ProgramFiles && join(process.env.ProgramFiles, 'Kimi Code'),
+    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs', name),
+    process.env.ProgramW6432 && join(process.env.ProgramW6432, name),
+    process.env.ProgramFiles && join(process.env.ProgramFiles, name),
   ].filter(Boolean);
   for (const root of roots) {
     for (const candidate of [join(root, 'resources', 'desktop-dist'), join(root, 'Contents', 'Resources', 'desktop-dist'), root]) {
@@ -79,6 +80,9 @@ function loadRenderer(input) {
       if (!/<title>\s*Kimi Code(?: Canary)?\s*<\/title>/i.test(clean.html) || !hostScript.test(clean.html)) continue;
       const dir = realpathSync(candidate);
       if (realpathSync(index) !== join(dir, 'index.html')) throw new Error('Kimi Code 渲染入口指向其他位置。');
+      if (isWindowsDesktop(dir) && isCanaryDesktop(dir) !== canaryBuild) {
+        throw new Error('请使用对应客户端的 XTools 包。Use the matching Stable/Beta or Canary package.');
+      }
       return { dir, index, original: html, ...clean };
     }
   }
@@ -502,7 +506,7 @@ async function associateUpdateSource(app) {
   const settings = join(updateDirectory(desktopProfile(app)), 'config.json');
   if (await readJson(settings)) return;
   const origin = await repositoryOrigin(sourceRoot).catch(() => null) ?? defaultUpdateOrigin;
-  await writeJson(settings, { enabled: false, autoInstall: false, ...origin, app });
+  await writeJson(settings, { enabled: false, autoInstall: false, ...origin, app, ...(canaryBuild ? { channel: 'canary' } : {}) });
 }
 
 function parseArgs(command, args) {

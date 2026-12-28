@@ -83,6 +83,28 @@ test('drafts, unpublished releases, unrelated tags and incorrectly marked releas
   assert.throws(() => selectReleases(candidates, record.tag_name), /missing/);
 });
 
+test('a damaged Canary candidate cannot block Stable, replace prior bytes or pass its own deployment', async () => {
+  const older = fixture('v1.3.1-canary.1', 5);
+  const broken = fixture('v1.3.1-canary.2', 6);
+  broken.record.assets[0].digest = 'sha256:' + '0'.repeat(64);
+  const previous = await build([release, beta10, older]);
+  const records = [stable, beta10, older, broken];
+  const warnings = [];
+  const feeds = await stageFeeds(repository, records.map(item => item.record), {
+    expectedTag: stable.record.tag_name, current: async (_, channel) => previous.get(channel),
+    readAsset: async id => records.find(item => item.record.id + 900 === id).bytes,
+    tagCommit: async () => commit, warn: message => warnings.push(message),
+  });
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(feeds.get('stable'), stable.bytes);
+  assert.deepEqual(feeds.get('beta'), beta10.bytes);
+  assert.deepEqual(feeds.get('canary'), older.bytes);
+  await assert.rejects(build(records, previous, broken.record.tag_name), /asset mismatch/);
+  await assert.rejects(build([stable, broken], new Map(), stable.record.tag_name), /asset mismatch/);
+  older.record.assets[2].size++;
+  await assert.rejects(build(records, previous, stable.record.tag_name), /asset mismatch/);
+});
+
 test('Pages publication checks the resolved tag commit, release ID and all six GitHub asset digests and URLs', async () => {
   const { record, bytes } = beta10;
   const check = (change) => {

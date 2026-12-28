@@ -22,10 +22,10 @@
 
 1. 正式版继续使用原来的包。首次安装 Canary 时，从 [Canary 发布页](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) 下载 `*-windows-x64.zip`，解压到另一个文件夹。旧版 XTools 只有 Stable 和 Beta 两个频道。
 2. 运行 Canary 包里的 `Install.cmd`。它只查找 `Kimi Code Canary.exe`。若为自定义目录，用 `.\Install.cmd --app "D:\Apps\Kimi Code Canary"` 指定。安装后重开 Canary。
-3. 在各自的 **XTools → 设置 → 版本与维护** 核对版本和频道。全新安装的 Canary 默认选 Canary，定时检查和自动安装默认关闭。切换频道只改变当前安装的更新来源，不会把 XTools 装到另一个客户端。
-4. 维修或移除 Canary 时使用同一包的 `Repair.cmd` 或 `Uninstall.cmd`。正式版后台使用 `~/.kimi-code-xtools/remote/`，Canary 使用 `~/.kimi-code-xtools/canary/remote/`，登录启动项、缓存和安全模式各自独立。
+3. 在各自的 **XTools → 设置 → 版本与维护** 核对版本和频道。全新安装的 Canary 默认选 Canary，定时检查和自动安装默认关闭。正式版使用 Stable 或 Beta，预览客户端使用 Canary。切换频道不会把 XTools 装到另一个客户端。
+4. 修复或移除 Canary 时使用同一包的 `Repair.cmd` 或 `Uninstall.cmd`。正式版后台使用 `~/.kimi-code-xtools/remote/`，Canary 使用 `~/.kimi-code-xtools/canary/remote/`，登录启动项、缓存和安全模式各自独立。
 
-并存只区分 XTools 的安装与配置。Kimi 的账号、项目和会话仍由官方客户端管理。旧版后台无法按客户端进程区分两个实例，使用不同账号远控时建议只打开目标客户端。Canary 版本更新频繁，自动安装与自动修复要求[兼容矩阵](compatibility.md)中的完整版本和摘要同时匹配。
+并存只区分 XTools 的安装与配置。Kimi 的账号、项目和会话仍由官方客户端管理。旧版后台无法按客户端进程区分两个实例，使用不同账号远控时建议只打开目标客户端。Canary 版本更新频繁，自动安装与自动修复要求[Canary 兼容矩阵](https://github.com/Arcueid77/kimi-code-xtools/blob/canary/docs/compatibility.md)中的完整版本和摘要同时匹配。
 
 若使用 Windows 便携包，请先退出运行中的桌面客户端。Canary 便携包的后台目录为 `~/.kimi-code-xtools/canary/portable/remote/`。
 

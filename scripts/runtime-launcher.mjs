@@ -236,8 +236,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
         !['--enable', '--safe', '--status', '--verify-package', '--inspect', '--remove-login-entry', '--login'].includes(values[0]))) {
       throw new Error('用法：runtime-launcher [--app 路径] [--bundle 文件] [--enable | --safe | --status | --inspect | --[remove-]desktop-entry | --[remove-]start-menu-entry | --remove-login-entry]');
     }
-    const canary = (await readJson(join(root, 'package.json')))?.xtoolsDesktopTarget === 'canary' ||
-      (process.platform === 'win32' && Boolean(app && /[\\/]Kimi Code Canary(?:\.exe)?[\\/]*$/i.test(resolve(app))));
+    const target = (await readJson(join(root, 'package.json')))?.xtoolsDesktopTarget;
+    const canary = target === 'canary' ||
+      (!target && process.platform === 'win32' && Boolean(app && /[\\/]Kimi Code Canary(?:\.exe)?[\\/]*$/i.test(resolve(app))));
     const base = runtimeHome(process.platform, canary);
     if (values.includes('--verify-package')) {
       const data = await loadBundle(bundle);
@@ -264,7 +265,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       console.log(JSON.stringify({ safe: await isSafeMode(base), launcher: state?.revision, renderer,
         desktopVersion: diagnostics?.desktopVersion, helperReady: Boolean(helper) }));
     } else {
-      const installation = await discoverKimi({ app, canaryOnly: canary });
+      const installation = await discoverKimi({ app, target: canary ? 'canary' : target });
       if (values.includes('--inspect')) console.log(JSON.stringify(installation));
       else {
         const shutdown = new AbortController();

@@ -4,9 +4,9 @@ import { desktopPolicy, desktopSupport, validDesktopPolicy } from '../src/compat
 import { workspaceActionProbe, workspaceLoader } from '../src/workspace.mjs';
 import { checkDesktopSupport } from '../scripts/desktop.mjs';
 import { inspectInstaller, parseFeed, verifyContract, verifyRoutes } from '../scripts/compatibility-check.mjs';
-import { nativeStoreAccessor } from '../scripts/compatibility-browser.mjs';
 import { kapController } from '../scripts/desktop-contract.mjs';
 import { sanitizeDiagnostics } from '../scripts/feature-settings.mjs';
+import { nativeStoreAccessor } from '../scripts/compatibility-browser.mjs';
 import { promptRoute } from '../scripts/remote-bridge.mjs';
 import { patchTerminalEntry } from '../scripts/terminal-entry.mjs';
 import { readFile } from 'node:fs/promises';
@@ -24,20 +24,6 @@ test('the bundled installer and runtime require the exact approved Desktop versi
   assert.throws(() => checkDesktopSupport({}, true));
   checkDesktopSupport({}, false);
   assert.equal(validDesktopPolicy({ ...desktopPolicy, schema: 2 }), false);
-});
-
-test('1.8 stable patches share capabilities but require separate renderer approval', () => {
-  const current = { desktopVersion: '1.8.1', bundleHash: 'efd3f011a8c7f952741e1c5b81b527a5dd7b1032e2d69ec70f817e321429e2c2' };
-  const previous = desktopPolicy.tested.find(row => row.version === '1.8.0');
-  assert.equal(desktopSupport(current), 'matched');
-  for (const other of [
-    { ...current, desktopVersion: previous.version },
-    { ...current, bundleHash: previous.hash },
-    { ...current, desktopVersion: '1.8.2' },
-  ]) {
-    assert.equal(desktopSupport(other), 'unverified');
-    assert.throws(() => checkDesktopSupport(other, true), /Unverified/);
-  }
 });
 
 test('Canary approval pins the timestamp, build and digest without accepting a similarly named Stable', () => {
@@ -94,7 +80,7 @@ test('verified native folder drops and turn undo require the actual Desktop capa
   const context = { origin: 'http://localhost', desktop: { getPathForFile() {} },
     workspaces: { takeAddWorkspaceCancelled() {} }, sessions: { sessions: [], setActiveSessionId() {} },
     api: { addWorkspace() {}, getSession() {}, undoSession() {} } };
-  const rows = JSON.parse(await readFile(new URL('../scripts/desktop-builds.json', import.meta.url)));
+  const rows = JSON.parse(await readFile(new URL('../scripts/canary-builds.json', import.meta.url)));
   const actions = ['chat.folder-drop', 'chat.rewind'];
   for (const row of rows) {
     const build = { desktopVersion: row.version, bundleHash: row.hash };
@@ -109,12 +95,10 @@ test('verified native folder drops and turn undo require the actual Desktop capa
       assert.throws(() => verifyContract({ ...row, [capability]: false }), /missing/);
     }
   }
-  const build = { desktopVersion: '1.8.0', bundleHash: 'ca70dda63a214ad4b32a86f64fb22d60908c26429307547d8169d31930b47591' };
+  const { version, hash } = desktopPolicy.canary[0];
+  const build = { desktopVersion: version, bundleHash: hash };
   assert.equal(desktopSupport(build), 'matched');
-  for (const canary of rows.filter(row => row.version.startsWith('1.8.0-canary.'))) {
-    assert.equal(desktopSupport({ ...build, bundleHash: canary.hash }), 'unverified');
-    assert.equal(desktopSupport({ ...build, desktopVersion: canary.version }), 'unverified');
-  }
+  assert.equal(desktopSupport({ ...build, desktopVersion: '1.8.0' }), 'unverified');
   for (const missing of [{ desktop: {} }, { workspaces: {} }, { api: {} }]) {
     assert.equal(workspaceActionProbe(actions[0], build, { ...context, ...missing }).state, 'unsupported');
   }
@@ -142,9 +126,10 @@ test('project refresh uses the native checkpoint, ignores stale results and pres
 });
 
 test('source and destination combinations keep IDs and delivery semantics, without speculative conversion', async () => {
-  const rows = JSON.parse(await readFile(new URL('../scripts/desktop-builds.json', import.meta.url), 'utf8'));
+  const rows = JSON.parse(await readFile(new URL('../scripts/canary-builds.json', import.meta.url), 'utf8'));
   rows.forEach(verifyContract);
-  verifyRoutes(rows);
+  const stableHosts = JSON.parse(await readFile(new URL('../scripts/desktop-builds.json', import.meta.url), 'utf8'));
+  verifyRoutes([...stableHosts, ...rows]);
   const path = '/sessions/session-1/prompts/prompt-abc';
   const body = { content: [], delivery: 'future' };
   for (const invalid of [body, { ...body, delivery: 'queue', prompt_id: 'other' }, null]) {

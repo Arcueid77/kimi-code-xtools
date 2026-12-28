@@ -148,9 +148,8 @@ export async function packageRuntime({ archive, output, platform = process.platf
     await cp(source, join(payload, 'node_modules', name), { recursive: true });
   }
   for (const file of scripts) await cp(join(project, 'scripts', file), join(payload, 'scripts', file));
-  // Only the distributed Canary launcher targets Canary by default. A checkout
-  // may be used with multiple versions, including existing login shortcuts.
-  if (pkg.version.includes('-canary.')) pkg.xtoolsDesktopTarget = 'canary';
+  // A published launcher is bound to one Desktop family, including explicit --app paths.
+  pkg.xtoolsDesktopTarget = pkg.version.includes('-canary.') ? 'canary' : 'stable';
   await writeFile(join(payload, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
   await cp(join(project, 'LICENSE'), join(content, 'LICENSE'));
 
