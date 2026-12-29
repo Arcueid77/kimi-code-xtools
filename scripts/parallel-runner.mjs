@@ -18,6 +18,9 @@ const reason = error => error?.parallel ?? (error?.reviewCode ? 'answer' : 'oper
 
 export function runner(job, kap, { persist, enabled, validate = validateCode, delay = pause, timeout = ms => AbortSignal.timeout(ms) }) {
   const { config } = job;
+  const { remote } = kap;
+  const equal = remote?.equal ?? same;
+  check(Boolean(remote) === Boolean(job.host), 'session');
   const controllers = new Map();
   let interrupted = false;
   function cancel(id, closing = false) {
@@ -33,7 +36,7 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     check(!interrupted && await enabled(), 'disabled');
     check(await kap.identity() === job.owner, 'account');
     const parent = await kap.parent(job.parent);
-    check(parent.workspace === job.workspace && same(parent.root, job.root), 'session');
+    check(parent.workspace === job.workspace && equal(parent.root, job.root), 'session');
     signal?.throwIfAborted();
   }
   function checkBudget() {
@@ -42,8 +45,11 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
       ![...participants(job), ...job.previous].some(r => r.ended && !r.usage)), 'budget');
   }
   async function create(row, signal, winner) {
-    row.native = Boolean(job.git && row !== job.judge);
-    if (!row.native) {
+    row.native = Boolean(job.git && (remote || row !== job.judge));
+    if (remote) {
+      await guard(signal);
+      await remote.prepare(job, row);
+    } else if (!row.native) {
       row.root = join(job.work, row.id);
       if (row === job.judge) await mkdir(row.root, { mode: 0o700 });
       else await prepareCopy(job, row.root, winner?.seal, winner?.digest);
@@ -62,13 +68,18 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
       }
       row.setup = false;
       check(current.worktree?.setup?.status === 'ready' && current.workspace_id === job.workspace, 'worktree');
+      if (remote) {
+        await remote.bindTree(job, row, current);
+        check(idle(current), 'session');
+        return;
+      }
       const root = await checkedRoot(current.cwd);
       for (const other of [...participants(job), ...job.previous]) if (other.root) disjoint(other.root, root);
       await verifyTree(job, root);
       row.root = root;
       if (winner) await applyFinal({ ...job, final: winner }, { seedRoot: root, beforeWrite: () => guard(signal) });
     }
-    check(same(current.cwd, row.root) && idle(current), 'session');
+    check(equal(current.cwd, row.root) && idle(current), 'session');
   }
 
   async function observe(row, signal, recovery) {
@@ -91,11 +102,12 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     row.ended = turn.status === 'ended';
     const result = reviewAnswer(page, row.prompt);
     const current = await kap.session(row.session);
-    check(same(current.cwd, row.root), 'session');
+    check(equal(current.cwd, row.root), 'session');
     row.pending = current.pending_interaction !== 'none' && !!current.pending_interaction;
     signal.throwIfAborted();
     if (result && idle(current)) {
       row.answer = redactSecrets(result.text);
+      if (remote && row !== job.judge) row.validation = remote.validation(turn, config.test);
       return true;
     }
     row.state = row.pending ? 'approval' : 'running';
@@ -104,9 +116,15 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
   async function send(row, prompt, signal) {
     await guard(signal);
     const current = await kap.session(row.session);
-    check(idle(current) && same(current.cwd, row.root) && !current.last_turn_outcome, 'session');
+    check(idle(current) && equal(current.cwd, row.root) && !current.last_turn_outcome, 'session');
     check((await kap.turns(row)).turns?.length === 0, 'session');
-    if (row !== job.judge) {
+    if (remote) {
+      prompt = await remote.preparePrompt(job, row, prompt);
+      await guard(signal);
+      // Collecting selected files can take time. Do not append to a chat the
+      // user has started using while the remote snapshot was loading.
+      check((await kap.turns(row)).turns?.length === 0, 'session');
+    } else if (row !== job.judge) {
       const target = row === job.final ? job.selectedDigest : job.baseline;
       check(digest(await manifest(row.root, row.native ? job : {})) === target, 'baseline');
     }
@@ -143,6 +161,11 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     row.state = 'checking';
     await persist();
     await guard(signal);
+    if (remote) {
+      Object.assign(row, await remote.inspect(job, row));
+      check(row.validation?.passed, 'tests');
+      return;
+    }
     const before = await changes(job, row.root);
     row.diff = before.diff;
     signal.throwIfAborted();
@@ -203,6 +226,16 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     job.selectedDigest = winner.digest;
     job.phase = 'integrating';
     if (job.final) job.previous.push(job.final);
+    if (remote && config.merge !== 'auto') {
+      await guard();
+      await remote.confirm(job, winner);
+      // Adopt the exact, reread remote copy. Never dispatch a second prompt to
+      // reconstruct a manually selected implementation or count it twice.
+      job.final = { ...attempt('Final', winner.model), state: 'passed', root: winner.root, session: winner.session,
+        diff: winner.diff, digest: winner.digest, validation: winner.validation, native: winner.native, branch: winner.branch };
+      job.phase = 'ready';
+      return;
+    }
     job.final = attempt('Final', config.judge);
     await perform(job.final, config.merge === 'auto' ? synthesis(job, winner, eligible(job)) : null, winner);
     check(job.final.state === 'passed', job.final.error ?? 'failed');
@@ -227,7 +260,8 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
   async function start() {
     if (!job.baseline) {
       await guard();
-      await capture(job);
+      if (remote) await remote.capture(job);
+      else await capture(job);
     }
     job.phase = 'implementing';
     const queue = job.candidates.filter(r => r.state === 'waiting');

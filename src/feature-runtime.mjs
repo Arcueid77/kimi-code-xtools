@@ -12,7 +12,7 @@ import { clearProjectGroups, groupRemoteProjects } from './project-groups.mjs';
 import { installNativeWorkspaceHosts } from './native-workspace-hosts.mjs';
 import { installRemoteWorkspaceOrder } from './remote-workspace-order.mjs';
 import { createCliImportPage } from './cli-import-page.mjs';
-import { createLocalSession, importCliSession } from './cli-import-session.mjs';
+import { createLocalSession, createRemoteSession, importCliSession } from './cli-import-session.mjs';
 import { installProjectHandoff, projectCopyTargets } from './project-handoff.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createRenderScheduler, routeMutations } from './render-scheduler.mjs';
@@ -1187,17 +1187,40 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           scope, language, nativeUi, request: control.parallel, openSession: remote.openSession,
           context() {
             const current = advisorContext();
-            if (!current || current.session || current.host) return current;
+            if (!current || current.session) return current;
             const project = selectedDraftProject();
-            if (!project || project.host) return;
-            return { project, key: JSON.stringify([current.key, project.id, project.root]) };
+            if (!project || project.host !== (current.host ?? undefined)) return;
+            return { ...current, host: project.host, project, key: JSON.stringify([current.key, project.id, project.root]) };
           },
           async createParent(project, stillCurrent) {
+            if (project.host) {
+              const session = await createRemoteSession((path, options) =>
+                remote.requestImport(project.host, path, options, scope.signal, true),
+              project.host, project.id, false, language() === 'zh' ? '并行实现' : 'Parallel', project.root,
+              () => { if (!stillCurrent()) throw new Error('stale'); });
+              return advisorTarget(project.host, session);
+            }
             const session = await createLocalSession((path, options) => kap(path, { ...options, signal: scope.signal }),
               store('kimi.workspaces'), project.root, language() === 'zh' ? '并行实现' : 'Parallel', project.id, () => {
                 if (!stillCurrent()) throw new Error('stale');
               });
             return advisorTarget(undefined, session);
+          },
+          savePatch: job => download([job.final.diff], 'text/x-diff;charset=utf-8', 'parallel-' + job.id + '.patch'),
+          async handoff(job, parent, stillCurrent) {
+            if (!job.host || remoteIdOrigin(parent)?.host !== job.host || remoteIdOrigin(job.workspace)?.host !== job.host ||
+                !stillCurrent()) throw new Error('stale');
+            const text = job.acceptance + '\n\n' + job.final.diff;
+            const result = await importCliSession(window, app, {
+              prepared: { mode: 'attachment', title: 'Parallel · ' + job.task.slice(0, 56), text }, sourceId: parent, parallelPatch: true,
+              language: language(), workspaces: store('kimi.workspaces'), activeSession, showChat() {}, openSession: remote.openSession,
+              directory: job.root, host: job.host, workspace: job.workspace, signal: scope.signal,
+              remoteRequest: (...args) => {
+                if (!stillCurrent()) throw new Error('stale');
+                return remote.requestImport(...args);
+              },
+            });
+            if (result.status === 'fallback') download([job.final.diff], 'text/x-diff;charset=utf-8', 'parallel-' + job.id + '.patch');
           },
         }).paint, ['kimi.sessions', 'kimi.workspaces', 'kimi.auth']);
       },

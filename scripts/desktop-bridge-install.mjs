@@ -16,7 +16,7 @@ import { canaryBuild } from '../src/compatibility.mjs';
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'request-history.mjs', 'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs',
-  'parallel.mjs', 'parallel-kap.mjs', 'parallel-files.mjs', 'parallel-runner.mjs', 'parallel-review.mjs',
+  'parallel.mjs', 'parallel-kap.mjs', 'parallel-files.mjs', 'parallel-runner.mjs', 'parallel-review.mjs', 'parallel-remote.mjs',
   'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
 const helperSource = ['advisor-kap.mjs', 'feature-config.mjs', 'request-metrics.mjs', 'workspace.mjs', 'remote-identity.mjs', 'secret-redaction.mjs',
   'local-control.mjs', 'compatibility.mjs', 'cli-sources.mjs', 'remote-project.mjs', 'project-files.mjs'];

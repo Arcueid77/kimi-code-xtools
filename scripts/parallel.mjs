@@ -7,6 +7,7 @@ import { applyFinal, check, checkedRoot, cleanCopy, disjoint, hash, same } from 
 import { connectDesktop, localId } from './parallel-kap.mjs';
 import { configuration } from './parallel-review.mjs';
 import { attempt, participants, runner, usage } from './parallel-runner.mjs';
+import { remoteHostOrigin, remoteId, remoteIdOrigin } from '../src/remote-identity.mjs';
 
 const uuid = v => typeof v === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v);
 const moving = ['preparing', 'implementing', 'reviewing', 'integrating', 'recovering', 'applying', 'cleaning'];
@@ -16,11 +17,13 @@ function present(job, active) {
   const phase = !active && moving.includes(job.phase) ? 'interrupted' : job.phase;
   const show = row => row && {
     id: row.id, label: row.label, model: row.model, state: row.state, started: row.started, finished: row.finished,
-    session: row.session, steps: row.steps, tools: row.tools, error: row.error, usage: row.usage,
+    session: job.host && row.session ? remoteId(job.host, row.session) : row.session,
+    steps: row.steps, tools: row.tools, error: row.error, usage: row.usage,
     answer: row.answer, validation: row.validation, diff: row.diff, digest: row.digest, root: row.root,
   };
   return {
     id: job.id, epoch: job.epoch, phase, active, error: job.error, created: job.created, root: job.root,
+    ...(job.host && { host: job.host, workspace: remoteId(job.host, job.workspace) }),
     task: job.config.task, acceptance: job.config.acceptance, mode: job.config.mode, merge: job.config.merge,
     calls: job.config.calls, used: job.used, tokens: job.config.tokens, total: usage(job),
     candidates: job.candidates.map(show), judge: show(job.judge), final: show(job.final),
@@ -30,7 +33,7 @@ function present(job, active) {
 
 // One control-host owns this queue (control.pid). No renderer race may reserve
 // two runs, two retries or two applies for the same revision.
-export function createParallel(base, { enabled, connect = connectDesktop, validate, delay, timeout,
+export function createParallel(base, { enabled, connect = connectDesktop, connectRemote, validate, delay, timeout,
   scratch = join(homedir(), '.kimi-xtools-parallel') }) {
   const directory = join(base, 'parallel');
   let active, queue = Promise.resolve();
@@ -71,10 +74,24 @@ export function createParallel(base, { enabled, connect = connectDesktop, valida
 
   async function execute(input) {
     check(await allowed(), 'disabled');
-    const { action, parent, port, scope, run, epoch, id } = input;
+    const { action, port, scope, run, epoch, id } = input;
+    const origin = remoteIdOrigin(input.parent);
+    const host = origin?.host;
+    const parent = origin ? origin.id : input.parent;
     check(localId(parent) && typeof scope === 'string' && scope.length < 1024 && scope.length > 0, 'session');
-    const key = hash(JSON.stringify([scope, parent]));
+    const device = host && remoteHostOrigin(host);
+    let partition = scope;
+    if (host) {
+      let parts;
+      try { parts = JSON.parse(scope); } catch {}
+      check(device && connectRemote && input.host === host && Array.isArray(parts) && parts.length === 4 &&
+        parts[0] === device.account && parts[2] === host && parts[3] === input.parent, 'account');
+      // Legacy dotted URLs and safe reload URLs must share one reservation.
+      partition = JSON.stringify([device.account, parts[1], host, remoteId(host, parent)]);
+    } else check(!input.host, 'session');
+    const key = hash(JSON.stringify([partition, parent]));
     let job = await read(key);
+    check(!job || job.host === host && job.parent === parent, 'session');
     const result = () => ({ job: present(job, !!active && active.job === job) });
     if (action === 'status') return result();
     if (action === 'cancel' || action === 'finish') {
@@ -86,25 +103,31 @@ export function createParallel(base, { enabled, connect = connectDesktop, valida
     }
     if (action === 'start' && job && run === job.id) return result();
     check(!active, 'busy');
-    const kap = await connect(base, port, scope, parent);
+    const kap = host ? await connectRemote(device, scope) : await connect(base, port, scope, parent);
+    check(Boolean(kap.remote) === Boolean(host), 'session');
     const owner = await kap.identity();
     const target = await kap.parent(parent);
-    for (const path of [base, scratch]) disjoint(target.root, path);
-    if (action === 'catalog') return { models: await kap.models(), root: target.root, idle: target.idle };
+    if (!host) for (const path of [base, scratch]) disjoint(target.root, path);
+    if (action === 'catalog') return { models: await kap.models(), root: target.root, idle: target.idle,
+      ...(host && { host, git: await kap.remote.canUseGit(parent), workspace: remoteId(host, target.workspace) }) };
     check(await allowed(), 'disabled');
     if (action === 'start') {
       check(uuid(run) && target.idle && input.previous === (job?.id ?? null) &&
         (!job || ['applied', 'failed', 'archived'].includes(job.phase) && !participants(job).some(r => r.state === 'unknown')), 'stale');
       const models = await kap.models();
-      const config = configuration(input.config, models);
+      if (host) check(input.config?.remote === true && input.config.workspace === remoteId(host, target.workspace) &&
+        kap.remote.equal(input.config.root, target.root), 'stale');
+      const config = configuration(input.config, models, Boolean(host));
       const home = join(directory, run), work = join(scratch, run);
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      await mkdir(scratch, { recursive: true, mode: 0o700 });
       await checkedRoot(directory);
-      await checkedRoot(scratch);
+      if (!host) {
+        await mkdir(scratch, { recursive: true, mode: 0o700 });
+        await checkedRoot(scratch);
+      }
       await mkdir(home, { mode: 0o700 });
-      await mkdir(work, { mode: 0o700 });
-      job = { id: run, created: Date.now(), key, owner, parent, workspace: target.workspace, root: target.root,
+      if (!host) await mkdir(work, { mode: 0o700 });
+      job = { id: run, created: Date.now(), key, owner, parent, host, workspace: target.workspace, root: target.root,
         work, home, base: join(home, 'base'), phase: 'preparing', config, used: 0, epoch: 1, previous: [],
         candidates: config.candidates.map(({ model, strategy }, i) => attempt('ABCD'[i], model, strategy)),
         aliases: models.flatMap(m => [m.id, m.label, m.provider]).filter(v => typeof v === 'string') };
@@ -114,7 +137,7 @@ export function createParallel(base, { enabled, connect = connectDesktop, valida
       return result();
     }
     check(job && run === job.id && job.epoch === epoch && job.parent === parent && job.owner === owner &&
-      job.workspace === target.workspace && same(job.root, target.root) && input.confirm === true, 'stale');
+      job.workspace === target.workspace && (kap.remote?.equal ?? same)(job.root, target.root) && input.confirm === true, 'stale');
     const phase = present(job, false).phase;
     const passed = job.candidates.filter(available);
     const unknown = participants(job).some(r => r.state === 'unknown');
@@ -131,6 +154,13 @@ export function createParallel(base, { enabled, connect = connectDesktop, valida
       return begin('recovering', engine => engine.recover());
     }
     check(!unknown, 'unknown');
+    if (host && action === 'handoff') {
+      check(phase === 'ready' && target.idle && job.final?.state === 'passed' && input.digest === job.final.digest, 'stale');
+      await kap.remote.confirm(job, job.final);
+      check(await allowed() && await kap.identity() === job.owner, 'stale');
+      return { ...result(), verified: true };
+    }
+    check(!host || !['apply', 'clean'].includes(action), 'remote-write');
     if (action === 'archive') {
       check(['ready', 'choose'].includes(phase), 'stale');
       job.phase = 'archived';
@@ -190,7 +220,7 @@ export function createParallel(base, { enabled, connect = connectDesktop, valida
       queue = next.catch(() => {});
       return next;
     },
-    stop() { active?.engine.cancel(undefined, true); },
+    stop(remoteOnly = false) { if (!remoteOnly || active?.job.host) active?.engine.cancel(undefined, true); },
     async close() { await queue; active?.engine.cancel(undefined, true); await active?.done; },
   };
 }

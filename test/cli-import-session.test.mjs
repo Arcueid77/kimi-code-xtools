@@ -239,6 +239,14 @@ test('a remote project copy checks the chosen directory before upload and sends 
   assert.deepEqual(await draft.import({ ...options, sendImmediately: false }), { id, status: 'draft' });
   assert.deepEqual(calls.splice(0), ['/workspaces', '/files', '/sessions']);
   assert.equal(draft.clicks(), 0);
+  const patch = desktop();
+  const transfer = { ...options, sourceId: remoteId(host, 'session_parent'), parallelPatch: true };
+  await assert.rejects(patch.import(transfer), /invalid-cli-import/);
+  await assert.rejects(patch.import({ ...transfer, sendImmediately: false, sourceId: 'local' }), /invalid-cli-import/);
+  assert.deepEqual(await patch.import({ ...transfer, sendImmediately: false }), { id, status: 'draft' });
+  assert.deepEqual(calls.splice(0), ['/workspaces', '/files', '/sessions']);
+  assert.match(patch.editor.textContent, /attached Parallel patch/);
+  assert.equal(patch.clicks(), 0);
   assert.deepEqual(await fixture.import(options), { id, status: 'submitted' });
   assert.deepEqual(calls, ['/workspaces', '/files', '/sessions']);
   assert.equal(fixture.clicks(), 1);

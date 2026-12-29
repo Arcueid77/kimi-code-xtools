@@ -479,9 +479,11 @@ async function exercise(manifest, boot) {
       const current = () => document.documentElement.lang;
       const parallel = mountParallel(window, app, {
         scope: parallelScope, context: () => target, language: current, nativeUi: runtime.nativeUi,
-        request: async ({ action }) => {
+        request: async ({ action, host, parent }) => {
+          if (host !== target.host || parent !== target.session) throw new Error('Wrong Parallel device');
           if (action === 'status') return { job };
-          if (action === 'catalog') return { idle: true, root: 'C:/sample', models: [{ id: 'model', label: 'A', provider: 'Local' }] };
+          if (action === 'catalog') return { idle: true, host, git: false, root: host ? '/srv/sample' : 'C:/sample',
+            models: [{ id: 'model', label: 'A', provider: 'Local' }] };
           sends++;
         },
       });
@@ -517,6 +519,32 @@ async function exercise(manifest, boot) {
       target = { ...target, host: 'remote' };
       parallel.paint();
       if (app.querySelector('.xtools-parallel-card, .xtools-parallel-trigger') || sends) throw new Error('Parallel leaked across hosts');
+      const remoteJob = { ...job, host: hostId };
+      for (const lang of ['zh', 'en']) {
+        document.documentElement.lang = lang;
+        job = undefined;
+        target = { session: remoteId(hostId, 'session_next'), key: 'office/' + lang, host: hostId, name: 'Office' };
+        parallel.paint();
+        await tick();
+        await parallel.open();
+        await tick();
+        const panel = document.querySelector('dialog.xtools-parallel[open]');
+        if (!panel?.textContent.includes('Office · /srv/sample') || !panel.querySelector('option[value="diff"]') ||
+            panel.querySelector('option[value="git"]') || panel.scrollWidth > panel.clientWidth + 1) {
+          throw new Error('Remote Parallel project, isolation or narrow layout mismatch');
+        }
+        panel.close();
+        await tick();
+        job = remoteJob;
+        await parallel.open();
+        await tick();
+        const labels = [...panel.querySelectorAll('button')].map(button => button.textContent.trim());
+        if (!labels.includes(lang === 'zh' ? '下载补丁' : 'Download patch') ||
+            !labels.includes(lang === 'zh' ? '交给远端新会话' : 'Hand off to remote chat') ||
+            labels.some(label => /查看并应用|Review and apply/.test(label)) || sends) throw new Error('Remote write-back controls leaked');
+        panel.close();
+        await tick();
+      }
       await parallelScope.dispose();
       if (document.querySelector('dialog.xtools-parallel') || editor.textContent !== 'Task draft') throw new Error('Parallel leaked UI or changed draft');
       editor.textContent = '';

@@ -219,6 +219,33 @@ export async function startRemoteBridge({
     return { account: current.account, version: found.version, platform: found.platform };
   }
 
+  // Private to the control host. Do not add a general filesystem or command
+  // endpoint to the renderer. The Parallel runner constructs every KAP path.
+  async function parallelCall(target, path, body, method = body === undefined ? 'GET' : 'POST', signal) {
+    const read = /^\/sessions\/session_[\w-]+\/fs:(git_status|diff|list|read)$/.test(path);
+    const permitted = () => !closing && allowed('remote.sessions') && allowed('chat.parallel');
+    const route = method === 'GET' ? ['/meta', '/models', '/workspaces', '/fs:home'].includes(path) ||
+      /^\/sessions\/session_[\w-]+(?:\/agents\/main\/turns\?page_size=2)?$/.test(path) :
+      method === 'PUT' ? Boolean(promptSubmission(method, path)) :
+      method === 'POST' && (read || path === '/sessions' || path === '/fs:mkdir' ||
+        /^\/sessions\/session_[\w-]+\/(?:worktree:cancel|prompts\/[\w-]+:abort)$/.test(path));
+    if (!route || !isAllowed(path.split('?')[0], method)) throw new RemoteError('invalid-route', 403);
+    if (!permitted()) throw new RemoteError('feature-disabled', 403);
+    const { account, version } = await authorizedDevice(target, method !== 'GET' && !read);
+    if (!permitted()) throw new RemoteError('feature-disabled', 403);
+    const wire = promptRoute(version, method, path, JSON.stringify(body));
+    const response = await relay.request(account, relayPath(target.device, wire.pathname), {
+      method: wire.method, body: wire.body, headers: { 'content-type': 'application/json' },
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(22000), ...(signal ? [signal] : [])]),
+    });
+    const envelope = await response.json();
+    if (!permitted() || lastAccount !== account.account) throw new RemoteError('account-changed', 401);
+    if (response.status === 403 || [40301, 40302].includes(envelope?.code)) throw new RemoteError('permission-denied', 403);
+    if (response.status === 503 || response.status === 504) throw new RemoteError('remote-connection-lost');
+    if (!response.ok || envelope?.code !== 0 || envelope.data == null) throw new RemoteError('parallel-unavailable', 409);
+    return envelope.data;
+  }
+
   // Registration is not unique by root in KAP. Serialize the check and the
   // write across renderer windows, and never include the device's SSH hosts.
   async function writeProject(target, account, platform, body, signal) {
@@ -457,7 +484,7 @@ export async function startRemoteBridge({
         if (!records.length) { cached = undefined; lastAccount = undefined; relay.clear(); }
       });
     }, 5_000).unref();
-    return { endpoint, close, closeStreams };
+    return { endpoint, close, closeStreams, parallelCall };
   } catch (error) {
     await close();
     throw error;
