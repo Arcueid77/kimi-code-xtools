@@ -4,7 +4,7 @@
 
 **Kimi Code Desktop 的开源增强工具箱。** 在历史会话里找回上周跑过的命令，把本机 CLI 会话导入桌面，或请另一个模型在右侧栏审阅代码。用多台电脑时，还能在同一窗口继续远端对话并处理审批。
 
-**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.1) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
+**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.2) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
 
 | Windows x64 | 选择安装包 | 怎么打开 |
 | --- | --- | --- |
