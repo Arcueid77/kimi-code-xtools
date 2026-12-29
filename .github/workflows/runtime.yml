@@ -6,6 +6,10 @@ on:
     branches: [main, canary]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      candidate:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -27,9 +31,21 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ inputs.candidate && '0' || '1' }}
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - uses: actions/download-artifact@v4
+        if: inputs.candidate != ''
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+      - if: inputs.candidate != ''
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate }}
+        run: node scripts/branch-automation.mjs restore
       - run: npm ci --ignore-scripts
       - run: node --test test/runtime-launcher.test.mjs test/request-history.test.mjs test/attention.test.mjs
       - name: Build with the official Node runtime
@@ -42,6 +58,7 @@ jobs:
           curl --fail --location --output "$RUNNER_TEMP/$file" "https://nodejs.org/dist/v$version/$file"
           npm run runtime:package -- "$RUNNER_TEMP/$file" dist
       - uses: actions/upload-artifact@v4
+        if: inputs.candidate == ''
         with:
           name: kimi-xtools-${{ matrix.target }}-development
           path: |
