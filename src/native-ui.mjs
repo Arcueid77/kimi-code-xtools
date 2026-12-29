@@ -22,6 +22,7 @@ export function* nativeInstances(root, name, within) {
 
 // Small DOM-only additions can't rely on a Vue provider. Keep a consistent 16px stroke and no extra tab stops.
 const glyphs = {
+  parallel: 'M5 4v16M19 4v16M5 8c0 4 14 4 14 8M19 8c0 4-14 4-14 8',
   advisor: 'M6 4h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H9l-5 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3Z M8 11l3 3 5-6',
   model: 'm12 3 9 5-9 5-9-5 9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5',
   time: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z M12 7v5l3 2',

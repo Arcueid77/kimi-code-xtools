@@ -139,6 +139,7 @@ export function createControlClient(window, fetch, legacy, portable = false, can
     return result;
   }
   return {
+    parallel: (input, signal) => query('/parallel', { ...input, port: Number(new URL(kapOrigin(window)).port) }, false, signal, 45000),
     settings: () => query('/features'),
     save: (settings) => query('/features', settings),
     activate: () => query('/features/remote', {}),

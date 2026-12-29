@@ -106,6 +106,7 @@ const featureKeywords = {
   'chat.cli-import': '导入会话 交接 import sessions handoff Kimi Code ' +
     Object.entries(cliSources).map(([id, name]) => [id, name, name.replaceAll(' ', '')].join(' ')).join(' '),
   'chat.project-handoff': '跨项目 交接 handoff',
+  'chat.parallel': '并行 多模型 并行实现 评审 工作树 parallel worktree',
   'chat.advisor': '双模型 顾问模型 自动审阅 复核 咨询 advisor review second opinion',
   'chat.preview-tools': 'Git Diff 查找 搜索 Ctrl+F Command+F find search',
   'chat.history-images': '历史图片 懒加载 按需加载 远端卡顿 截图 lazy load images screenshots',
@@ -299,7 +300,7 @@ export function createFeaturePage(document, api, language, nativeUi, details = {
       const remove = id === 'remote.terminal' && value.boot.terminal && mode.value === 'off';
       const deps = meta.dependencies.map((dependency) => definitions.get(dependency).title[zh ? 0 : 1]).join(', ');
       detail.dataset.state = launcherTerminal ? 'unsupported' : status.state;
-      const unverified = ['undo-unverified', 'unverified-folder-drop'].includes(status.reason);
+      const unverified = ['undo-unverified', 'unverified-folder-drop', 'parallel-unverified'].includes(status.reason);
       detail.textContent = [unverified ? copy.unverified : copy[detail.dataset.state],
       copy[launcherTerminal ? 'runtime-terminal-unavailable' : remove ? 'terminal-remove' : status.reason] ??
         (status.state === 'restart-required' ? copy.explainRestart : ''),

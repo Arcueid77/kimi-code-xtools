@@ -664,7 +664,7 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
   stroke-linejoin: round;
   pointer-events: none;
 }
-.xtools-prompt-trigger, .xtools-advisor-trigger {
+.xtools-prompt-trigger, .xtools-advisor-trigger, .xtools-parallel-trigger {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -1891,3 +1891,44 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
 }
 [data-xtools-session-drop="before"]::after { top: 0; }
 [data-xtools-session-drop="after"]::after { bottom: 0; }
+
+/* Parallel belongs to the active composer, including the compact sidebar layout. */
+.xtools-parallel-trigger:is(:hover, [aria-expanded=true]) { color: var(--color-accent); background: var(--color-hover); }
+.xtools-parallel-trigger:focus-visible { outline: 2px solid var(--color-accent); }
+.xtools-parallel-trigger { white-space: nowrap; padding-inline: var(--space-1); }
+.xtools-parallel-card, .xtools-parallel {
+  font: var(--text-sm)/var(--leading-normal) var(--font-ui);
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.xtools-parallel-card {
+  margin-block-end: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--color-hover);
+}
+.xtools-parallel-card > summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xtools-parallel-card > div { max-block-size: 24vh; overflow: auto; }
+.xtools-parallel { inline-size: min(42rem, calc(100% - 1.5rem)); max-block-size: 88vh; overflow: auto; }
+.xtools-parallel > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.xtools-parallel :is(p, h3) { margin: 0; white-space: pre-wrap; }
+.xtools-parallel > p:not(:empty) { margin-block: var(--space-2); }
+.xtools-parallel p, .xtools-parallel section > span, .xtools-parallel-card span { color: var(--color-text-muted); font-size: var(--text-xs); }
+.xtools-parallel header { margin-block-end: var(--space-3); }
+.xtools-parallel-grid { display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+.xtools-parallel-grid label, .xtools-parallel label:not(.xtools-parallel-check) { display: grid; min-width: 0; gap: var(--space-1); }
+.xtools-parallel :is(select, textarea, input[type=number]) { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; color: inherit; }
+.xtools-parallel select { background: var(--color-bg); }
+.xtools-parallel-check { display: flex; gap: var(--space-2); align-items: start; }
+.xtools-parallel-check input { accent-color: var(--color-accent); flex: none; }
+:is(.xtools-parallel, .xtools-parallel-card) section {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
+  border-block-start: var(--p-hairline) solid var(--color-line); padding-block: var(--space-2);
+}
+:is(.xtools-parallel, .xtools-parallel-card) section > span { flex: auto; }
+:is(.xtools-parallel, .xtools-parallel-card) :is(details, section > p) { width: 100%; min-width: 0; }
+:is(.xtools-parallel, .xtools-parallel-card) summary { cursor: pointer; color: var(--color-text-muted); }
+:is(.xtools-parallel, .xtools-parallel-card) [data-state=passed] > strong { color: var(--color-success, var(--color-accent)); }
+:is(.xtools-parallel, .xtools-parallel-card) :is(.xtools-parallel-error, [role=alert]) { color: var(--color-warning, var(--color-text)); }
+.xtools-parallel pre { margin-block: var(--space-2); padding: var(--space-2); max-block-size: 36vh; overflow: auto; background: var(--color-hover); border-radius: var(--radius-md); font-family: var(--font-mono, monospace); font-size: var(--text-xs); }
+:is(.xtools-parallel, .xtools-parallel-card) :is(button, summary):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

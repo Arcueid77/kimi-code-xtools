@@ -23,6 +23,8 @@ export const featureDefinitions = [
     description: ['在「导入会话 → 来源」选择「已隐藏或孤立的本地会话」后才只读查找记录。预览会遮盖疑似密钥，仅交接为本地草稿。', 'Select “Hidden or orphaned local sessions” under Import sessions → Source for a read-only scan. Preview redacted content and hand it off as a local draft only.'] },
   { id: 'chat.project-handoff', title: ['复制对话到其他项目', 'Copy conversations to another project'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.prompt-snippets', title: ['提示词片段', 'Prompt snippets'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
+  { id: 'chat.parallel', title: ['并行实现', 'Parallel'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true,
+    description: ['在本地项目中独立实现同一任务、验证并匿名评审。选择开启后从输入框旁启动，会额外使用模型额度和本机磁盘。', 'Run independent implementations, tests and a blind review from a local project composer. Uses additional model quota and disk space.'] },
   { id: 'chat.advisor', title: ['执行模型与顾问', 'Execution model and advisors'], risk: 'high', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.draft-files', title: ['草稿浏览文件', 'Browse files before sending'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true,

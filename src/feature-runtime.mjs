@@ -12,7 +12,7 @@ import { clearProjectGroups, groupRemoteProjects } from './project-groups.mjs';
 import { installNativeWorkspaceHosts } from './native-workspace-hosts.mjs';
 import { installRemoteWorkspaceOrder } from './remote-workspace-order.mjs';
 import { createCliImportPage } from './cli-import-page.mjs';
-import { importCliSession } from './cli-import-session.mjs';
+import { createLocalSession, importCliSession } from './cli-import-session.mjs';
 import { installProjectHandoff, projectCopyTargets } from './project-handoff.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
 import { createRenderScheduler, routeMutations } from './render-scheduler.mjs';
@@ -41,6 +41,8 @@ import { createLocalSearchPage } from './local-search.mjs';
 import { applyTuning, centerDisplayMath, createAppearance } from './appearance.mjs';
 import { createWorkflowPage } from './workflow-page.mjs';
 import { createSnippetLibrary, installPromptSnippets, previewSnippetImport } from './prompt-snippets.mjs';
+import { mountParallel } from './parallel-panel.mjs';
+import { desktopSupport } from './compatibility.mjs';
 import { mountAdvisors } from './advisor-panel.mjs';
 import { installProjectActivity, installSessionOrder } from './sidebar-tools.mjs';
 import { createConfigRepair, watchModelConfig } from './config-repair.mjs';
@@ -1167,6 +1169,37 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           context: () => workspacePage.isOpen ? undefined : JSON.stringify([activeSession(), window.location.pathname,
             workspaceView().activeId]),
         }), ['kimi.sessions', 'kimi.workspaces']);
+      },
+    },
+    'chat.parallel': {
+      probe() {
+        if (desktopSupport(boot) !== 'matched' || !/^1\.(?:[89]|[1-9]\d)\./.test(boot.desktopVersion)) {
+          return { state: 'unsupported', reason: 'parallel-unverified' };
+        }
+        if (!kapOrigin(window)) return { state: 'unsupported', reason: 'missing-local-kap' };
+        if (!window.HTMLDialogElement?.prototype?.showModal || !window.crypto?.randomUUID) {
+          return { state: 'unsupported', reason: 'missing-native-composer' };
+        }
+        return storeProbe('kimi.sessions', [], 'local-parallel');
+      },
+      start({ scope }) {
+        draw(scope, 'parallel', mountParallel(window, app, {
+          scope, language, nativeUi, request: control.parallel, openSession: remote.openSession,
+          context() {
+            const current = advisorContext();
+            if (!current || current.session || current.host) return current;
+            const project = selectedDraftProject();
+            if (!project || project.host) return;
+            return { project, key: JSON.stringify([current.key, project.id, project.root]) };
+          },
+          async createParent(project, stillCurrent) {
+            const session = await createLocalSession((path, options) => kap(path, { ...options, signal: scope.signal }),
+              store('kimi.workspaces'), project.root, language() === 'zh' ? '并行实现' : 'Parallel', project.id, () => {
+                if (!stillCurrent()) throw new Error('stale');
+              });
+            return advisorTarget(undefined, session);
+          },
+        }).paint, ['kimi.sessions', 'kimi.workspaces', 'kimi.auth']);
       },
     },
     'chat.advisor': {
