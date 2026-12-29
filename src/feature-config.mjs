@@ -24,7 +24,7 @@ export const featureDefinitions = [
   { id: 'chat.project-handoff', title: ['复制对话到其他项目', 'Copy conversations to another project'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.prompt-snippets', title: ['提示词片段', 'Prompt snippets'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.parallel', title: ['并行实现', 'Parallel'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true,
-    description: ['在本地项目中独立实现同一任务、验证并匿名评审。选择开启后从输入框旁启动，会额外使用模型额度和本机磁盘。', 'Run independent implementations, tests and a blind review from a local project composer. Uses additional model quota and disk space.'] },
+    description: ['在本机或远控项目中并行实现、验证并匿名评审。远端可导出补丁或交接为草稿。会额外使用模型额度和磁盘。', 'Run parallel implementations, checks and a blind review in a local or Remote Control project. Export remote patches or hand them off as drafts. Uses extra quota and disk space.'] },
   { id: 'chat.advisor', title: ['执行模型与顾问', 'Execution model and advisors'], risk: 'high', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.draft-files', title: ['草稿浏览文件', 'Browse files before sending'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true,

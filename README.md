@@ -4,7 +4,7 @@
 
 **Kimi Code Desktop 的开源增强工具箱。** 在历史会话里找回上周跑过的命令，把本机 CLI 会话导入桌面，或请另一个模型在右侧栏审阅代码。用多台电脑时，还能在同一窗口继续远端对话并处理审批。
 
-**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.1) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
+**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.2) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
 
 | Windows x64 | 选择安装包 | 怎么打开 |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ macOS 和 Linux 提供 x64、arm64 启动器开发包。[平台支持](docs/supp
 
 | 功能 | 使用方式 |
 | --- | --- |
-| [并行实现](docs/feature-management.md#并行实现) | 在「功能」中开启后，点本地项目输入框旁的 **并行 ×2**。让 2–4 个候选独立实现同一任务，匿名评审、复验后查看最终 Diff，确认才应用。需额外额度，仅用于可信项目。 |
+| [并行实现](docs/feature-management.md#并行实现) | 在「功能」中开启后，点本机或远控项目输入框旁的 **并行 ×2**。让 2–4 个候选独立完成同一任务，匿名评审后查看最终 Diff。本机可确认应用，远端可下载补丁或交接为草稿，远端无需安装 XTools。需额外额度，仅用于可信项目。 |
 | [执行模型与顾问](docs/feature-management.md#执行模型与顾问) | 点模型选择器旁的 **顾问**，选择模型并确认共享范围。点 **立即咨询**，在右侧栏查看问题、答复、用量和转交内容。关闭侧栏不会中断咨询。 |
 | 提示词片段 | 在输入框的 **提示词** 中搜索并插入常用短文本。可在导出设置时排除片段。导入设置时默认保留本机片段，勾选替换才会覆盖。 |
 | 文件和 Diff 查找 | 点回复中的文件名和行号打开预览。按 **Ctrl+F / Command+F** 查找，用 **Enter / Shift+Enter** 前后跳转。Git Diff 和会话变更均可搜索新增行、删除行和上下文。 |

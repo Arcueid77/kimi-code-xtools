@@ -4,7 +4,7 @@
 
 **An open-source enhancement toolkit for Kimi Code Desktop.** Search past chats for a command from last week, bring a local CLI session into Desktop, or ask a second model to review code in the right sidebar. When you work across machines, you can continue remote chats and handle approvals in the same window.
 
-**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.1) · [Canary release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
+**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.2) · [Canary release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
 
 | Windows x64 | Choose this file | How to start |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ When you create a chat without a project, Kimi Code Desktop registers `.kimi-cod
 
 | Feature | How to use it |
 | --- | --- |
-| [Parallel](docs/feature-management.md#并行实现) | Enable **Parallel** in Features, then choose **Parallel ×2** in a local project chat. Compare 2–4 independent implementations with blind review and a final test run. Inspect the diff before applying. Uses extra quota. Trusted projects only. |
+| [Parallel](docs/feature-management.md#并行实现) | Enable **Parallel** in Features, then choose **Parallel ×2** in a local or Remote Control project. Compare 2–4 independent implementations with blind review. Inspect and apply a local diff, or download a remote patch or hand it off as a draft. The other computer needs no XTools installation. Uses extra quota. Trusted projects only. |
 | [Execution model and advisors](docs/feature-management.md#执行模型与顾问) | Open **Advisor** beside the model picker, choose a model, and confirm what context to share. Click **Ask now** to see the question, reply, usage, and feedback in the right sidebar. Closing the sidebar keeps the review running. |
 | Prompt snippets | Search and insert reusable text from **Prompts**. You can omit snippets from settings exports. Imports keep local snippets unless you explicitly choose to replace them. |
 | File and diff search | Open a file and line reference in a reply. Search with **Ctrl+F / Command+F** and navigate with **Enter / Shift+Enter**. Search added, deleted, and context lines in Git diffs and conversation changes. |

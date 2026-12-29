@@ -5,13 +5,14 @@ import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { installWindowsDesktop, runDesktop } from '../scripts/desktop.mjs';
 import { liveSupervisor, stopSupervisor } from '../scripts/maintenance-supervisor.mjs';
 import { checkInterval, downloadRelease, checkForRelease, checkForRepair, githubOrigin, latestRelease as discover, releaseStatus,
-  previousInstallation, rollbackRelease, releaseChannel, versionAtLeast, setUpdateChannel,
+  createUpdateFetch, previousInstallation, rollbackRelease, releaseChannel, versionAtLeast, setUpdateChannel,
   startReleaseMonitor } from '../scripts/release-updater.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { cacheSource, createRepairVerifier, offlineCachePath, probeRepair } from '../scripts/repair-state.mjs';
@@ -52,6 +53,85 @@ function updateManifest(tag, commit, bytes) {
     }),
   };
 }
+
+function proxyResponse(statusCode, headers, content) {
+  return Object.assign(Readable.from([Buffer.from(content)], { objectMode: false }), { statusCode, headers });
+}
+
+test('Windows Beta checks use the local system proxy per origin, including asset redirects and exclusions', async context => {
+  const config = { ...origin, channel: 'beta' };
+  const manifest = updateManifest(nextStableTag + '-beta.1', 'd'.repeat(40), Buffer.from('good'));
+  const asset = manifest.assets[0].url;
+  const redirected = 'https://release-assets.githubusercontent.com/file?signature=private';
+  const proxy = 'http://127.0.0.1:10809/';
+  const origins = [];
+  const fetcher = createUpdateFetch({
+    platform: 'win32', env: { NO_PROXY: 'localhost' },
+    resolveProxy: async origin => {
+      origins.push(origin);
+      return origin === new URL(redirected).origin ? '' : proxy;
+    },
+    request(url, { agent, signal, headers }, respond) {
+      assert.deepEqual(agent.options.proxyEnv, { HTTPS_PROXY: proxy, NO_PROXY: 'localhost' });
+      assert.ok(signal instanceof AbortSignal);
+      assert.equal(headers.authorization, undefined);
+      if (url === asset) respond(proxyResponse(302, { location: redirected }, ''));
+      else {
+        assert.equal(staticPath(url), pages('beta'));
+        assert.equal(headers['cache-control'], 'no-cache');
+        respond(proxyResponse(200, {}, JSON.stringify(manifest)));
+      }
+      return new EventEmitter();
+    },
+    direct: async (url, options) => {
+      assert.equal(url, redirected);
+      assert.equal(options.redirect, 'manual');
+      return new Response('evil');
+    },
+  });
+  const found = await latestRelease(config, { fetcher, gh: assert.fail });
+  assert.equal(found.tag, manifest.tag);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'xtools-proxy-')));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await assert.rejects(downloadRelease(root, config, found, { fetcher, run: assert.fail }), /SHA-256/);
+  assert.deepEqual(origins, ['https://fixture.github.io', 'https://github.com', 'https://release-assets.githubusercontent.com']);
+});
+
+test('update proxy keeps Pages redirects blocked, aborts and never forwards a signed URL to proxy discovery', async () => {
+  const abort = new AbortController();
+  const routes = [];
+  const fetcher = createUpdateFetch({
+    platform: 'win32', env: {}, direct: assert.fail,
+    resolveProxy: async origin => {
+      routes.push(origin);
+      if (origin === 'https://github.com') abort.abort();
+      return 'http://localhost:1010/';
+    },
+    request(url, options, respond) {
+      assert.equal(url, pages('beta'));
+      respond(proxyResponse(302, { location: 'https://example.com/' }, ''));
+      return new EventEmitter();
+    },
+  });
+  await assert.rejects(fetcher(pages('beta'), { redirect: 'error' }), /redirect/);
+  await assert.rejects(fetcher('https://example.com/asset', { redirect: 'manual' }), /origin/);
+  await assert.rejects(fetcher('https://github.com/file?signature=private', { signal: abort.signal }), { name: 'AbortError' });
+  assert.deepEqual(routes, ['https://fixture.github.io', 'https://github.com']);
+});
+
+test('update fetch leaves explicit proxy settings and other platforms alone and ignores unsafe system routes', async () => {
+  const direct = async () => new Response('original');
+  for (const settings of [{ platform: 'linux' }, { platform: 'darwin' }, { platform: 'win32', env: { HTTPS_PROXY: 'http://proxy' } }]) {
+    assert.equal(createUpdateFetch({ ...settings, direct, resolveProxy: assert.fail }), direct);
+  }
+  for (const route of ['', 'http://user:pass@localhost:8080/', 'http://external.example:1080/', 'socks5://127.0.0.1:8080/', null]) {
+    const fetcher = createUpdateFetch({ platform: 'win32', env: {}, direct, request: assert.fail, resolveProxy: async () => {
+      if (route === null) throw new Error('no PowerShell');
+      return route;
+    } });
+    assert.equal(await (await fetcher(pages('stable'), { redirect: 'error' })).text(), 'original');
+  }
+});
 
 for (const channel of ['stable', 'beta', 'canary']) {
   const tag = nextStableTag + (channel === 'stable' ? '' : '-' + channel + '.2');

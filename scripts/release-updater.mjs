@@ -2,7 +2,9 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { Agent, get } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -70,6 +72,53 @@ export function pagesManifestUrl(repository, channel) {
 }
 
 const githubHeaders = { accept: 'application/vnd.github+json', 'user-agent': 'kimi-code-xtools-updater' };
+
+// Node fetch doesn't read the Windows user's proxy settings. Ask for the route
+// of each origin separately so exclusions apply even on GitHub asset redirects.
+async function windowsProxy(origin) {
+  const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+    '$u = [Uri]$env:XTOOLS_UPDATE_ORIGIN',
+    '$p = [Net.WebRequest]::GetSystemWebProxy().GetProxy($u)',
+    'if ($p -and $p -ne $u -and $p.IsLoopback -and !$p.UserInfo) { $p.AbsoluteUri }',
+  ].join('; ')], {
+    env: { ...process.env, XTOOLS_UPDATE_ORIGIN: origin }, windowsHide: true, timeout: 3000, maxBuffer: 4096,
+  });
+  return stdout.trim();
+}
+
+// Only the anonymous update GET uses this agent. In particular, don't change
+// the dispatcher or pass proxy settings on to the installer or control host.
+export function createUpdateFetch({ platform = process.platform, env = process.env,
+  resolveProxy = windowsProxy, direct = fetch, request = get } = {}) {
+  if (platform !== 'win32' || env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy) return direct;
+  const routes = new Map();
+  return async (url, options) => {
+    const target = new URL(url);
+    if (target.protocol !== 'https:' || target.username || target.password || target.port ||
+        !(downloadHosts.has(target.hostname) || target.hostname === 'api.github.com' ||
+          /^[a-z0-9-]+\.github\.io$/.test(target.hostname))) throw new Error('Invalid update origin');
+    const { origin } = target;
+    const { signal, headers, redirect } = options;
+    signal?.throwIfAborted();
+    if (!routes.has(origin)) routes.set(origin, resolveProxy(origin).catch(() => ''));
+    const proxy = await routes.get(origin);
+    signal?.throwIfAborted();
+    if (!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?\/$/i.test(proxy)) return direct(url, options);
+    const agent = new Agent({ proxyEnv: { HTTPS_PROXY: proxy, NO_PROXY: env.no_proxy || env.NO_PROXY } });
+    const response = await new Promise((resolve, reject) => {
+      request(url, { agent, signal, headers: { 'accept-encoding': 'identity', ...headers } }, resolve).on('error', reject);
+    });
+    // Never auto-follow redirects. releaseAssetResponse checks each hop.
+    const status = response.statusCode;
+    if (redirect === 'error' && status >= 300 && status < 400) {
+      response.destroy();
+      throw new Error('Unexpected update redirect');
+    }
+    const empty = [204, 205, 304].includes(status);
+    if (empty) response.resume();
+    return new Response(empty ? null : Readable.toWeb(response), { status, headers: response.headers });
+  };
+}
 
 class GitHubRateLimitError extends Error {
   constructor(retryAt) {
@@ -232,7 +281,7 @@ async function latestPrerelease(config, repo, options, channel) {
   return latest && taggedManifest(config.repository, { tag: latest.tag_name, id: String(latest.id) }, options.fetcher);
 }
 
-export async function latestRelease(config, { fetcher = fetch, retryAt, gh = command, onLimit } = {}) {
+export async function latestRelease(config, { fetcher = createUpdateFetch(), retryAt, gh = command, onLimit } = {}) {
   const repo = apiRepository(config);
   const channel = updateChannel(config.channel);
   // A fixed Pages path with a fresh cache key also bypasses cached 404s after
@@ -273,7 +322,7 @@ function verifyArchiveEntries(list, detailed) {
   if (types.length !== names.length || types.some((line) => !/^[d-]/.test(line))) throw new Error('Windows 安装包含非普通文件。');
 }
 
-export async function downloadRelease(root, config, release, { fetcher = fetch, run = command, gh = command, retryAt } = {}) {
+export async function downloadRelease(root, config, release, { fetcher = createUpdateFetch(), run = command, gh = command, retryAt } = {}) {
   const repo = apiRepository(config);
   const asset = release.asset;
   if (!asset || !versionTag.test(release.tag) || !/^\d+$/.test(release.id) ||
@@ -426,7 +475,7 @@ async function rollbackTarget(root, config, entry) {
   return saved;
 }
 
-export async function rollbackRelease(target, fetcher = fetch) {
+export async function rollbackRelease(target, fetcher = createUpdateFetch()) {
   apiRepository(target);
   if (releaseChannel(target.tag) !== 'stable') throw new Error('rollback-unavailable');
   const url = new URL(`https://github.com/${target.repository}/releases/download/${target.tag}/update.json`);

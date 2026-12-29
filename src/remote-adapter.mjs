@@ -517,10 +517,12 @@ export function createRemoteAdapter(window, {
     }));
   }
 
-  async function requestImport(host, path, { body, form, error = 'remote-import-unavailable' } = {}, signal) {
+  async function requestImport(host, path, { body, form, error = 'remote-import-unavailable' } = {}, signal, projectOnly = false) {
     const owner = importTargets().find((target) => target.id === host);
     const origin = kapOrigin();
-    if (!origin || !owner?.attachments) throw new Error('remote-import-unavailable');
+    if (projectOnly && (form || !(path === '/workspaces' && !body ||
+      path === '/sessions' && body?.workspace_id && remoteIdOrigin(body.workspace_id)?.host === host))) throw new Error('cross-device-id');
+    if (!origin || !owner || (!projectOnly && !owner.attachments)) throw new Error('remote-import-unavailable');
     const request = new Request(origin + api + path, {
       method: body || form ? 'POST' : 'GET', headers: body ? { 'content-type': 'application/json' } : undefined,
       body: form ?? (body ? JSON.stringify(body) : undefined), signal,
@@ -530,7 +532,7 @@ export function createRemoteAdapter(window, {
     if (!response.ok || envelope?.code !== 0 || !envelope.data) {
       throw Object.assign(new Error(error), { code: envelope?.code, status: response.status });
     }
-    if (!importTargets().some((target) => target.id === host && target.attachments)) throw new Error('remote-import-unavailable');
+    if (!importTargets().some((target) => target.id === host && (projectOnly || target.attachments))) throw new Error('remote-import-unavailable');
     return envelope.data;
   }
 

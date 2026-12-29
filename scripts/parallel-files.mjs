@@ -186,7 +186,7 @@ const isUtf8Text = data => Buffer.from(data.toString()).equals(data);
 
 // Single hunk with exact common prefix and suffix. Preserve line endings and
 // missing final newline. Never pass model-provided patches to git or a shell.
-function hunk(name, before, after) {
+export function hunk(name, before, after) {
   const a = lines(before), b = lines(after);
   let i = 0, j = 0;
   while (i < a.length && i < b.length && a[i] === b[i]) i++;

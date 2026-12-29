@@ -15,6 +15,7 @@ import { readSessionTiming } from './session-timing.mjs';
 import { CliImportError, cliImportFeature, createCliImport } from './cli-import.mjs';
 import { applyKimiConfigRepair, configRevisionReader, ConfigRepairError, inspectKimiConfig } from './kimi-config-repair.mjs';
 import { createParallel } from './parallel.mjs';
+import { remoteParallel } from './parallel-remote.mjs';
 import { createWorkflowServices, WorkflowError } from './workflow-services.mjs';
 import { createDesktopStartup } from './desktop-startup.mjs';
 
@@ -54,7 +55,18 @@ export async function startControlHost({
   const workflow = createWorkflowServices(stateDir, workflowOptions);
   const desktopStartup = createDesktopStartup({ stateDir, portable: !installerUpdates, launcher: startupLauncher, ...startupOptions });
   const parallelEnabled = () => !closing && ['on', 'auto'].includes(preferences.settings.features['chat.parallel']);
-  const parallel = createParallel(stateDir, { enabled: parallelEnabled });
+  const parallel = createParallel(stateDir, {
+    enabled: parallelEnabled,
+    connectRemote: (target, scope) => {
+      const bridge = remote;
+      return remoteParallel(target, scope, loadHistoryIdentity, (...args) => {
+        if (!bridge || bridge !== remote || !allowed('remote.sessions') || !parallelEnabled()) {
+          throw Object.assign(new Error('remote-offline'), { parallel: 'remote-offline' });
+        }
+        return bridge.parallelCall(target, ...args);
+      });
+    },
+  });
   const workflowJobs = new Map();
   const workflowEnabled = (id) => !closing && preferences.settings.features[id] !== 'off' &&
     (!id.startsWith('attention.') || allowed('remote.attention'));
@@ -66,6 +78,8 @@ export async function startControlHost({
   const preferencesPayload = () => ({ ...preferences, safe: false, remoteActive: Boolean(remote) });
   function syncRemote(activate = false) {
     const task = transitions.then(async () => {
+      if (!parallelEnabled()) parallel.stop();
+      else if (!allowed('remote.sessions')) parallel.stop(true);
       if (!allowed('remote.core') && remote) {
         const old = remote;
         remote = undefined;
