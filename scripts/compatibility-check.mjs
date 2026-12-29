@@ -58,12 +58,26 @@ export function verifyRoutes(rows) {
   }
 }
 
+const required = ['workspace', 'refresh', 'terminal', 'tray', 'controls', 'composer', 'steer', 'folderDrop', 'undo', 'cancel',
+  'sessionUi', 'transport', 'metrics', 'preview'];
+
 export function verifyContract(row) {
-  for (const key of ['workspace', 'refresh', 'terminal', 'tray', 'controls', 'composer', 'steer', 'folderDrop', 'undo', 'cancel',
-    'sessionUi', 'transport', 'metrics', 'preview']) {
+  for (const key of required) {
     assert.ok(row[key], row.version + ' missing ' + key);
   }
   assert.ok(['PUT', 'POST'].includes(row.method) && row.accepted.includes(row.method), 'Unexpected prompt route');
+}
+
+// Compare interfaces to a reviewed build, not to the last (possibly broken) hourly result.
+// The report is informational. Renderer approval is always checked separately.
+export function contractDelta(previous, current) {
+  const missing = required.filter(key => !current[key]);
+  if (!['PUT', 'POST'].includes(current.method)) missing.push('method');
+  if (!current.accepted?.includes(current.method)) missing.push('accepted');
+  const changes = [...required, 'method', 'accepted']
+    .filter(key => JSON.stringify(previous[key]) !== JSON.stringify(current[key]))
+    .map(key => ({ key, from: previous[key] ?? null, to: current[key] ?? null }));
+  return { baseline: previous.version, changes, missing };
 }
 
 function approved(row) {
@@ -222,6 +236,12 @@ async function monitor(rows) {
       assert.equal(row.version, feed.version);
       if (!hit) await writeFile(path, JSON.stringify(row));
       feed.contract = row;
+      feed.support = desktopSupport({ desktopVersion: row.version, bundleHash: row.hash });
+      feed.delta = contractDelta(rows.filter(approved).at(-1), row);
+      const { baseline, changes, missing } = feed.delta;
+      await summary(`Compared with ${baseline} · ${feed.support}\n` +
+        (changes.map(c => `- ${c.key}: \`${JSON.stringify(c.from)}\` → \`${JSON.stringify(c.to)}\``).join('\n') ||
+          'No measured interface changes.') + '\n\nMissing: ' + (missing.join(', ') || 'none'));
       await summary('Renderer · ' + JSON.stringify(row));
       verifyContract(row);
       verifyRoutes([...rows, row]);
@@ -230,6 +250,9 @@ async function monitor(rows) {
       }
       if (name === 'canary' && !approved(row)) console.warn('::warning::New Canary renderer. Review the contract report.');
     } catch (error) {
+      const feed = report.find(f => f.name === name);
+      if (feed) feed.problem = error.message.split('\n')[0];
+      await summary(`**${name}** · ${error.message.split('\n')[0]}`);
       if (name.startsWith('latest')) failed = true;
       console.error('::' + (name.startsWith('latest') ? 'error' : 'warning') + '::' + name + ' · ' + error.message.split('\n')[0]);
     }

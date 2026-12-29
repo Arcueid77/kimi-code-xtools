@@ -10,11 +10,25 @@
 
 ## 改动放在哪里
 
-- 公共功能、三频道清单协议、双安装实例隔离、通用修复先进入 `main`。按需将 `main` 同步到 `canary`。正式版更新与发布无需等待 Canary 通过。
+- 公共功能、三频道清单协议、双安装实例隔离、通用修复先进入 `main`。主分支通过推送检查后自动同步到 `canary`。正式版更新与发布无需等待 Canary 通过。
 - Canary 专属的客户端接口、组件匹配、KAP 解析、构建摘要和对应测试只进入 `canary`。官方把相应功能带入正式版后，先核对正式包，再按独立提交移植所需部分。不要整分支反向合并。
 - 两个 Windows 客户端各自持有配置、后台和修复缓存。频道控制从何处获取版本，安装目录确定由哪个实例管理。不得将另一个客户端的构建列为自动安装目标。
 
-## 同步与兼容性
+## 从 main 自动同步到 canary
+
+[Sync main to Canary](https://github.com/Arcueid77/kimi-code-xtools/actions/workflows/branch-automation.yml) 独立运行，不打标签、不发版。工作流先在临时检出中构造候选提交，再让 Windows、macOS 和 Linux 验证同一份 Git bundle。只有最后一个任务有写权限，且只执行原 `main` 的发布脚本。
+
+1. `main` 同一提交的 Windows 和启动器两套 push 检查都成功后，才生成以 `canary` 为第一父提交的合并。已包含的提交会跳过。保留 Canary 的包版本、锁文件版本、构建记录、矩阵和允许列表。其余字段三方合并，包括公共依赖。正式版构建记录在 Canary 上仍用作跨版本路由样本。
+2. Windows 检查发布来源、构建、完整单测和已审核安装包。macOS 与 Linux 分别验证两种架构的启动器。验证后重新核对两条分支的提交和主分支 CI，只允许普通快进推送。
+3. 冲突、检查失败或分支移动会停止写入。查看 Actions 失败通知和运行摘要。已解决临时故障时，可在 `main` 上手动运行该工作流重新同步。代码冲突按下文手工处理，不强推。
+
+## 从 Canary 手工移植修复
+
+每小时检测会在运行摘要和 `desktop-contracts-<分支>` 报告中列出相对最近已审核构建的接口变化、缺失能力和探测错误。监测只提供报告，不触发分支同步、创建回迁分支或提交 PR。
+
+官方正式版采用新接口后，由维护者核对正式包，参考 `delta.changes` 和 `delta.missing` 选择需要移植的独立修复和测试。在 `main` 上手工移植并按下文重新验证新旧正式版。保留正式版的版本号和审批清单，未知构建仍需单独审核。
+
+## 手工同步与兼容性
 
 1. 工作区干净时先执行 `git fetch origin --tags`。确认本地 `canary` 与远端同步后，在 `canary` 上运行 `git merge --no-ff --no-commit origin/main`。检查合并结果后再提交，保留本分支的版本号、锁文件版本、专属适配与审批清单。公共依赖变化仍需同步。
 2. `main` 使用 `scripts/desktop-builds.json` 和 `desktopPolicy.tested`。`canary` 使用 `scripts/canary-builds.json` 和 `desktopPolicy.canary`。两份策略都在 `src/compatibility.mjs` 中定义，各分支只填写自己的允许列表。核实官方完整版本、Windows 安装包大小和 SHA-512、前端主模块 SHA-256 后，才可加入对应矩阵。

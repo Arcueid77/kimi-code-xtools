@@ -1,0 +1,119 @@
+name: Sync main to Canary
+
+on:
+  workflow_run:
+    workflows: [Windows validation and release, macOS and Linux launcher validation]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-main-to-canary
+  cancel-in-progress: false
+
+env:
+  MAIN_SHA: ${{ github.sha }}
+
+jobs:
+  prepare:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      head: ${{ steps.candidate.outputs.head }}
+      canary: ${{ steps.candidate.outputs.canary }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/branch-automation.mjs prepare
+      - if: steps.candidate.outputs.head
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  windows:
+    needs: prepare
+    if: needs.prepare.outputs.head
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+      - env:
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.head }}
+        run: node scripts/branch-automation.mjs restore
+      - name: Verify the candidate's target, version and Desktop family
+        run: |
+          $env:GITHUB_BASE_REF = 'canary'
+          node scripts/release-track.mjs
+      - run: npm ci --ignore-scripts
+      - run: npm run compat:check
+      - run: npm run runtime:build
+      - run: npm test -- --test-concurrency=1
+      - run: npm run compat:verify
+
+  launchers:
+    needs: prepare
+    if: needs.prepare.outputs.head
+    uses: ./.github/workflows/runtime.yml
+    with:
+      candidate: ${{ needs.prepare.outputs.head }}
+
+  publish:
+    needs: [prepare, windows, launchers]
+    if: needs.prepare.outputs.head
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # Execute only the trusted main script. Fetch the tested commit as data.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CANARY_SHA: ${{ needs.prepare.outputs.canary }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.head }}
+        run: node scripts/branch-automation.mjs publish
