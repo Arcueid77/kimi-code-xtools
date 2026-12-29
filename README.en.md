@@ -103,6 +103,7 @@ When you create a chat without a project, Kimi Code Desktop registers `.kimi-cod
 
 | Feature | How to use it |
 | --- | --- |
+| [Parallel](docs/feature-management.md#并行实现) | Enable **Parallel** in Features, then choose **Parallel ×2** in a local project chat. Compare 2–4 independent implementations with blind review and a final test run. Inspect the diff before applying. Uses extra quota. Trusted projects only. |
 | [Execution model and advisors](docs/feature-management.md#执行模型与顾问) | Open **Advisor** beside the model picker, choose a model, and confirm what context to share. Click **Ask now** to see the question, reply, usage, and feedback in the right sidebar. Closing the sidebar keeps the review running. |
 | Prompt snippets | Search and insert reusable text from **Prompts**. You can omit snippets from settings exports. Imports keep local snippets unless you explicitly choose to replace them. |
 | File and diff search | Open a file and line reference in a reply. Search with **Ctrl+F / Command+F** and navigate with **Enter / Shift+Enter**. Search added, deleted, and context lines in Git diffs and conversation changes. |

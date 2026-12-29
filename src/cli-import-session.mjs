@@ -54,7 +54,7 @@ function requestKap(window, nativeFetch, signal) {
   };
 }
 
-async function createLocalSession(kap, workspaces, directory, title, workspace, beforeCreate) {
+export async function createLocalSession(kap, workspaces, directory, title, workspace, beforeCreate) {
   if (!validDirectory(directory)) throw new Error('invalid-import-directory');
   const listing = await kap('/fs:browse?' + new URLSearchParams({ path: directory }), { error: 'invalid-import-directory' });
   if (!validDirectory(listing.path) || pathKey(listing.path) !== pathKey(directory)) throw new Error('invalid-import-directory');

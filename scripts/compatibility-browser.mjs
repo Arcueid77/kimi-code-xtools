@@ -207,7 +207,8 @@ async function exercise(manifest, boot) {
     for (const id of Object.keys(settings.features)) {
       const result = await catalog.implementations[id].probe();
       const workspaceAction = id === 'chat.rewind' || id === 'chat.folder-drop';
-      const expected = workspaceAction ? (boot.reviewed ? 'superseded' : 'unsupported')
+      const expected = id === 'chat.parallel' && !(boot.reviewed && /^1\.(?:[89]|[1-9]\d)\./.test(boot.desktopVersion)) ? 'unsupported'
+        : workspaceAction ? (boot.reviewed ? 'superseded' : 'unsupported')
         : id === 'remote.core' ? 'degraded' : 'supported';
       if (result.state !== expected || (id === 'remote.core' && result.reason !== 'waiting-for-bridge')) {
         throw new Error(id + ' probe: ' + result.state + ' ' + result.reason);
@@ -471,6 +472,57 @@ async function exercise(manifest, boot) {
     sideComposer.append(composer.cloneNode(true));
     app.append(sideComposer);
     app.append(composer);
+    if (boot.reviewed && !/^1\.[67]\./.test(boot.desktopVersion)) {
+      const { mountParallel } = await import('/src/parallel-panel.mjs');
+      const parallelScope = createScope();
+      let target = { session: 'session_fixture', key: 'account/fixture' }, job, sends = 0;
+      const current = () => document.documentElement.lang;
+      const parallel = mountParallel(window, app, {
+        scope: parallelScope, context: () => target, language: current, nativeUi: runtime.nativeUi,
+        request: async ({ action }) => {
+          if (action === 'status') return { job };
+          if (action === 'catalog') return { idle: true, root: 'C:/sample', models: [{ id: 'model', label: 'A', provider: 'Local' }] };
+          sends++;
+        },
+      });
+      const editor = composer.querySelector('.ProseMirror');
+      editor.textContent = 'Task draft';
+      for (const lang of ['zh', 'en']) {
+        document.documentElement.lang = lang;
+        composer.style.width = lang === 'zh' ? '330px' : '720px';
+        parallel.paint();
+        parallel.paint();
+        await tick();
+        const entries = app.querySelectorAll('.xtools-parallel-trigger');
+        if (entries.length !== 1 || !composer.contains(entries[0]) ||
+            !entries[0].ariaLabel.includes(lang === 'zh' ? '并行' : 'Parallel')) throw new Error('Parallel trigger or scope mismatch');
+        await parallel.open();
+        await tick();
+        const panel = document.querySelector('dialog.xtools-parallel[open]');
+        panel.style.width = '330px';
+        if (!panel.querySelector('textarea').value.includes('Task draft') ||
+            !panel.querySelector('.xtools-native-control button') || panel.scrollWidth > panel.clientWidth + 1) {
+          throw new Error('Parallel form, draft or native control mismatch');
+        }
+        panel.querySelector('.xtools-native-control button').click();
+        panel.close();
+        await tick();
+      }
+      job = { phase: 'ready', task: 'Task', candidates: [{ label: 'A', state: 'passed', model: 'Local' }],
+        history: [], final: { label: 'Final', state: 'passed', diff: 'code' } };
+      target = { key: 'account/next', session: 'session_next' };
+      parallel.paint();
+      await tick();
+      if (composer.querySelectorAll('.xtools-parallel-card').length !== 1) throw new Error('Parallel card not restored');
+      target = { ...target, host: 'remote' };
+      parallel.paint();
+      if (app.querySelector('.xtools-parallel-card, .xtools-parallel-trigger') || sends) throw new Error('Parallel leaked across hosts');
+      await parallelScope.dispose();
+      if (document.querySelector('dialog.xtools-parallel') || editor.textContent !== 'Task draft') throw new Error('Parallel leaked UI or changed draft');
+      editor.textContent = '';
+      composer.style.removeProperty('width');
+      document.documentElement.lang = 'zh';
+    }
     const { installPromptSnippets } = await import('/src/prompt-snippets.mjs');
     const leftToolbar = document.createElement('div');
     leftToolbar.className = 'toolbar-left';

@@ -1,0 +1,196 @@
+import { mkdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { readJson, writeJson } from './update-state.mjs';
+import { isSafeMode } from './feature-settings.mjs';
+import { applyFinal, check, checkedRoot, cleanCopy, disjoint, hash, same } from './parallel-files.mjs';
+import { connectDesktop, localId } from './parallel-kap.mjs';
+import { configuration } from './parallel-review.mjs';
+import { attempt, participants, runner, usage } from './parallel-runner.mjs';
+
+const uuid = v => typeof v === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v);
+const moving = ['preparing', 'implementing', 'reviewing', 'integrating', 'recovering', 'applying', 'cleaning'];
+const available = row => row.state === 'passed';
+function present(job, active) {
+  if (!job) return null;
+  const phase = !active && moving.includes(job.phase) ? 'interrupted' : job.phase;
+  const show = row => row && {
+    id: row.id, label: row.label, model: row.model, state: row.state, started: row.started, finished: row.finished,
+    session: row.session, steps: row.steps, tools: row.tools, error: row.error, usage: row.usage,
+    answer: row.answer, validation: row.validation, diff: row.diff, digest: row.digest, root: row.root,
+  };
+  return {
+    id: job.id, epoch: job.epoch, phase, active, error: job.error, created: job.created, root: job.root,
+    task: job.config.task, acceptance: job.config.acceptance, mode: job.config.mode, merge: job.config.merge,
+    calls: job.config.calls, used: job.used, tokens: job.config.tokens, total: usage(job),
+    candidates: job.candidates.map(show), judge: show(job.judge), final: show(job.final),
+    selected: job.selected, verdict: job.verdict, cleaned: job.cleaned, history: job.previous.map(show),
+  };
+}
+
+// One control-host owns this queue (control.pid). No renderer race may reserve
+// two runs, two retries or two applies for the same revision.
+export function createParallel(base, { enabled, connect = connectDesktop, validate, delay, timeout,
+  scratch = join(homedir(), '.kimi-xtools-parallel') }) {
+  const directory = join(base, 'parallel');
+  let active, queue = Promise.resolve();
+  const allowed = async () => enabled() && !await isSafeMode(base);
+  const state = id => join(directory, id, 'run.json');
+  async function read(key) {
+    if (active?.job.key === key) return active.job;
+    const index = await readJson(join(directory, key + '.json'));
+    if (!index) return;
+    check(uuid(index.id), 'interrupted');
+    const job = await readJson(state(index.id));
+    check(job && job.key === key && job.id === index.id && same(job.home, join(directory, job.id)) &&
+      same(job.work, join(scratch, job.id)), 'interrupted');
+    return job;
+  }
+  function launch(job, kap, work) {
+    let writes = Promise.resolve();
+    function persist() {
+      const data = structuredClone(job);
+      writes = writes.then(() => writeJson(state(job.id), data));
+      return writes;
+    }
+    const engine = runner(job, kap, { persist, enabled: allowed, validate, delay, timeout });
+    const slot = active = { job, engine };
+    slot.done = (async () => {
+      try {
+        await persist();
+        await work(engine);
+      } catch (error) {
+        job.phase = 'failed';
+        job.error = error.parallel ?? 'operation';
+      } finally {
+        try { await persist(); }
+        finally { if (active === slot) active = undefined; }
+      }
+    })().catch(() => { job.error = 'interrupted'; });
+  }
+
+  async function execute(input) {
+    check(await allowed(), 'disabled');
+    const { action, parent, port, scope, run, epoch, id } = input;
+    check(localId(parent) && typeof scope === 'string' && scope.length < 1024 && scope.length > 0, 'session');
+    const key = hash(JSON.stringify([scope, parent]));
+    let job = await read(key);
+    const result = () => ({ job: present(job, !!active && active.job === job) });
+    if (action === 'status') return result();
+    if (action === 'cancel' || action === 'finish') {
+      check(active && active.job === job && job.id === run && job.phase === 'implementing', 'stale');
+      if (action === 'cancel') check(job.candidates.some(r => r.id === id), 'stale');
+      else check(job.candidates.some(available), 'no-winner');
+      active.engine.cancel(action === 'cancel' ? id : undefined);
+      return result();
+    }
+    if (action === 'start' && job && run === job.id) return result();
+    check(!active, 'busy');
+    const kap = await connect(base, port, scope, parent);
+    const owner = await kap.identity();
+    const target = await kap.parent(parent);
+    for (const path of [base, scratch]) disjoint(target.root, path);
+    if (action === 'catalog') return { models: await kap.models(), root: target.root, idle: target.idle };
+    check(await allowed(), 'disabled');
+    if (action === 'start') {
+      check(uuid(run) && target.idle && input.previous === (job?.id ?? null) &&
+        (!job || ['applied', 'failed', 'archived'].includes(job.phase) && !participants(job).some(r => r.state === 'unknown')), 'stale');
+      const models = await kap.models();
+      const config = configuration(input.config, models);
+      const home = join(directory, run), work = join(scratch, run);
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      await mkdir(scratch, { recursive: true, mode: 0o700 });
+      await checkedRoot(directory);
+      await checkedRoot(scratch);
+      await mkdir(home, { mode: 0o700 });
+      await mkdir(work, { mode: 0o700 });
+      job = { id: run, created: Date.now(), key, owner, parent, workspace: target.workspace, root: target.root,
+        work, home, base: join(home, 'base'), phase: 'preparing', config, used: 0, epoch: 1, previous: [],
+        candidates: config.candidates.map(({ model, strategy }, i) => attempt('ABCD'[i], model, strategy)),
+        aliases: models.flatMap(m => [m.id, m.label, m.provider]).filter(v => typeof v === 'string') };
+      await writeJson(state(run), job);
+      await writeJson(join(directory, key + '.json'), { id: run });
+      launch(job, kap, engine => engine.start());
+      return result();
+    }
+    check(job && run === job.id && job.epoch === epoch && job.parent === parent && job.owner === owner &&
+      job.workspace === target.workspace && same(job.root, target.root) && input.confirm === true, 'stale');
+    const phase = present(job, false).phase;
+    const passed = job.candidates.filter(available);
+    const unknown = participants(job).some(r => r.state === 'unknown');
+    const row = job.candidates.find(r => r.id === id);
+    const begin = (phase, task) => {
+      job.phase = phase;
+      job.epoch++;
+      delete job.error;
+      launch(job, kap, task);
+      return result();
+    };
+    if (action === 'recover') {
+      check((phase === 'interrupted' || unknown) && !['applying', 'cleaning'].includes(job.phase), 'stale');
+      return begin('recovering', engine => engine.recover());
+    }
+    check(!unknown, 'unknown');
+    if (action === 'archive') {
+      check(['ready', 'choose'].includes(phase), 'stale');
+      job.phase = 'archived';
+      job.epoch++;
+      await writeJson(state(run), job);
+      return result();
+    }
+    if (action === 'apply') {
+      check(phase === 'ready' && target.idle && job.final?.state === 'passed' && input.digest === job.final.digest, 'stale');
+      return begin('applying', async engine => {
+        await engine.guard();
+        await applyFinal(job, { beforeWrite: () => engine.guard() });
+        job.phase = 'applied';
+      });
+    }
+    if (action === 'clean') {
+      check(phase === 'applied' && !job.cleaned, 'stale');
+      return begin('cleaning', async engine => {
+        try {
+          for (const item of [...participants(job), ...job.previous]) {
+            if (!item.root || item.native || !item.digest || item.cleaned) continue;
+            check(uuid(item.id) && same(item.root, join(job.work, item.id)), 'unsafe-path');
+            await engine.guard();
+            const session = await kap.session(item.session);
+            check(session.activity === 'idle' && same(session.cwd, item.root), 'busy');
+            await cleanCopy(item.root, item.digest);
+            item.cleaned = true;
+          }
+          job.cleaned = true;
+        } catch (error) { job.error = error.parallel ?? 'operation'; }
+        job.phase = 'applied';
+      });
+    }
+    check(['failed', 'choose', 'ready'].includes(phase) && target.idle, 'stale');
+    if (job.git) check(input.branches === true, 'branches');
+    if (action === 'choose') {
+      check(passed.includes(row) && job.verdict?.winner, 'verdict');
+      job.config.merge = 'manual';
+      return begin('integrating', engine => engine.integrate(row.label));
+    }
+    check(job.used < job.config.calls, 'budget');
+    if (action === 'retry') {
+      check(row && job.baseline && ['failed', 'stopped'].includes(row.state), 'stale');
+      job.previous.push(row);
+      job.candidates[job.candidates.indexOf(row)] = attempt(row.label, row.model, row.strategy);
+    } else check(action === 'review' && passed.length, 'stale');
+    job.previous.push(...[job.final, job.judge].filter(Boolean));
+    delete job.final;
+    delete job.judge;
+    delete job.selected;
+    delete job.verdict;
+    return begin('preparing', engine => action === 'retry' ? engine.start() : engine.review());
+  }
+  return {
+    request(input) {
+      const next = queue.then(() => execute(input));
+      queue = next.catch(() => {});
+      return next;
+    },
+    stop() { active?.engine.cancel(undefined, true); },
+    async close() { await queue; active?.engine.cancel(undefined, true); await active?.done; },
+  };
+}

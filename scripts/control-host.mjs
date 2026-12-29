@@ -14,6 +14,7 @@ import { createRequestHistory } from './request-history.mjs';
 import { readSessionTiming } from './session-timing.mjs';
 import { CliImportError, cliImportFeature, createCliImport } from './cli-import.mjs';
 import { applyKimiConfigRepair, configRevisionReader, ConfigRepairError, inspectKimiConfig } from './kimi-config-repair.mjs';
+import { createParallel } from './parallel.mjs';
 import { createWorkflowServices, WorkflowError } from './workflow-services.mjs';
 import { createDesktopStartup } from './desktop-startup.mjs';
 
@@ -52,6 +53,8 @@ export async function startControlHost({
   const importer = createCliImport(cliImportOptions);
   const workflow = createWorkflowServices(stateDir, workflowOptions);
   const desktopStartup = createDesktopStartup({ stateDir, portable: !installerUpdates, launcher: startupLauncher, ...startupOptions });
+  const parallelEnabled = () => !closing && ['on', 'auto'].includes(preferences.settings.features['chat.parallel']);
+  const parallel = createParallel(stateDir, { enabled: parallelEnabled });
   const workflowJobs = new Map();
   const workflowEnabled = (id) => !closing && preferences.settings.features[id] !== 'off' &&
     (!id.startsWith('attention.') || allowed('remote.attention'));
@@ -98,6 +101,7 @@ export async function startControlHost({
           const settings = await saveFeatures(stateDir, JSON.parse((await bodyOf(req, 8192)).toString()));
           preferences = { settings, origin: 'saved' };
           stopDisabledWorkflow();
+          if (!parallelEnabled()) parallel.stop();
         } catch (error) {
           if (error instanceof SyntaxError || error.message === 'invalid-feature-settings') {
             return json(res, 400, { error: 'invalid-feature-settings' });
@@ -124,6 +128,15 @@ export async function startControlHost({
           }
           if (closing) return json(res, 503, { error: 'control-unavailable' });
           return json(res, 200, await desktopStartup.setEnabled(input.enabled));
+        }
+      }
+      if (req.url === '/parallel' && req.method === 'POST') {
+        if (!parallelEnabled()) return json(res, 403, { error: 'feature-disabled' });
+        try {
+          const value = await parallel.request(JSON.parse((await bodyOf(req, 128 * 1024)).toString()));
+          return json(res, 200, value);
+        } catch (error) {
+          return json(res, 409, { error: error.parallel ?? 'operation' });
         }
       }
       if (req.url?.startsWith('/workflow/')) {
@@ -264,6 +277,7 @@ export async function startControlHost({
       clearInterval(guard);
       stopUpdates();
       workflow.close();
+      await parallel.close();
       for (const job of workflowJobs.keys()) job.abort();
       await transitions;
       await history.pending();
