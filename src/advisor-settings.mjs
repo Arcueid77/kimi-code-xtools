@@ -46,6 +46,38 @@ function check(box, label, value) {
   return input;
 }
 
+// The save destination is a choice for this edit, independent of the source
+// of the displayed values. Opening a chat must never preselect a host write.
+function saveDestination(actions, { nativeUi, signal }, t, onChange) {
+  const doc = actions.ownerDocument;
+  const row = ui(doc, 'div', '', 'xtools-advisor-destination');
+  const fallback = ui(doc, 'div', '', 'xtools-advisor-segments');
+  fallback.setAttribute('role', 'group');
+  fallback.setAttribute('aria-label', t.saveTo);
+  row.append(ui(doc, 'span', t.saveTo), fallback);
+  actions.append(row);
+  const options = [{ value: 'chat', label: t.thisChat }, { value: 'host', label: t.hostDefault }];
+  let selected = 'chat';
+  function select(value) {
+    if (selected === value || signal.aborted) return;
+    selected = value;
+    if (view) view.update();
+    else for (const el of fallback.children) el.setAttribute('aria-pressed', String(el.value === value));
+    onChange(value === 'host');
+  }
+  const view = nativeUi?.replace(fallback, 'SegmentedControl', api => api.vnode(api.SegmentedControl, {
+    'aria-label': t.saveTo, size: 'sm', modelValue: selected, options, 'onUpdate:modelValue': select,
+  }));
+  if (view) signal.addEventListener('abort', () => view.dispose(), { once: true });
+  else for (const { value, label } of options) {
+    const item = button(doc, label, () => select(value));
+    item.value = value;
+    item.setAttribute('aria-pressed', String(value === selected));
+    fallback.append(item);
+  }
+  return row;
+}
+
 export function advisorModelChoices(models, store, host) {
   // Provider IDs are host-local. Never label a remote model using the local registry.
   const registry = !host ? store?.providers : store?.activeHostId === host ? store.activeProviders : undefined;
@@ -138,24 +170,32 @@ export function renderForm(window, box, context, data, t, apply) {
       if (model) return { id: model.id, provider: model.provider, role: role.value, effort: effort.value };
     } };
   }
-  if (!context.session) form.append(ui(document, 'p', t.defaults));
+  // The new-chat popover grows towards the edge of the window. Keep its
+  // actions outside the scrolling fields even when advanced options are open.
+  const body = context.session ? form : ui(document, 'div', '', 'xtools-advisor-scroll');
+  if (body !== form) form.append(body);
+  const review = ui(document, 'div', '', 'xtools-advisor-review');
+  body.append(review);
   const advanced = ui(document, 'details', '', 'xtools-advisor-advanced');
   const summary = ui(document, 'summary', t.advanced, 'xtools-advisor-row');
   const active = ui(document, 'span');
   summary.prepend(glyph(document, 'adjust'));
   summary.append(active, glyph(document, 'down'));
   advanced.append(summary);
-  const primary = modelPicker(form, 'model', settings.primary, advanced);
+  const primary = modelPicker(review, 'model', settings.primary, advanced);
   pickerRow(primary.select, 'model');
   const fields = ui(document, 'fieldset', '', 'xtools-advisor-options');
-  form.append(fields);
-  const mode = addSelect(fields, t.mode, options(modes), settings.mode);
+  review.append(fields);
+  // Suggestions belong to a fresh form only. Never fill missing fields in a
+  // saved profile or turn them into effective settings before approval.
+  const mode = addSelect(fields, t.mode, options(modes), data.firstSetup ? 'smart' : settings.mode);
   pickerRow(mode, 'time');
   const help = ui(document, 'p', '', 'xtools-advisor-hint');
   fields.append(help, advanced);
   const second = modelPicker(advanced, 'extra', settings.second);
   pickerFace(second.select);
   const strategy = addSelect(advanced, t.strategy, options(['both', 'fallback']), settings.parallel ? 'both' : 'fallback');
+  advanced.append(ui(document, 'div', t.limits, 'xtools-advisor-limits'));
   const grid = group(advanced);
   const inputs = {};
   for (const name of ['every', 'seconds', 'calls', 'timeout', 'tokens']) {
@@ -170,20 +210,28 @@ export function renderForm(window, box, context, data, t, apply) {
     inputs[name] = el;
   }
   advanced.append(ui(document, 'p', t.bounds));
-  const auto = check(advanced, t.auto, settings.forward);
-  const remember = context.session && check(fields, t.remember, false);
-  if (remember) remember.parentElement.classList.add('xtools-advisor-remember');
-  const sharing = ui(document, 'span');
+  const auto = check(advanced, t.auto, data.firstSetup || settings.forward);
+  const sharing = ui(document, 'span', '', 'xtools-advisor-sharing');
   const consent = ui(document, 'span');
-  const hint = ui(document, 'small');
+  const hint = ui(document, 'span', '', 'xtools-advisor-grant');
   hint.setAttribute('role', 'status');
-  consent.append(sharing, ui(document, 'small', t.disclosure), hint);
-  const permission = check(fields, consent, authorized);
+  const detail = ui(document, 'small');
+  const cost = ui(document, 'small', t.forwardCost, 'xtools-advisor-forward-cost');
+  consent.append(sharing, hint, ui(document, 'small', t.disclosure), cost, detail);
+  const permission = check(body, consent, authorized);
   permission.parentElement.classList.add('xtools-advisor-consent');
+  const actions = ui(document, 'div', '', 'xtools-advisor-actions');
+  if (data.clearDefault) actions.append(data.clearDefault);
+  let remember = false;
+  const destination = context.session && saveDestination(actions, data, t, host => {
+    remember = host;
+    refresh();
+  });
   const save = button(document, t.save, null, true);
   save.type = 'submit';
-  form.append(save);
-  const hostDefault = () => !context.session || remember.checked;
+  actions.append(save);
+  form.append(actions);
+  const hostDefault = () => !context.session || remember;
   const insertOnSave = () => !hostDefault() && data.canInsert && mode.value === 'smart' && settings.mode !== 'smart';
   function read() {
     return preferences({
@@ -216,6 +264,10 @@ export function renderForm(window, box, context, data, t, apply) {
   }
   function refresh() {
     fields.hidden = fields.disabled = !primary.select.value;
+    permission.parentElement.hidden = fields.hidden;
+    if (destination) destination.hidden = fields.hidden;
+    if (data.clearDefault) data.clearDefault.hidden = fields.hidden;
+    actions.hidden = fields.hidden && !settings.primary;
     const smart = mode.value === 'smart';
     for (const [index, option] of [...second.select.options].entries()) {
       if (index <= models.length) option.disabled = Boolean(option.value && option.value === primary.select.value);
@@ -234,6 +286,7 @@ export function renderForm(window, box, context, data, t, apply) {
     active.textContent = [second.select.value && t.two, !auto.parentElement.hidden && auto.checked && t.forwarding].filter(Boolean).join(' · ');
     const providers = new Map();
     const config = read();
+    cost.hidden = !config.forward;
     for (const recipient of [config.primary, config.second].filter(Boolean)) {
       const choice = choices.get(recipient.id);
       providers.set(recipient.provider, choice?.provider === recipient.provider ? choice.source : recipient.provider);
@@ -246,9 +299,9 @@ export function renderForm(window, box, context, data, t, apply) {
     if (checkedScope !== scope) checkedScope = existing && !withdrawn ? scope : undefined;
     permission.checked = Boolean(scope && checkedScope === scope && !missing);
     permission.required = !existing;
-    permission.disabled = missing;
+    permission.disabled = fields.disabled || missing;
     const revoking = existing && !permission.checked && !missing;
-    const promoting = remember?.checked && source === 'sessionOnly';
+    const promoting = remember && source === 'sessionOnly';
     const changed = JSON.stringify(config) !== JSON.stringify(settings);
     if (!config.primary) {
       save.disabled = !settings.primary;
@@ -256,10 +309,17 @@ export function renderForm(window, box, context, data, t, apply) {
     } else {
       save.disabled = missing || form.matches(':invalid') || !(changed || promoting || revoking || !existing && permission.checked);
       save.textContent = revoking ? (hostDefault() ? t.revokeHost : t.revokeSession) :
-        hostDefault() ? t.saveDefault : insertOnSave() ? t.saveInsert : t.saveSession;
+        hostDefault() ? t.saveDefault : insertOnSave() ? t.saveInsert : t.save;
     }
-    hint.textContent = missing ? t.changed : revoking ? t.revokeHint :
-      permission.checked ? (existing ? t.granted : t.approveOnSave) : data.revoked && !changed ? t.revoked : t.needsConsent;
+    const status = missing ? 'missingModel' : revoking ? 'revoking' :
+      permission.checked ? (existing ? 'granted' : 'approveOnSave') : data.revoked && !changed ? 'paused' : 'consentPending';
+    hint.dataset.state = status;
+    hint.textContent = t[status];
+    permission.parentElement.title = status === 'granted' ? t.withdraw : '';
+    if (status === 'granted') permission.setAttribute('aria-description', t.withdraw);
+    else permission.removeAttribute('aria-description');
+    detail.textContent = missing ? t.changed : revoking ? t.revokeHint : status === 'paused' ? t.revoked : '';
+    detail.hidden = !detail.textContent;
     return { config, revoking };
   }
   form.addEventListener('input', e => {
@@ -279,8 +339,8 @@ export function renderForm(window, box, context, data, t, apply) {
     const { config, revoking } = refresh();
     if (save.disabled) return;
     if (!config.primary) return apply(context.session ? null : undefined);
-    if (revoking) return apply(settings, remember?.checked, false, false);
-    if (permission.checked) apply(config, remember?.checked, insertOnSave(), true);
+    if (revoking) return apply(settings, remember, false, false);
+    if (permission.checked) apply(config, remember, insertOnSave(), true);
   };
   box.append(form);
   return primary.select;

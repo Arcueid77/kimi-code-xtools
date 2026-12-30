@@ -11,7 +11,7 @@ import { insertPlainText } from './editor-flow.mjs';
 
 export { advisorModelChoices };
 
-export function mountAdvisors(window, app, { scope, language, context, hostTarget, modelStore, patches, origin, portable, local, remote, schedule, onTracking }) {
+export function mountAdvisors(window, app, { scope, language, context, hostTarget, modelStore, nativeUi, patches, origin, portable, local, remote, schedule, onTracking }) {
   const doc = window.document;
   const settings = advisorSettings(window.localStorage, portable);
   const guides = createAdvisorInstructions({ storage: window.localStorage, legacyStorage: window.sessionStorage, key: settings.instructionsKey,
@@ -75,6 +75,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   let fromComposer = false;
   let formId = 0;
   const tr = () => copy[language()];
+  const sourceLabel = (profile, t) => profile.source === 'inherited' && !profile.hasDefault ? t.noDefault : t[profile.source];
   const waiting = () => bound?.settings.mode === 'smart' ? tr().waiting : tr().watching;
   const mainEditor = () => entry.closest('.composer')?.querySelector('.ProseMirror[contenteditable="true"]');
   const errorLabel = key => key === 'timeout' ? tr().timeoutError : tr()[key] ?? tr().unavailable;
@@ -249,12 +250,53 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     const options = profile.settings;
     const t = tr();
     const valid = () => current.valid() && seq === formId;
-    const apply = (...args) => { if (valid()) save(...args); };
+    const apply = (...args) => {
+      if (!valid() || content.querySelector('[data-confirm]')) return;
+      if (!target.session && args[0] === undefined && profile.hasDefault) return confirmClear();
+      save(...args);
+    };
     const source = ui(doc, 'div', '', 'xtools-advisor-source');
     source.dataset.source = profile.source;
-    const label = profile.source === 'inherited' && !profile.hasDefault ? t.inherited + ' · ' + t.noDefault : t[profile.source];
-    source.append(ui(doc, 'span', label));
+    const label = ui(doc, 'span', sourceLabel(profile, t));
+    if (target.session) label.prepend(glyph(doc, profile.source === 'inherited' ? 'link' : 'edit'));
+    source.append(label);
+    if (!target.session) source.append(ui(doc, 'small', t.defaults));
     if (profile.source === 'sessionOnly') source.append(button(doc, t.inherit, () => apply(undefined)));
+    const clear = button(doc, '', confirmClear);
+    clear.classList.add('xtools-advisor-clear');
+    clear.append(glyph(doc, 'trash'), ui(doc, 'span', t.clear));
+    clear.title = t.clear;
+    clear.setAttribute('aria-label', t.clear);
+    if (profile.hasDefault && target.session) source.append(clear);
+    function confirmClear() {
+      if (!valid() || !clear.isConnected) return;
+      const area = clear.parentElement;
+      const previous = doc.activeElement;
+      const message = ui(doc, 'p', t.clearHint);
+      message.setAttribute('role', 'alert');
+      const cancel = button(doc, t.keep, () => {
+        area.replaceChildren(...items);
+        area.removeAttribute('data-confirm');
+        area.onkeydown = null;
+        if (previous?.isConnected) previous.focus();
+      });
+      const confirm = button(doc, t.confirmClear, () => {
+        if (!valid()) return;
+        try { settings.write(target.defaults, undefined); sessions.sync(); detach(); schedule(); } catch { note = 'storage'; schedule(); }
+      });
+      confirm.classList.add('xtools-danger');
+      const items = [...area.children];
+      area.dataset.confirm = '';
+      // Keep the destructive action away from a double click on the clear icon.
+      area.replaceChildren(message, confirm, cancel);
+      area.onkeydown = event => {
+        if (event.key !== 'Escape' || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        cancel.click();
+      };
+      cancel.focus();
+    }
     loading?.abort();
     loading = new AbortController();
     const signal = loading.signal;
@@ -270,7 +312,8 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
           !models.some(m => m.id === recipient.id && m.provider === recipient.provider &&
             (!recipient.effort || m.efforts.includes(recipient.effort))));
         const canInsert = fromComposer && Boolean(mainEditor());
-        const model = renderForm(window, content, target, { ...profile, models, choices, canInsert }, t, apply);
+        const clearDefault = !target.session && profile.hasDefault ? clear : undefined;
+        const model = renderForm(window, content, target, { ...profile, models, choices, canInsert, nativeUi, signal, clearDefault }, t, apply);
         schedule();
         if (doc.activeElement === dismiss || doc.activeElement === dialog) model.focus({ preventScroll: true });
       } else content.append(ui(doc, 'p', t.catalog));
@@ -278,15 +321,12 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       if (!valid()) return;
       content.replaceChildren(source, ui(doc, 'p', errorLabel(error?.reviewCode)), button(doc, t.retry, configure));
     }
+    if (profile.hasDefault && !target.session && !content.querySelector('form')) source.append(clear);
     const foot = ui(doc, 'div', '', 'xtools-workflow-actions');
     if (options.primary && (current.unavailable || !content.querySelector('form'))) {
       if (profile.authorized) foot.append(button(doc, target.session ? t.revokeSession : t.revokeHost, () => apply(options)));
       if (target.session) foot.append(button(doc, t.disable, () => apply(null)));
     }
-    if (profile.hasDefault) foot.append(button(doc, t.clear, () => {
-      if (!valid()) return;
-      try { settings.write(target.defaults, undefined); sessions.sync(); detach(); schedule(); } catch { note = 'storage'; schedule(); }
-    }));
     if (foot.childElementCount) content.append(foot);
   }
   function insert() {
@@ -326,8 +366,10 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     note = undefined;
     panel = next;
     fromComposer = anchor;
+    surface.lang = locale;
     surface.dataset.panel = panel;
-    title.textContent = t.title;
+    surface.toggleAttribute('data-defaults', !target.session);
+    title.textContent = panel === 'config' ? t.settingsTitle : t.title;
     dismiss.setAttribute('aria-label', t.close);
     dismiss.title = t.close;
     meta.textContent = target.name || t.local;
@@ -335,7 +377,11 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     header.replaceChildren(badge, title, meta, actions, dismiss);
     actions.replaceChildren();
     if (values.primary && target.session) {
-      actions.append(button(doc, panel === 'config' ? t.history : t.config, () => show(panel === 'config' ? 'results' : 'config')));
+      const switchView = button(doc, '', () => show(panel === 'config' ? 'results' : 'config'));
+      switchView.title = panel === 'config' ? t.history : t.config;
+      switchView.setAttribute('aria-label', switchView.title);
+      switchView.append(glyph(doc, panel === 'config' ? 'history' : 'adjust'), ui(doc, 'span', switchView.title));
+      actions.append(switchView);
     }
     content.replaceChildren();
     if (panel === 'config') void configure();
@@ -482,7 +528,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       if (slot.nextElementSibling !== entry) slot.after(entry);
     } else if (slot.previousElementSibling !== entry) slot.before(entry);
     const state = advisorState();
-    const status = [bound && t[bound.profile.source], bound?.profile.settings.primary?.id, config?.mode === 'smart' && t.smart, stateLabel(state, t)];
+    const status = [bound && sourceLabel(bound.profile, t), bound?.profile.settings.primary?.id, config?.mode === 'smart' && t.smart, stateLabel(state, t)];
     entry.disabled = !bound;
     entry.title = [t.title, ...(bound ? status : [t.host]), engine?.pending ? t.handoff :
       engine?.watching && state === 'active' && waiting()].filter(Boolean).join(' · ');
