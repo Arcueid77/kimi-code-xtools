@@ -1564,12 +1564,23 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         await manager.update(settings);
       }
       // A background reload can leave the first animation frame suspended.
-      // Use the existing settings tick to attach the picker once the toolbar exists.
-      if (scheduler.scheduled && advisors && !advisors.pickerReady) scheduler.render('advisor');
+      // Attach missing controls on the existing settings tick without flushing the entire frame.
+      if (scheduler.scheduled) {
+        if (advisors && !advisors.pickerReady) scheduler.render('advisor');
+        if (manager.active('chat.parallel') && !app.querySelector('.composer .xtools-parallel-trigger')) {
+          scheduler.render('parallel');
+        }
+      }
       const diagnostics = { revision: boot.revision, desktopVersion: boot.desktopVersion, bundle: boot.bundle,
         bundleHash: boot.bundleHash, features: manager.describe(), hookConflicts: patches.conflicts() };
       const advisor = diagnostics.features['chat.advisor'];
       if (advisors && advisor?.state === 'running') advisor.evidence = advisors.pickerEvidence;
+      const parallel = diagnostics.features['chat.parallel'];
+      if (parallel?.state === 'running') {
+        const entry = app.querySelector('.composer .xtools-parallel-trigger');
+        parallel.evidence = entry ? (entry.getClientRects().length ? 'parallel-trigger-visible' : 'parallel-trigger-hidden')
+          : app.querySelector('.composer .toolbar-right') ? 'awaiting-project' : 'awaiting-composer';
+      }
       const current = JSON.stringify(diagnostics);
       if (current !== lastReport) {
         await control.report(diagnostics);

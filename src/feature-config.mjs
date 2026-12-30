@@ -23,8 +23,8 @@ export const featureDefinitions = [
     description: ['在「导入会话 → 来源」选择「已隐藏或孤立的本地会话」后才只读查找记录。预览会遮盖疑似密钥，仅交接为本地草稿。', 'Select “Hidden or orphaned local sessions” under Import sessions → Source for a read-only scan. Preview redacted content and hand it off as a local draft only.'] },
   { id: 'chat.project-handoff', title: ['复制对话到其他项目', 'Copy conversations to another project'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.prompt-snippets', title: ['提示词片段', 'Prompt snippets'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
-  { id: 'chat.parallel', title: ['并行实现', 'Parallel'], risk: 'high', restartPolicy: 'hot', dependencies: [], optIn: true, added: true,
-    description: ['在本机或远控项目中并行实现、验证并匿名评审。远端可导出补丁或交接为草稿。会额外使用模型额度和磁盘。', 'Run parallel implementations, checks and a blind review in a local or Remote Control project. Export remote patches or hand them off as drafts. Uses extra quota and disk space.'] },
+  { id: 'chat.parallel', title: ['并行实现', 'Parallel'], risk: 'high', restartPolicy: 'hot', dependencies: [], added: true,
+    description: ['在本机或远控项目的输入框里，模型左侧显示「并行 ×2」。只有确认启动任务后，才会并行执行并匿名评审，额外消耗模型额度和磁盘空间。', 'Show Parallel ×2 to the left of the model picker in local and Remote Control projects. Only a confirmed run starts independent implementations and a blind review, using extra quota and disk space.'] },
   { id: 'chat.advisor', title: ['执行模型与顾问', 'Execution model and advisors'], risk: 'high', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.draft-files', title: ['草稿浏览文件', 'Browse files before sending'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true,
@@ -89,7 +89,7 @@ export function featurePreset(profile = 'standard', { terminalInstalled = false,
       if (id === 'chat.reading-width') return [id, 'off'];
       if (id === 'remote.terminal') return [id, terminalInstalled ? 'auto' : 'off'];
       if (id === 'metrics.generation' && metricsHidden) return [id, 'off'];
-      return [id, id === 'chat.standalone' || id === 'chat.advisor' ? 'on' : 'auto'];
+      return [id, ['chat.standalone', 'chat.advisor', 'chat.parallel'].includes(id) ? 'on' : 'auto'];
     })),
   };
 }

@@ -109,7 +109,7 @@
   left: 50%;
   transform: translateX(-50%);
   bottom: calc(100% + 6px);
-  z-index: var(--z-popover, 30);
+  z-index: var(--z-tooltip, calc(var(--z-sticky, 100) + 1));
   box-sizing: border-box;
   text-align: start;
   width: max-content;
