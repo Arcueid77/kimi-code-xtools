@@ -1233,7 +1233,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         return patches.available('fetch') ? storeProbe('kimi.sessions', [], 'kap-side-chat') : networkProbe('fetch');
       },
       start({ scope }) {
-        const panel = mountAdvisors(window, app, { scope, language, context: advisorContext, hostTarget: advisorTarget,
+        const panel = mountAdvisors(window, app, { scope, language, nativeUi, context: advisorContext, hostTarget: advisorTarget,
           modelStore: () => store('kimi.models'),
           onTracking: enabled => enabled ? observeLocalMetrics() : releaseLocalMetrics(),
           patches, origin: () => kapOrigin(window), portable: boot.portable, local: kap, remote: remote.requestAdvisor, schedule: () => scheduler.request('advisor') });

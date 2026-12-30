@@ -735,6 +735,7 @@ async function exercise(manifest, boot) {
       ? { session, host, key: session || host || 'local', defaults: host || 'local', version: boot.desktopVersion } : undefined;
     const advisors = mountAdvisors(window, app, {
       scope, patches: createPatchManager(transport), language: () => document.documentElement.lang,
+      nativeUi: { replace: (...args) => advisorSession === 'legacy-settings' ? null : runtime.nativeUi.replace(...args) },
       modelStore: () => ({ providers: [{ id: 'alpha', displayName: 'Studio A' }] }),
       onTracking: enabled => tracking.push(enabled),
       hostTarget, context: () => hostTarget(advisorSession === remoteChat ? hostId : undefined, advisorSession),
@@ -771,6 +772,16 @@ async function exercise(manifest, boot) {
         throw new Error('Missing or clipped advisor provider after selection');
       }
     }
+    function checkFirstSelection(form, language) {
+      const cost = form.querySelector('.xtools-advisor-forward-cost');
+      const auto = form.querySelector('details input[type="checkbox"]');
+      const consent = form.querySelector('.xtools-advisor-consent input');
+      if (!form.querySelector('option[value="smart"]:checked') || !auto.checked ||
+          !cost.getClientRects().length || !cost.textContent.includes(language === 'zh' ? '付费' : 'billable') ||
+          !consent.required || consent.checked || !form.querySelector('[type="submit"]').disabled) {
+        throw new Error('Missing on-demand defaults, cost disclosure or explicit consent in ' + language);
+      }
+    }
     function checkOnDemand(form, language) {
       chooseAdvisorOption(form, 'smart');
       const hint = form.querySelector('.xtools-advisor-hint');
@@ -797,6 +808,7 @@ async function exercise(manifest, boot) {
       }
       chooseAdvisorOption(form, 'long');
       checkProvider(model, 'Studio A');
+      checkFirstSelection(form, language);
       if (!model.title.includes('alpha') || !form.querySelector('.xtools-advisor-consent').textContent.includes('Studio A')) {
         throw new Error('Advisor provider display name and ID do not match');
       }
@@ -818,8 +830,15 @@ async function exercise(manifest, boot) {
         config.querySelectorAll('label.xtools-advisor-row').length !== 2 ||
         new Set([...picker.options].map(o => o.text)).size !== picker.options.length ||
         advanced.open || !advanced.querySelector('option[value="high"]') ||
-        config.querySelectorAll('select:not(details select)').length !== 2 ||
-        !config.querySelector('option[value="manual"]').selected) throw new Error('Complex or ambiguous advisor defaults');
+        config.querySelectorAll('select:not(details select)').length !== 2) throw new Error('Complex or ambiguous advisor defaults');
+    checkFirstSelection(config, 'en');
+    const autoSend = advanced.querySelector('input[type="checkbox"]');
+    permission.click();
+    autoSend.click();
+    if (permission.checked || !config.querySelector('.xtools-advisor-forward-cost').hidden ||
+        !config.querySelector('[type="submit"]').disabled || advisors.tracking) {
+      throw new Error('Disabling automatic feedback must update the warning and invalidate pending approval');
+    }
     checkOnDemand(config, 'en');
     choose('steps');
     const every = advanced.querySelector('input[min="2"][max="100"]');
@@ -898,6 +917,8 @@ async function exercise(manifest, boot) {
     await tick();
     const onDemand = document.querySelector('.xtools-advisor-dialog[open] form');
     checkProvider(onDemand.querySelector('select'), 'Kimi Code');
+    if (onDemand.querySelector('details input[type="checkbox"]').checked ||
+        !onDemand.querySelector('option[value="finish"]:checked')) throw new Error('Changed an existing advisor preference');
     checkOnDemand(onDemand, 'en');
     const beforeInsert = kapCalls;
     onDemand.querySelector('.xtools-advisor-consent input').click();
@@ -932,8 +953,11 @@ async function exercise(manifest, boot) {
     await tick();
     const defaults = document.querySelector('.xtools-advisor-dialog[open] form');
     chooseAdvisorOption(defaults, 'review');
+    if (defaults.querySelector('details input[type="checkbox"]').checked ||
+        !defaults.querySelector('option[value="manual"]:checked')) throw new Error('Replaced a saved opt-out with first-run defaults');
     checkOnDemand(defaults, 'en');
-    const remember = defaults.querySelector('fieldset > .xtools-advisor-check:not(.xtools-advisor-consent) input');
+    const destinationButtons = form => form.querySelectorAll('.xtools-advisor-destination button');
+    const [, remember] = destinationButtons(defaults);
     remember.click();
     if (defaults.querySelector('[type="submit"]').textContent !== 'Save as host default' ||
         !defaults.querySelector('.xtools-advisor-hint').textContent.includes('compaction')) throw new Error('Missing host guide opt-in');
@@ -1224,12 +1248,17 @@ async function exercise(manifest, boot) {
       }
       const save = form.querySelector('button[type="submit"]');
       const permission = form.querySelector('.xtools-advisor-consent input');
-      const remember = form.querySelector('.xtools-advisor-remember input');
-      if (remember.checked || !save.disabled) throw new Error('Pristine form can overwrite settings');
+      const [chatOnly, remember] = destinationButtons(form);
+      const selected = el => el?.matches('[aria-selected="true"],[aria-pressed="true"]');
+      if (!selected(chatOnly) || selected(remember) || !save.disabled ||
+          !!form.querySelector('.xtools-advisor-destination .ui-seg') !==
+            (advisorSession !== 'legacy-settings' && runtime.nativeUi.has('SegmentedControl'))) {
+        throw new Error('Pristine form can overwrite settings or lost its destination control');
+      }
       const advanced = form.querySelector('details');
       advanced.open = true;
       if (dialog.scrollWidth > dialog.clientWidth + 1) throw new Error('Narrow advisor configuration overflow');
-      return { form, source, save, permission, remember, forward: advanced.querySelector('input[type="checkbox"]'),
+      return { form, source, save, permission, remember, chatOnly, forward: advanced.querySelector('input[type="checkbox"]'),
         timeout: advanced.querySelector('input[max="300"]') };
     }
     const setNumber = (input, value) => {
@@ -1240,9 +1269,34 @@ async function exercise(manifest, boot) {
     await refreshPrefs();
     for (const lang of ['zh', 'en']) {
       document.documentElement.lang = lang;
+      document.documentElement.dataset.colorScheme = lang === 'zh' ? 'dark' : 'light';
       const session = 'settings-' + lang;
       await resume(session);
       checkState('configured', true);
+      trigger.click();
+      const sidebar = dock();
+      sidebar.querySelector('header .xtools-workflow-actions button').click();
+      await tick();
+      const source = sidebar.querySelector('.xtools-advisor-source');
+      const clear = source.querySelector('.xtools-advisor-clear');
+      const scopeRow = sidebar.querySelector('.xtools-advisor-actions');
+      if (!clear?.getAttribute('aria-label') || sidebar.querySelector('.xtools-advisor-grant')?.dataset.state !== 'granted' ||
+          !scopeRow.contains(sidebar.querySelector('button[type="submit"]'))) throw new Error('Missing advisor settings actions');
+      for (const width of [681, 320, 280]) {
+        sidebar.parentElement.style.width = width + 'px';
+        for (const advanced of [false, true]) {
+          sidebar.querySelector('details').open = advanced;
+          if (sidebar.scrollWidth > sidebar.clientWidth + 1 || scopeRow.scrollWidth > scopeRow.clientWidth + 1) {
+            throw new Error('Advisor sidebar overflow at ' + width + 'px in ' + lang);
+          }
+        }
+      }
+      clear.click();
+      if (!source.hasAttribute('data-confirm') || !prefs.read('local').primary) throw new Error('Cleared default without confirmation');
+      source.querySelector('button').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      if (dock() !== sidebar || !source.contains(clear) || !prefs.read('local').primary) throw new Error('Cannot cancel clearing defaults');
+      sidebar.querySelector('header .xtools-icon-button').click();
+      if (dock() || controls.panelVisible.value || scopeRow.querySelector('.ui-seg')) throw new Error('Leaked advisor settings');
       const inherited = await openSettings('inherited');
       const { form, permission, remember, forward, timeout, save } = inherited;
       if (!permission.checked || !forward.checked || timeout.value !== '55' ||
@@ -1268,7 +1322,7 @@ async function exercise(manifest, boot) {
       permission.click();
       remember.click();
       if (permission.checked) throw new Error('A new chat grant expanded to host scope');
-      remember.click();
+      inherited.chatOnly.click();
       second.value = 'b';
       second.dispatchEvent(new Event('change', { bubbles: true }));
       setNumber(timeout, 42);
@@ -1289,7 +1343,9 @@ async function exercise(manifest, boot) {
       const changed = await openSettings('inherited');
       if (changed.timeout.value !== '55' || !changed.permission.checked) throw new Error('Default update did not propagate');
       changed.permission.click();
-      if (changed.save.disabled) throw new Error('Missing permission revocation');
+      if (changed.save.disabled || changed.form.querySelector('.xtools-advisor-grant').dataset.state !== 'revoking') {
+        throw new Error('Missing permission revocation');
+      }
       changed.form.requestSubmit();
       await tick();
       checkState('revoked');
@@ -1301,6 +1357,50 @@ async function exercise(manifest, boot) {
       await tick();
       checkState('configured', true);
       if (prefs.resolve(session, 'local').source !== 'inherited') throw new Error('Could not restore host defaults');
+
+      // New chat opens an anchored host editor, not the current-chat sidebar.
+      landing();
+      trigger.click();
+      await tick();
+      const popup = document.querySelector('dialog.xtools-advisor-dialog[data-defaults][open]');
+      const body = popup.querySelector('.xtools-advisor-scroll');
+      const footer = popup.querySelector('.xtools-advisor-actions');
+      const submit = footer.querySelector('[type="submit"]');
+      const reset = footer.querySelector('.xtools-advisor-clear');
+      if (popup.querySelector('.xtools-advisor-destination') || !popup.querySelector('[data-source="hostDefault"] small') ||
+          !submit.disabled || !reset?.getAttribute('aria-label') || !body.querySelector('.xtools-advisor-consent input').checked) {
+        throw new Error('Incorrect host settings in the new-chat popover');
+      }
+      popup.style.width = lang === 'zh' ? '416px' : '300px';
+      window.dispatchEvent(new Event('resize'));
+      body.querySelector('details').open = true;
+      const edge = popup.getBoundingClientRect();
+      const button = trigger.getBoundingClientRect();
+      if (edge.left < 0 || edge.right > innerWidth + 1 || edge.top < 0 || edge.bottom > innerHeight + 1 ||
+          (button.top >= 300 && (popup.dataset.side !== 'above' || Math.abs(edge.bottom - button.top + 8) > 1))) {
+        throw new Error('New-chat advisor popover lost its anchor in ' + lang);
+      }
+      const top = footer.getBoundingClientRect().top;
+      body.scrollTop = body.scrollHeight;
+      if (!body.scrollTop || body.clientHeight < 60 || footer.getBoundingClientRect().top !== top ||
+          body.getBoundingClientRect().bottom > top + 1 || footer.getBoundingClientRect().bottom > edge.bottom + 1 ||
+          [popup, body, footer].some(el => el.scrollWidth > el.clientWidth + 1)) {
+        throw new Error('Unreachable advisor fields or actions in ' + lang);
+      }
+      setNumber(body.querySelector('input[max="300"]'), 42);
+      reset.click();
+      if (!footer.querySelector('[role="alert"]') || !footer.querySelector('.xtools-danger') || !prefs.read('local').primary) {
+        throw new Error('Missing host reset confirmation');
+      }
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      if (!footer.contains(submit) || submit.disabled || prefs.read('local').timeout !== 55) throw new Error('Lost pending edit on cancel');
+      submit.click();
+      await tick();
+      if (popup.open || prefs.read(session, 'local').timeout !== 42 || prefs.resolve(session, 'local').source !== 'inherited') {
+        throw new Error('New-chat settings did not update the host default');
+      }
+      prefs.write('local', preset, undefined, true);
+      await refreshPrefs();
     }
     const entries = JSON.parse(localStorage.getItem(prefs.key));
     entries.push({ key: 'legacy-settings', settings: preset });
@@ -1314,8 +1414,30 @@ async function exercise(manifest, boot) {
     legacy.form.requestSubmit();
     await tick();
     checkState('configured', true);
-    if (!(await openSettings('sessionOnly')).permission.checked || closed !== 2 || submissions.length !== sentBefore + 1) {
+    const saved = await openSettings('sessionOnly');
+    if (!saved.permission.checked || closed !== 2 || submissions.length !== sentBefore + 1) {
       throw new Error('Consent not persisted or unexpected review on settings change');
+    }
+    saved.source.querySelector('.xtools-advisor-clear').click();
+    saved.source.querySelector('.xtools-danger').click();
+    await tick();
+    if (prefs.read('local').primary || !prefs.read('legacy-settings').primary) throw new Error('Clear affected the wrong settings');
+    landing();
+    trigger.click();
+    await tick();
+    const fresh = document.querySelector('dialog[data-defaults][open] form');
+    chooseAdvisorOption(fresh, 'review');
+    checkFirstSelection(fresh, 'en');
+    const beforeSave = kapCalls;
+    fresh.requestSubmit();
+    if (prefs.read('local').primary || !fresh.isConnected) throw new Error('Saved a fresh host without approval');
+    fresh.querySelector('.xtools-advisor-consent input').click();
+    fresh.requestSubmit();
+    await tick();
+    const inherited = prefs.read('unconfigured', 'local');
+    if (inherited.mode !== 'smart' || !inherited.forward || !inherited.autoInstructions ||
+        prefs.read('legacy-settings', 'local').mode !== 'steps' || kapCalls !== beforeSave || submissions.length !== sentBefore + 1) {
+      throw new Error('New host defaults failed to persist, overwrote an override or triggered a request');
     }
     await scope.dispose();
     if (document.querySelector('.xtools-advisor-trigger, .xtools-advisor-dialog, .xtools-advisor-strip, .xtools-advisor-toggle, [data-xtools-advisor]') ||

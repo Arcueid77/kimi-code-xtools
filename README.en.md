@@ -111,7 +111,7 @@ When you create a chat without a project, Kimi Code Desktop registers `.kimi-cod
 | Undo and paste | The native **Undo message** action removes that message and all later messages, then restores the text to the composer. Handle file changes separately. Enable paste tools in **Features** to strip formatting or turn long text into a TXT attachment. |
 | On-demand history images | Read the text first. Up to four project images load as they scroll into view. For five or more, select an image or **Load all**. Retry failed images or click a loaded image to see the original. |
 
-The picker defaults to **No advisor**, and your first selection starts in **Manual only** mode. You can also request reviews when the model asks, at set intervals, or when a task completes. Each consultation shares context and uses extra tokens, and automatic feedback requires separate opt-in. Reviews stay attached to their original chat when you switch away.
+The picker starts at **No advisor**. The first time you choose a model, **When the model asks** and **Auto-send** are preselected. They take effect only after you approve sharing and save. Reviews share chat context and use extra tokens. Sending advice back automatically may start another billable turn. You can turn it off in **Advanced settings** or choose **Manual only**. Existing settings stay unchanged.
 
 ### Speed, requests, and quota
 

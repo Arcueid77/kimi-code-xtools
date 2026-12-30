@@ -61,7 +61,7 @@ export function advisorSettings(storage, portable) {
     const scope = sharingScope(entry?.key, settings);
     const authorized = Boolean(scope && entry.grant === scope);
     return {
-      source, settings, authorized, hasDefault: Boolean(fallback?.settings?.primary),
+      source, settings, authorized, firstSetup: !entry, hasDefault: Boolean(fallback?.settings?.primary),
       revoked: Boolean(scope && entry.grant === null),
       effective: authorized ? settings : preferences(),
     };

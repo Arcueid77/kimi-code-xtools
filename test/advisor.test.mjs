@@ -85,6 +85,30 @@ test('no advisor means no second model, automatic reviews or forwarding, includi
   }
 });
 
+test('only a missing advisor profile is a first setup and suggestions never authorize a model', () => {
+  let raw;
+  const store = advisorSettings({ getItem: () => raw, setItem: (_, value) => { raw = value; } });
+  const profile = () => store.resolve('chat', 'host');
+  assert.equal(profile().firstSetup, true);
+  assert.equal(store.resolve('host').firstSetup, true);
+  assert.equal(profile().effective.mode, 'manual');
+  assert.equal(profile().effective.forward, false);
+  assert.equal(raw, undefined);
+  raw = JSON.stringify([{ key: 'host', settings: { primary: model } }]);
+  assert.equal(profile().firstSetup, false);
+  assert.equal(profile().settings.mode, 'manual');
+  assert.equal(profile().settings.forward, false);
+  assert.equal(profile().authorized, false);
+  store.write('host', { primary: model, mode: 'smart', forward: false }, undefined, true);
+  assert.equal(profile().firstSetup, false);
+  assert.equal(profile().effective.forward, false);
+  store.write('chat', null);
+  store.write('host', undefined);
+  assert.equal(profile().firstSetup, false);
+  assert.equal(profile().effective.primary, undefined);
+  assert.equal(store.resolve('other', 'host').firstSetup, true);
+});
+
 test('advisor preferences are scoped, respect opt-outs and never persist chat content', () => {
   const db = new Map();
   const storage = { getItem: k => db.get(k), setItem: (k, v) => db.set(k, v) };
