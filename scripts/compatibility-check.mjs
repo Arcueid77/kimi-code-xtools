@@ -202,6 +202,19 @@ async function summary(content) {
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, content + '\n');
 }
 
+// A browser pass is evidence for review, never an approval. Keep it separate
+// from the static contract so a failed probe is retried on the next run.
+export async function preflightRenderer(cache, key, feed, check) {
+  if (feed.name !== 'canary' || feed.support !== 'unverified') return;
+  const id = createHash('sha256').update(key).update(feed.contract.hash).digest('hex');
+  const file = join(cache, 'preflight-' + id + '.json');
+  const prior = await readFile(file, 'utf8').then(JSON.parse).catch(() => null);
+  if (prior?.id === id && prior.passed === true) return { passed: true, cached: true };
+  await check();
+  await writeFile(file, JSON.stringify({ id, passed: true }));
+  return { passed: true, cached: false };
+}
+
 async function monitor(rows) {
   const cache = process.env.XTOOLS_COMPAT_CACHE || join(tmpdir(), 'xtools-contracts');
   await mkdir(cache, { recursive: true });
@@ -232,7 +245,9 @@ async function monitor(rows) {
       const key = createHash('sha256').update(file.digest + revision).digest('hex');
       const path = join(cache, key + '.json');
       const hit = await readFile(path, 'utf8').catch(() => null);
-      const row = hit ? JSON.parse(hit) : await inspectInstaller(await installerBytes(file.path, file.size), file);
+      let bytes;
+      const installer = () => bytes ??= installerBytes(file.path, file.size);
+      const row = hit ? JSON.parse(hit) : await inspectInstaller(await installer(), file);
       assert.equal(row.version, feed.version);
       if (!hit) await writeFile(path, JSON.stringify(row));
       feed.contract = row;
@@ -248,7 +263,16 @@ async function monitor(rows) {
       if (name === 'latest' && desktopSupport({ desktopVersion: row.version, bundleHash: row.hash }) !== 'matched') {
         throw new Error('New stable renderer. Review before allowing automatic installation.');
       }
-      if (name === 'canary' && !approved(row)) console.warn('::warning::New Canary renderer. Review the contract report.');
+      if (name === 'canary' && !approved(row)) {
+        console.warn('::warning::New Canary renderer. Review the contract report.');
+        const probes = process.env.XTOOLS_PROBE_REVISION || await readFile(new URL('./compatibility-browser.mjs', import.meta.url));
+        const probeKey = createHash('sha256').update(key).update(probes).digest('hex');
+        feed.browser = await preflightRenderer(cache, probeKey, feed, async () => {
+          feed.browser = { passed: false };
+          await inspectInstaller(await installer(), { ...file, hash: row.hash, version: row.version }, true);
+        });
+        if (feed.browser?.passed) await summary('Isolated Canary browser checks passed. Manual review is still required.');
+      }
     } catch (error) {
       const feed = report.find(f => f.name === name);
       if (feed) feed.problem = error.message.split('\n')[0];

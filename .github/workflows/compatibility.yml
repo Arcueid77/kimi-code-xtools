@@ -41,6 +41,7 @@ jobs:
       - run: npm run compat:monitor
         env:
           XTOOLS_COMPAT_REPORT: ${{ runner.temp }}/desktop-contracts.json
+          XTOOLS_PROBE_REVISION: ${{ hashFiles('src/**', 'scripts/*.mjs', 'package-lock.json') }}
       - uses: actions/cache/save@v4
         if: always() && steps.before.outputs.hash != hashFiles('.desktop-contracts/*.json')
         with:

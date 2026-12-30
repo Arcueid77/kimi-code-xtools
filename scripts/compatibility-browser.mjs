@@ -243,10 +243,14 @@ async function exercise(manifest, boot) {
     const projects = nativePanel.mount(list);
     let added;
     let located;
+    const browsed = [];
     const adapter = {
       describe: () => ({ devices, snapshots: new Map(), inventory: { account: 'account' } }),
       projectBrowser: (host) => ({
-        browse: async (path = '/home') => ({ path, entries: path === '/home' ? [{ name: 'Demo', path: '/home/Demo' }] : [] }),
+        async browse(path = '/home') {
+          browsed.push([host, path]);
+          return { path, entries: path === '/home' ? [{ name: 'Demo', path: '/home/Demo' }] : [] };
+        },
         async add(path) { added = [host, path]; return remote.id; },
       }),
     };
@@ -303,6 +307,17 @@ async function exercise(manifest, boot) {
       dialog.querySelector('.xtools-rc-folders button').click();
       await tick();
       if (dialog.querySelector('input').value !== '/home/Demo') throw new Error('Remote directory navigation failed');
+      if (lang === 'zh') {
+        const field = dialog.querySelector('input');
+        const count = browsed.length;
+        field.value = '/home';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        await tick();
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await tick();
+        if (browsed.length !== count + 1 || browsed[count][0] !== hostId || browsed[count][1] !== '/home' ||
+            !dialog.querySelector('.xtools-rc-folders button')) throw new Error('Native path input did not browse once on Enter');
+      }
       dialog.querySelector(lang === 'zh' ? 'footer button:first-child' : 'footer button:last-child').click();
       await tick();
       if (dialog.isConnected || (lang === 'zh' && added)) throw new Error('Remote picker did not close cleanly');
@@ -515,7 +530,8 @@ async function exercise(manifest, boot) {
         },
       });
       const defaults = featurePreset();
-      for (const id in defaults.features) if (id !== 'chat.parallel') defaults.features[id] = 'off';
+      if (defaults.features['chat.parallel'] !== 'off') throw new Error('Parallel must require opt-in');
+      for (const id in defaults.features) defaults.features[id] = id === 'chat.parallel' ? 'on' : 'off';
       const resumed = createFeatureRuntime(background, app, { ...boot, nativeUi: manifest }, defaults);
       await resumed.nativeUi.load();
       let evidence, requests = 0;

@@ -8,9 +8,9 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { startControlHost } from '../scripts/control-host.mjs';
-import { createDesktopStartup } from '../scripts/desktop-startup.mjs';
+import { createDesktopStartup, repairShortcut } from '../scripts/desktop-startup.mjs';
 import { setSafeMode } from '../scripts/feature-settings.mjs';
-import { offlineCachePath } from '../scripts/repair-state.mjs';
+import { cacheSource, offlineCachePath } from '../scripts/repair-state.mjs';
 import { windowsPowerShell } from '../scripts/runtime-platform.mjs';
 import { writeJson } from '../scripts/update-state.mjs';
 import { canaryBuild } from '../src/compatibility.mjs';
@@ -66,6 +66,46 @@ test('unsupported systems leave startup untouched', async (t) => {
     assert.deepEqual(await startup.status(), { state: 'unsupported' });
     assert.deepEqual(await startup.setEnabled(true), { state: 'unsupported' });
   }
+});
+
+test('Windows Start menu repair shortcut survives a replaced renderer and respects unrelated links', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { root, stateDir, renderer } = await fixture(t);
+  const folder = join(root, 'isolated Programs');
+  const shell = (script, { env }) => {
+    const location = "[Environment]::GetFolderPath('Programs', 'DoNotVerify')";
+    assert.ok(script.includes(location));
+    if (env.XTOOLS_LOGIN_ACTION === 'enable') {
+      assert.equal(env.XTOOLS_LOGIN_TARGET, process.execPath);
+      assert.ok(env.XTOOLS_LOGIN_ARGUMENTS.includes(cacheSource(stateDir, cache.id)));
+      assert.ok(env.XTOOLS_LOGIN_ARGUMENTS.includes('repair-manual'));
+      assert.equal(env.XTOOLS_LOGIN_ARGUMENTS.includes(renderer), false);
+    }
+    return windowsPowerShell(script.replace(location, '$env:XTOOLS_FIXTURE_PROGRAMS'),
+      { env: { ...env, XTOOLS_FIXTURE_PROGRAMS: folder } });
+  };
+  const cache = { id: 'a'.repeat(16), app: renderer };
+  const install = async () => {
+    const directory = join(cacheSource(stateDir, cache.id), 'scripts');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'release-updater.mjs'), '// fixture');
+    assert.equal((await repairShortcut(stateDir, cache, { shell })).state, 'on');
+  };
+  await install();
+  await writeFile(join(renderer, 'index.html'), '');
+  cache.id = 'b'.repeat(16);
+  await install();
+  const entries = await readdir(folder);
+  assert.equal(entries.length, 1);
+  assert.match(entries[0], canaryBuild ? /XTools Canary\.lnk$/ : /XTools\.lnk$/);
+  assert.equal((await repairShortcut(stateDir, null, { shell })).state, 'off');
+  assert.deepEqual(await readdir(folder), []);
+  const path = join(folder, entries[0]);
+  await writeFile(path, 'unrelated');
+  assert.equal((await repairShortcut(stateDir, cache, { shell })).state, 'conflict');
+  assert.equal((await repairShortcut(stateDir, null, { shell })).state, 'conflict');
+  assert.equal(await readFile(path, 'utf8'), 'unrelated');
 });
 
 test('Windows startup creates and verifies one owned shortcut for the installed app or portable launcher', {

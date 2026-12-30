@@ -4,7 +4,7 @@
 
 **Kimi Code Desktop 的开源增强工具箱。** 在历史会话里找回上周跑过的命令，把本机 CLI 会话导入桌面，或请另一个模型在右侧栏审阅代码。用多台电脑时，还能在同一窗口继续远端对话并处理审批。
 
-**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.2) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
+**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.6) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
 
 | Windows x64 | 选择安装包 | 怎么打开 |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ macOS 和 Linux 提供 x64、arm64 启动器开发包。[平台支持](docs/supp
 
 | 功能 | 使用方式 |
 | --- | --- |
-| [并行实现](docs/feature-management.md#并行实现) | 输入任务，点模型左侧的 **并行 ×2**。确认后，2–4 个候选独立实现并接受匿名评审。本机可按需复制，自动识别项目脚本，没有测试也能做静态评审。查看最终 Diff 后再应用。远控项目支持下载补丁或交接草稿，无需远端安装 XTools。仅用于可信项目，会消耗额外额度。 |
+| [并行实现](docs/feature-management.md#并行实现) | 默认关闭。在 **XTools → 功能** 开启后，输入任务，点模型左侧的 **并行 ×2**。确认后，2–4 个候选独立实现并接受匿名评审。本机可按需复制，自动识别项目脚本，没有测试也能做静态评审。查看最终 Diff 后再应用。远控项目支持下载补丁或交接草稿，无需远端安装 XTools。仅用于可信项目，会消耗额外额度。 |
 | [执行模型与顾问](docs/feature-management.md#执行模型与顾问) | 点模型选择器旁的 **顾问**，选择模型并确认共享范围。点 **立即咨询**，在右侧栏查看问题、答复、用量和转交内容。关闭侧栏不会中断咨询。 |
 | 提示词片段 | 在输入框的 **提示词** 中搜索并插入常用短文本。可在导出设置时排除片段。导入设置时默认保留本机片段，勾选替换才会覆盖。 |
 | 文件和 Diff 查找 | 点回复中的文件名和行号打开预览。按 **Ctrl+F / Command+F** 查找，用 **Enter / Shift+Enter** 前后跳转。Git Diff 和会话变更均可搜索新增行、删除行和上下文。 |
@@ -209,7 +209,7 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 
 ### 功能管理与安全模式
 
-**客户端兼容性**　Windows 安装版按 Kimi Code 的版本和前端文件摘要判断是否自动安装。已核对 1.6.1、1.7.0、1.7.1、1.7.2、1.8.0 和 1.8.1 的指定构建。Canary 单独按构建审核。其他构建默认只提示。打开 **XTools → 功能** 查看各项探测结果。符合回退条件时，**设置 → 版本与维护** 提供上一版入口。[查看兼容矩阵](docs/compatibility.md)
+**客户端兼容性**　Windows 安装版按 Kimi Code 的版本和前端文件摘要判断是否自动安装。已核对 1.6.1、1.7.0、1.7.1、1.7.2、1.8.0、1.8.1 和 1.9.0 的指定构建。Canary 单独按构建审核。其他构建默认只提示。打开 **XTools → 功能** 查看各项探测结果。符合回退条件时，**设置 → 版本与维护** 提供上一版入口。[查看兼容矩阵](docs/compatibility.md)
 
 在 **XTools → 功能** 可以逐项选择 **自动、开启或关闭**。自动和开启都会执行兼容探测。关闭会清理该功能的界面和运行资源。界面会显示受影响的依赖、降级原因及重启要求。
 
@@ -268,7 +268,11 @@ npm run desktop:update -- enable
 
 ### Kimi Code 升级后的自动修复
 
-Windows 安装器会在客户端目录外保留离线缓存。Kimi Code 升级后，如果 XTools 入口或资源缺失，维护后台会核对客户端版本和主模块 SHA-256。已验证构建会自动恢复上次安装的版本，未验证构建会暂停修复，已知不兼容版本禁止安装。这项离线修复独立于 GitHub Release 检查。
+**Windows 安装版**会先尝试从本地缓存恢复。若缓存尚未适配，已开启自动检查的后台会立即查找当前频道的兼容版本，之后每 30 分钟复查。只有客户端版本和主模块 SHA-256 均已审核，且你开启了自动安装，后台才会安装新版。
+
+入口消失时，可以在 Windows 开始菜单搜索 **修复 XTools**。手动修复会在安装新版前询问。旧版没有此快捷方式时，请下载适配当前客户端的安装包，运行 `Install.cmd`。
+
+**Windows 便携版**没有写入客户端的入口。官方升级后若看不到 XTools，请正常退出 Kimi Code，再从 `Launch.cmd` 或便携快捷方式打开。若新版接口有变化，请换用兼容的便携包。
 
 如果状态显示「已修复，待刷新」，当前窗口可能还没有加载 XTools。可以正常退出并重开 Kimi Code，或先切到「新建会话」再按 `Ctrl+R`。已安装版本和修复状态可通过 `npm run desktop:update -- status` 查看。
 

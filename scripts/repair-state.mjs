@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { watch } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { readJson, rendererBuild, updateDirectory, writeJson } from './update-state.mjs';
 
 export function offlineCachePath(stateDir) {
@@ -10,6 +10,26 @@ export function offlineCachePath(stateDir) {
 
 export function cacheSource(stateDir, id) {
   return join(updateDirectory(stateDir), 'cache', id);
+}
+
+// The official updater can replace the entire renderer. Only the installation
+// receipt outside that directory can then identify the previous XTools build.
+export async function recoveryTarget(stateDir, app, expected) {
+  const probe = await probeRepair(stateDir);
+  const { cache, stamp } = probe;
+  if (probe.phase !== 'needs-repair' || !app || cache.app !== app || !isAbsolute(app) ||
+      !/^[a-f0-9]{16}$/.test(cache.id) || !/^[a-f0-9]{16}$/.test(cache.revision) ||
+      !/^[a-f0-9]{16}$/.test(cache.bridgeBuild) ||
+      (expected && (expected.cacheId !== cache.id || expected.stamp !== stamp)) ||
+      await realpath(app) !== app) throw new Error('desktop-changed');
+  const directory = cacheSource(stateDir, cache.id);
+  const file = join(directory, 'package.json');
+  if (await realpath(file) !== file) throw new Error('invalid-recovery-cache');
+  const project = await readJson(file);
+  if (project?.name !== 'kimi-code-xtools' || project.xtoolsReleaseProtocol !== 1 ||
+      !/^\d+\.\d+\.\d+(?:-(beta|canary)\.\d+)?$/.test(project.version) ||
+      (cache.version && cache.version !== project.version)) throw new Error('invalid-recovery-cache');
+  return { cacheId: cache.id, stamp, version: project.version, releaseId: cache.releaseId };
 }
 
 function digest(value) {

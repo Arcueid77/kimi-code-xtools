@@ -1571,7 +1571,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
           scheduler.render('parallel');
         }
       }
-      const diagnostics = { revision: boot.revision, desktopVersion: boot.desktopVersion, bundle: boot.bundle,
+      const diagnostics = { revision: boot.revision, desktopVersion: boot.desktopVersion, bundle: boot.bundle, language: language(),
         bundleHash: boot.bundleHash, features: manager.describe(), hookConflicts: patches.conflicts() };
       const advisor = diagnostics.features['chat.advisor'];
       if (advisors && advisor?.state === 'running') advisor.evidence = advisors.pickerEvidence;

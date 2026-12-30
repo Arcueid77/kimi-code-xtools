@@ -5,16 +5,19 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { Agent, get } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { liveBridge, readDesktopBuild, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
-import { cacheSource, createRepairVerifier, offlineCachePath, probeRepair, readRepairStatus } from './repair-state.mjs';
+import { isCanaryProfile, liveBridge, readDesktopBuild, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
+import { cacheSource, createRepairVerifier, offlineCachePath, probeRepair, readRepairStatus, recoveryTarget } from './repair-state.mjs';
 import { diagnosticsPath, isSafeMode } from './feature-settings.mjs';
+import { showRepairNotice } from './repair-notice.mjs';
 import { desktopSupport, isDesktopCanary, validDesktopPolicy } from '../src/compatibility.mjs';
 
 const execute = promisify(execFile);
 export const checkInterval = 6 * 60 * 60_000;
+export const recoveryInterval = 30 * 60_000;
 const commandsEnv = { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' };
 
 function command(file, args, { cwd, timeout = 60_000 } = {}) {
@@ -381,11 +384,13 @@ export async function downloadRelease(root, config, release, { fetcher = createU
   }
 }
 
-async function installRelease(stateDir, config, release, checkout, { manual }) {
+async function installRelease(stateDir, config, release, checkout, { manual, recovery }) {
   const receipt = join(checkout.directory, 'xtools-install-result.json');
   const args = [join(checkout.directory, 'scripts', 'desktop.mjs'), 'release-install',
     '--app', config.app, '--result', receipt, '--release-id', release.id, '--state-dir', stateDir];
   if (manual) args.push('--update-mode', 'manual');
+  if (recovery) args.push('--cache-id', recovery.cacheId, '--stamp', recovery.stamp, '--repair-id', recovery.id,
+    '--desktop-version', recovery.desktopVersion, '--bundle-hash', recovery.bundleHash);
   try {
     await command(process.execPath, args, { cwd: checkout.directory, timeout: 7 * 60_000 });
   } catch {
@@ -404,8 +409,14 @@ async function verifyInstallation(stateDir, config, release, receipt) {
       !/^[0-9a-f]{16}$/.test(receipt.revision) || !/^[0-9a-f]{16}$/.test(receipt.bridgeBuild)) return false;
   const entry = await installedRenderer(config.app);
   const bridge = await liveBridge(stateDir);
-  return entry.releaseId === release.id && entry.revision === receipt.revision &&
-    bridge?.health.build === receipt.bridgeBuild;
+  if (entry.releaseId !== release.id || entry.revision !== receipt.revision ||
+      bridge?.health.build !== receipt.bridgeBuild) return false;
+  if (!receipt.repairId) return true;
+  const cache = await readJson(offlineCachePath(stateDir));
+  return entry.repairId === receipt.repairId && entry.bridgeBuild === receipt.bridgeBuild &&
+    cache?.app === config.app && cache.releaseId === release.id &&
+    (await readRepairStatus(stateDir, receipt.bridgeBuild)).readyRepair === receipt.repairId &&
+    (await probeRepair(stateDir)).phase === 'healthy';
 }
 
 async function installedRelease(stateDir, config, release, commit, receipt) {
@@ -417,7 +428,7 @@ async function installedRelease(stateDir, config, release, commit, receipt) {
 async function recoverRelease(stateDir, config, pending) {
   if (!pending || pending.app !== config.app || pending.repository !== config.repository) return null;
   const entry = await installedRenderer(config.app);
-  if (entry.releaseId !== pending.release.id) return null;
+  if (entry.releaseId !== pending.release.id || (pending.repairId && pending.repairId !== entry.repairId)) return null;
   const cache = await readJson(offlineCachePath(stateDir));
   if (cache?.releaseId !== entry.releaseId || cache.revision !== entry.revision || cache.bridgeBuild !== entry.bridgeBuild) return null;
   return installedRelease(stateDir, config, pending.release, pending.commit, { ...entry, directory: config.app });
@@ -511,6 +522,7 @@ function isDue(config, status) {
 export async function checkForRelease(stateDir, {
   lookup = latestRelease, checkout = downloadRelease, install = installRelease, verify = verifyInstallation,
   mode = 'auto', force = mode !== 'auto', approvedTag, identify = readDesktopBuild, previousRelease = rollbackRelease,
+  repair,
 } = {}) {
   const root = updateDirectory(stateDir);
   const settings = join(root, 'config.json');
@@ -538,7 +550,11 @@ export async function checkForRelease(stateDir, {
       const origin = githubOrigin(config.remote);
       if (origin?.repository !== config.repository) throw new Error('自动更新仓库配置无效。');
       const entry = await installedRenderer(config.app);
-      if (!entry.revision) throw new Error('找不到当前的 XTools 加载入口。');
+      const recovery = (repair || !entry.revision) ? await recoveryTarget(stateDir, config.app, repair) : null;
+      if (recovery && (mode === 'rollback' || isCanaryProfile(stateDir) !== (channel === 'canary'))) {
+        return finish({ phase: 'incompatible' });
+      }
+      if (recovery && mode === 'auto' && !config.enabled) return { phase: 'disabled' };
       const recovered = await recoverRelease(stateDir, config, previous.pending);
       if (recovered) return await finish({ phase: 'installed', tag: recovered.tag, installed: recovered });
       await finish({ phase: 'checking' });
@@ -556,15 +572,20 @@ export async function checkForRelease(stateDir, {
         throw new Error('manifest-stale');
       }
       if (!release) return await finish({ phase: 'no-release' });
+      if (recovery && (releaseChannel(release.tag) !== channel || !release.compatibility || !commitHash.test(release.commit))) {
+        return finish({ phase: 'unverified', tag: release.tag });
+      }
       if (!rollingBack && releaseChannel(release.tag) === channel) seen[channel] = release.tag;
       const current = previous.installed;
       if (!rollingBack && (entry.releaseId === release.id || versionAtLeast(`v${entry.version}`, release.tag) ||
+          (recovery && (recovery.releaseId === release.id || versionAtLeast('v' + recovery.version, release.tag))) ||
           (current?.app === config.app && current.repository === config.repository &&
           current.id === entry.releaseId && current.revision === entry.revision && versionAtLeast(current.tag, release.tag)))) {
         return await finish({ phase: 'current', tag: release.tag });
       }
       const manual = mode === 'install' || rollingBack;
       const desktop = release.compatibility && await identify(config.app);
+      if (recovery && (!desktop?.desktopVersion || !desktop.bundleHash)) return finish({ phase: 'unverified', tag: release.tag });
       if (desktop) {
         // The first Canary manifest also listed Stable builds. A channel change
         // must never install that package over the other client, even manually.
@@ -572,15 +593,23 @@ export async function checkForRelease(stateDir, {
           return await finish({ phase: 'incompatible', tag: release.tag, desktopVersion: desktop.desktopVersion });
         }
         const support = desktopSupport(desktop, release.compatibility);
-        if (support === 'incompatible' || (support === 'unverified' && !rollingBack && (!manual || approvedTag !== release.tag))) {
+        if (support === 'incompatible' || (support === 'unverified' && !rollingBack && (recovery || !manual || approvedTag !== release.tag))) {
           return await finish({ phase: support, tag: release.tag, desktopVersion: desktop.desktopVersion });
         }
       }
       if (approvedTag && approvedTag !== release.tag) return await finish({ phase: 'config-changed' });
-      if (!manual && !automaticInstallation(config)) return await finish({ phase: 'available', tag: release.tag });
+      if (!manual && (!automaticInstallation(config) || (repair && mode === 'check'))) {
+        const offer = await finish({ phase: 'available', tag: release.tag });
+        // A foreground repair must approve the exact offer, even if a tag is
+        // replaced or the channel changes while the confirmation is open.
+        if (repair && mode === 'check') offer.approval = repairOffer(release, config);
+        return offer;
+      }
+      if (repair?.approval && repair.approval !== repairOffer(release, config)) return finish({ phase: 'config-changed' });
       await finish({ phase: 'installing', tag: release.tag });
       const candidate = await checkout(join(root, 'releases'), config, release, { retryAt: stable.retryAt });
       const latestConfig = await readJson(settings);
+      if (recovery) await recoveryTarget(stateDir, config.app, recovery);
       if (rollingBack || desktop) {
         const now = await installedRenderer(config.app);
         if (!sameBuild(target || desktop, await identify(config.app)) || now.revision !== entry.revision ||
@@ -588,15 +617,21 @@ export async function checkForRelease(stateDir, {
       }
       if (await isSafeMode(stateDir) || latestConfig?.app !== config.app || latestConfig?.repository !== config.repository ||
           latestConfig?.remote !== config.remote || updateChannel(latestConfig?.channel) !== channel ||
-          (!manual && !automaticInstallation(latestConfig))) {
+          (recovery && mode === 'auto' && !latestConfig.enabled) || (!manual && !automaticInstallation(latestConfig))) {
         return await finish({ phase: 'config-changed' });
       }
       installing = { release, commit: candidate.commit, app: config.app, repository: config.repository };
+      if (recovery) {
+        installing.repairId = randomUUID();
+        Object.assign(recovery, { id: installing.repairId, desktopVersion: desktop.desktopVersion, bundleHash: desktop.bundleHash });
+      }
       // Stop automatic reinstallation before the older helper takes over.
       if (rollingBack && !(await setAutomaticUpdates(stateDir, false, 'autoInstall'))) throw new Error('rollback-unavailable');
       await finish({ phase: 'installing', tag: release.tag, pending: installing });
-      const receipt = await install(stateDir, config, release, candidate, { manual });
-      if (!(await verify(stateDir, config, release, receipt))) throw new Error('新版客户端入口与新后台未能通过联合验证。');
+      const receipt = await install(stateDir, config, release, candidate, { manual, recovery });
+      if ((recovery && receipt?.repairId !== recovery.id) || !(await verify(stateDir, config, release, receipt))) {
+        throw new Error('新版客户端入口与新后台未能通过联合验证。');
+      }
       return await finish({ phase: 'installed', tag: release.tag,
         installed: { ...release, commit: candidate.commit, revision: receipt.revision, bridgeBuild: receipt.bridgeBuild,
           repository: config.repository, app: config.app } });
@@ -634,7 +669,7 @@ async function restoreFromCache(stateDir, cache, stamp, id) {
   return readJson(receipt);
 }
 
-export async function checkForRepair(stateDir, expectedStamp, { install = restoreFromCache, identify = readDesktopBuild } = {}) {
+export async function checkForRepair(stateDir, expectedStamp, { install = restoreFromCache, identify = readDesktopBuild, force = false } = {}) {
   const root = updateDirectory(stateDir);
   const record = join(root, 'repair.json');
   const result = await withProcessLock(join(root, 'repair.pid'), async () => {
@@ -645,7 +680,8 @@ export async function checkForRepair(stateDir, expectedStamp, { install = restor
     const id = randomUUID();
     const attemptedAt = Date.now();
     const previous = await readJson(record);
-    if (previous?.phase === 'failed' && previous.stamp === stamp && attemptedAt - previous.attemptedAt < checkInterval) return previous;
+    if (!force && previous?.phase === 'failed' && previous.cacheId === cache.id &&
+        previous.stamp === stamp && attemptedAt - previous.attemptedAt < checkInterval) return previous;
     let status;
     try {
       const identity = await identify(cache.app);
@@ -671,6 +707,77 @@ export async function checkForRepair(stateDir, expectedStamp, { install = restor
     return status;
   });
   return result ?? { phase: 'busy' };
+}
+
+export function recoveryDue(probe, prior, now = Date.now()) {
+  if (probe.phase !== 'needs-repair') return false;
+  if (prior?.cacheId !== probe.cache.id || prior.stamp !== probe.stamp) return true;
+  const interval = ['unverified', 'incompatible'].includes(prior.phase) ? recoveryInterval : checkInterval;
+  return !['failed', 'unverified', 'incompatible'].includes(prior.phase) ||
+    !Number.isFinite(prior.attemptedAt) || prior.attemptedAt > now || now - prior.attemptedAt >= interval;
+}
+
+function repairOffer(release, config) {
+  return JSON.stringify([config.repository, release.id, release.tag, release.commit, release.asset?.sha256]);
+}
+
+// Run in the detached worker. A compatible release may replace the control
+// host which scheduled us. It must not depend on a window being attached.
+export async function recoverDesktop(stateDir, expectedStamp, {
+  manual = false, notify = showRepairNotice, offline, online, settle = delay,
+} = {}) {
+  const root = updateDirectory(stateDir);
+  const tell = (kind, key, tag) => notify(stateDir, kind, { manual, key, tag });
+  async function run() {
+    if (await isSafeMode(stateDir)) return { phase: 'disabled' };
+    const probe = await probeRepair(stateDir);
+    if (probe.phase !== 'needs-repair') return { phase: probe.phase };
+    const { cache, stamp } = probe;
+    if (manual) {
+      await settle(1500);
+    } else if (expectedStamp !== stamp || !recoveryDue(probe, await readJson(join(root, 'repair.json')))) {
+      return { phase: 'skipped' };
+    }
+    const local = await checkForRepair(stateDir, stamp, { ...offline, force: manual });
+    if (!['incompatible', 'unverified'].includes(local.phase)) return local;
+    const config = await readJson(join(root, 'config.json'));
+    if (!config || config.app !== cache.app) return { phase: 'unconfigured' };
+    if (!manual && !config.enabled) return { phase: 'manual' };
+    const repair = { cacheId: cache.id, stamp };
+    const check = (mode, approvedTag) => checkForRelease(stateDir, { ...online, repair, force: true, mode, approvedTag });
+    let next = await check(manual ? 'check' : 'auto');
+    if (manual && next.phase === 'available') {
+      if (!next.approval || !await tell('confirm', undefined, next.tag)) return { phase: 'declined' };
+      repair.approval = next.approval;
+      next = await check('install', next.tag);
+    }
+    if (!config.enabled && ['unverified', 'incompatible', 'current', 'no-release'].includes(next.phase)) {
+      return { phase: 'manual' };
+    }
+    return next;
+  }
+  // Only one process may display a prompt or start an upgrade per installation.
+  const result = await withProcessLock(join(root, 'recovery.pid'), run).catch(error =>
+    ({ phase: 'failed', reason: reasonOf(error) })) ?? { phase: 'busy' };
+  if (['skipped', 'declined'].includes(result.phase)) return result;
+  const status = await readJson(join(root, 'repair.json')).catch(() => null);
+  let kind = ({
+    'pending-refresh': 'pending', installed: 'pending', unverified: 'waiting', incompatible: 'waiting',
+    'no-release': 'waiting', current: 'waiting', manual: 'manual', available: 'available', healthy: 'healthy',
+    'waiting-for-kimi': 'updating', 'needs-repair': 'updating', 'untracked-installation': 'missing',
+    'no-cache': 'missing', unconfigured: 'missing', disabled: 'disabled', busy: 'busy',
+  })[result.phase] ?? 'failed';
+  if (!manual && ['healthy', 'updating', 'disabled', 'busy', 'missing'].includes(kind)) return result;
+  if (manual && kind === 'healthy' && (await readRepairStatus(stateDir)).repair?.phase === 'pending-refresh') kind = 'pending';
+  if (kind === 'pending') {
+    // Give an idle window one poll to acknowledge. Never force reload or drive the UI.
+    if (!manual && process.platform === 'win32') await settle(11_000);
+    const { repair } = await readRepairStatus(stateDir);
+    if (!repair || repair.id !== status?.id) return result;
+    if (repair.phase === 'refreshed') kind = 'loaded';
+  }
+  await tell(kind, [status?.cacheId, status?.stamp ?? status?.id, kind, result.tag].join(':'), result.tag);
+  return result;
 }
 
 export async function releaseStatus(stateDir, build, loadedRepair) {
@@ -741,8 +848,7 @@ export function startReleaseMonitor(stateDir, worker = fileURLToPath(import.meta
           return;
         }
         const prior = await readJson(join(root, 'repair.json'));
-        if (['failed', 'unverified', 'incompatible'].includes(prior?.phase) && prior.cacheId === repair.cache.id &&
-            prior.stamp === repair.stamp && Date.now() - prior.attemptedAt < checkInterval) return;
+        if (!recoveryDue(repair, prior)) return;
         suffix.push('repair', repair.stamp);
       } else {
         initialStamp = undefined;
@@ -769,7 +875,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     if (!process.argv[2]) throw new Error('缺少 XTools 后台目录。');
     const base = resolve(process.argv[2]);
     const mode = process.argv[3];
-    const result = mode === 'repair' ? await checkForRepair(base, process.argv[4]) :
+    const result = mode === 'repair' || mode === 'repair-manual' ?
+      await recoverDesktop(base, process.argv[4], { manual: mode === 'repair-manual' }) :
       await checkForRelease(base, { mode, approvedTag: process.argv[4] });
     if (['failed', 'rate-limited'].includes(result.phase)) process.exitCode = 1;
   } catch {

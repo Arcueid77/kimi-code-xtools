@@ -431,7 +431,7 @@ test('the manifest stops unknown or blocked automatic updates before checkout, t
   })).reason, 'desktop-changed');
   build = { ...build, bundleHash: stablePolicy.tested.find(item => item.version === '1.7.1').hash };
   assert.equal((await checkForRelease(base, { ...options, checkout: replaceBuild })).reason, 'desktop-changed');
-  const reviewed = ['1.7.2', '1.8.0', '1.8.1'];
+  const reviewed = ['1.7.2', '1.8.0', '1.8.1', '1.9.0'];
   for (const desktopVersion of reviewed) {
     build = { desktopVersion, bundleHash: stablePolicy.tested.find(item => item.version === desktopVersion).hash };
     manifest.compatibility = { ...stablePolicy, tested: stablePolicy.tested.filter(item => item.version !== desktopVersion) };

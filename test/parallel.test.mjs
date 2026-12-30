@@ -483,14 +483,14 @@ test('validation cannot be replaced with a model claim and a failing final canno
   await assert.rejects(f.act('choose', job, job.candidates[0]), /stale/);
 });
 
-test('Parallel entry defaults on for fresh and pre-Parallel profiles and respects saved modes', () => {
+test('Parallel defaults off for fresh and pre-Parallel profiles and respects saved modes', () => {
   const id = 'chat.parallel';
   for (const profile of ['standard', 'compatible', 'full', 'custom']) {
     const previous = featurePreset(profile);
-    assert.equal(previous.features[id], 'on');
+    assert.equal(previous.features[id], 'off');
     delete previous.features[id];
-    assert.equal(normalizeFeatures(previous).features[id], 'on');
-    for (const mode of ['off', 'auto']) {
+    assert.equal(normalizeFeatures(previous).features[id], 'off');
+    for (const mode of ['off', 'auto', 'on']) {
       const saved = setFeatureMode(featurePreset(profile), id, mode);
       assert.equal(normalizeFeatures(saved).features[id], mode);
       assert.equal(normalizeFeatures(previous, saved).features[id], mode);
@@ -668,7 +668,7 @@ test('candidate deadline aborts the exact prompt and never retries it', async t 
   assert.equal(job.phase, 'ready');
 });
 
-test('Parallel status is local and authenticated by default, disabling revokes access immediately', async t => {
+test('Parallel requires opt-in and authentication, disabling revokes access immediately', async t => {
   const base = await temporary(t);
   const host = await startControlHost({ stateDir: base, monitorUpdates: false });
   t.after(() => host.close());
@@ -677,6 +677,9 @@ test('Parallel status is local and authenticated by default, disabling revokes a
     headers: { origin: 'app://renderer', authorization: 'Bearer ' + host.endpoint.secret,
       'content-type': 'application/json', ...override }, body: JSON.stringify(body) });
   const input = { action: 'status', parent: 'session_local', scope: 'profile' };
+  assert.equal((await post('/parallel', input)).status, 403);
+  assert.equal((await post('/parallel', { ...input, action: 'start' })).status, 403);
+  assert.equal((await post('/features', setFeatureMode(featurePreset(), 'chat.parallel', 'on'))).status, 200);
   assert.equal((await post('/parallel', input, { origin: 'https://example.org' })).ok, false);
   assert.equal((await post('/parallel', input, { authorization: '' })).ok, false);
   assert.deepEqual(await (await post('/parallel', input)).json(), { job: null });

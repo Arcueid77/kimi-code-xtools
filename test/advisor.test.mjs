@@ -271,7 +271,7 @@ test('review results ignore inherited turns, missing usage and unstructured verd
 });
 
 test('KAP uses one side agent per review, never sets the main model and closes only the created agent', async () => {
-  for (const version of ['1.7.0', '1.7.2', '1.8.0', '1.8.1']) {
+  for (const version of ['1.7.0', '1.7.2', '1.8.0', '1.8.1', '1.9.0']) {
     const calls = [];
     const modern = version !== '1.7.0';
     const kap = createAdvisorKap({ session: 'session_1', version, uuid: () => 'prompt', pause: async () => {},
