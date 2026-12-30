@@ -73,7 +73,8 @@ export function sanitizeDiagnostics(value) {
       disposeError: item.disposeError === 'dispose-failed' ? 'dispose-failed' : undefined,
     }]];
   }));
-  return { features, revision: revision.test(value?.revision) ? value.revision : undefined,
+  return { features, ...(['zh', 'en'].includes(value?.language) ? { language: value.language } : {}),
+    revision: revision.test(value?.revision) ? value.revision : undefined,
     desktopVersion: version.test(value?.desktopVersion) || isDesktopCanary(value?.desktopVersion) ? value.desktopVersion : undefined,
     bundle: bundle.test(value?.bundle) ? value.bundle : undefined,
     bundleHash: revision.test(value?.bundleHash) ? value.bundleHash : undefined,

@@ -14,7 +14,7 @@ import { liveSupervisor, stopSupervisor } from './maintenance-supervisor.mjs';
 import { canaryBuild } from '../src/compatibility.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
-const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
+const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs', 'repair-notice.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'request-history.mjs', 'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs',
   'parallel.mjs', 'parallel-kap.mjs', 'parallel-files.mjs', 'parallel-runner.mjs', 'parallel-review.mjs', 'parallel-remote.mjs',
   'parallel-source.mjs', 'parallel-validation.mjs',

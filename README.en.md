@@ -4,7 +4,7 @@
 
 **An open-source enhancement toolkit for Kimi Code Desktop.** Search past chats for a command from last week, bring a local CLI session into Desktop, or ask a second model to review code in the right sidebar. When you work across machines, you can continue remote chats and handle approvals in the same window.
 
-**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.2) · [Canary release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
+**[Download the stable release](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.6) · [Canary release](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [Screenshots](#xtools-in-use) · [Installation and removal](docs/installation.md) · [Install with an agent](#install-with-an-agent) · [Changelog](CHANGELOG.md)
 
 | Windows x64 | Choose this file | How to start |
 | --- | --- | --- |
@@ -209,7 +209,7 @@ For a custom install directory, append `-- --app "installation path"` to the com
 
 ### Feature management and safe mode
 
-**Desktop compatibility** The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, 1.8.0, and 1.8.1. Canary builds are reviewed individually. Unverified builds require confirmation. Open **XTools → Features** for individual checks, and check **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
+**Desktop compatibility** The Windows installer checks both the Desktop version and the renderer digest before an automatic update. Verified builds include specific releases of 1.6.1, 1.7.0, 1.7.1, 1.7.2, 1.8.0, 1.8.1, and 1.9.0. Canary builds are reviewed individually. Unverified builds require confirmation. Open **XTools → Features** for individual checks, and check **Settings → Version & maintenance** for eligible rollbacks. [Compatibility matrix](docs/compatibility.md)
 
 Open **XTools → Features** to choose **Auto**, **On**, or **Off** for each feature. Auto and On both run compatibility checks. The page shows effective state, dependencies, and any restart requirement.
 
@@ -261,7 +261,11 @@ Go to **Settings → Version & maintenance → Kimi Code config check** and clic
 
 ### Repair after Kimi Code updates
 
-The Windows installer keeps an offline copy outside the Desktop directory. When a Kimi Code update overwrites the XTools entry or its assets, the helper restores the last installed version only if both the Desktop version and the main bundle SHA-256 match a verified build. It pauses on unverified builds and blocks known incompatible versions. Offline repair runs independently of GitHub Release checks.
+**Windows installer** users get offline repair first. If the cached version does not support the new Desktop build, the helper checks your selected channel immediately and every 30 minutes when automatic checks are on. It installs a new release only if the Desktop version and main bundle SHA-256 have been reviewed and automatic installation is enabled.
+
+If the entry disappears, search Windows Start for **Repair XTools**. Manual repair asks before installing a new release. If you have an older installation without this shortcut, download a compatible installer and run `Install.cmd`.
+
+**Windows portable** leaves the Desktop files untouched. If Desktop restarts without XTools after an upgrade, quit it fully and reopen it through `Launch.cmd` or your portable shortcut. Changes to Desktop interfaces may require a newer portable package.
 
 If the status says repair is waiting for a refresh, reopen Kimi Code or switch to **New Session** and press `Ctrl+R`. Run `npm run desktop:update -- status` to check the installed Release and repair state.
 

@@ -146,5 +146,30 @@
     "composer": true,
     "size": 152758152,
     "digest": "lbSR8btkjcFiA3+y943vAaI8wDKgGPd+Kkkperb7/+QNHHAoPienZG+WGh4Jh5bW1IM3C6Q+zTGw5bUQWonJKg=="
+  },
+  {
+    "version": "1.9.0",
+    "hash": "e985f61f818fed6295a920a7c583f87a9c43ecaa0fc194d6603cc888adeee9a5",
+    "method": "PUT",
+    "accepted": [
+      "POST",
+      "PUT"
+    ],
+    "refresh": "api",
+    "sessionUi": true,
+    "transport": true,
+    "metrics": true,
+    "preview": true,
+    "folderDrop": true,
+    "undo": true,
+    "cancel": true,
+    "steer": true,
+    "terminal": true,
+    "tray": true,
+    "workspace": "accessor",
+    "controls": true,
+    "composer": true,
+    "size": 154000144,
+    "digest": "00UVq0dmwRUF/+KIheE/mLHtCU/ujnSZDy0wdDArn+p3gtbocybSJui2A8ENj6xGWCfa23UGnN3TvSKU8E6quA=="
   }
 ]

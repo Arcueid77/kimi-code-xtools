@@ -57,6 +57,10 @@ test('native discovery accepts only an imported shared workspace accessor, indep
   const vendor = controls + views + 'export{Checkbox,Button,Input,Menu,shared as d$,setup as factory}';
   const discover = (main, code) => nativeControls(main, (name) => name === 'shared.js' ? code : null);
   assert.deepEqual(discover(boot, vendor).workspaceViews, { file: 'shared.js', symbol: 'd$' });
+  const forwarded = vendor.replace('Input=define({', 'Input=define({inheritAttrs:!1,');
+  assert.deepEqual(discover(boot, forwarded), discover(boot, vendor));
+  assert.equal(discover(boot, forwarded.replace('inheritAttrs:!1,', 'nested:{')), null);
+  assert.equal(discover(boot, forwarded.replace('Button,Input,Menu', 'Button,Menu')), null);
   assert.equal(discover(boot.replace('d$', 'factory'), vendor).workspaceViews, undefined);
   assert.equal(discover(boot, vendor.replace(views, '')).workspaceViews, undefined);
   const legacy = 'function client(){if(api===null)throw new Error("[@moonshot-ai/app-client] client api not initialized");return api}' +

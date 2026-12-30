@@ -12,7 +12,7 @@ export function nativeImports(source) {
 }
 
 function component(source, name) {
-  const raw = new RegExp(`([\\w$]+)=[\\w$]+\\(\\{__name:"${name}",`).exec(source)?.[1];
+  const raw = new RegExp(`([\\w$]+)=[\\w$]+\\(\\{(?:inheritAttrs:!1,)?__name:"${name}",`).exec(source)?.[1];
   if (!raw) return undefined;
   const scoped = new RegExp(`([\\w$]+)=[\\w$]+\\(${raw.replaceAll('$', '\\$')},\\[\\["__scopeId"`).exec(source)?.[1];
   return exported(source, raw, scoped);

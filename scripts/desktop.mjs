@@ -7,14 +7,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { bridgeStatus, installBridge, isWindowsDesktop, profileDirectory, uninstallBridge } from './desktop-bridge-install.mjs';
 import { patchTerminalEntry } from './terminal-entry.mjs';
-import { cacheSource, offlineCachePath, probeRepair } from './repair-state.mjs';
+import { cacheSource, offlineCachePath, probeRepair, recoveryTarget } from './repair-state.mjs';
 import { isCanaryDesktop, isCanaryProfile, readDesktopVersion, readJson, rendererBuild, updateDirectory, withProcessLock, writeJson } from './update-state.mjs';
 import { canaryBuild, desktopSupport } from '../src/compatibility.mjs';
-import { automaticInstallation, defaultUpdateOrigin, previousInstallation, releaseChannel, repositoryOrigin } from './release-updater.mjs';
+import { automaticInstallation, defaultUpdateOrigin, previousInstallation, releaseChannel, repositoryOrigin, versionAtLeast } from './release-updater.mjs';
 import { featurePreset, modes, setFeatureMode } from '../src/feature-config.mjs';
 import { isSafeMode, readFeatures, saveFeatures, setSafeMode } from './feature-settings.mjs';
 import { nativeControls } from './native-ui.mjs';
-import { createDesktopStartup } from './desktop-startup.mjs';
+import { createDesktopStartup, repairShortcut } from './desktop-startup.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sourceRoot = dirname(here);
@@ -36,7 +36,7 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'tps-strip.mjs', 'style
   'advisor.mjs', 'advisor-kap.mjs', 'advisor-engine.mjs', 'advisor-sessions.mjs', 'advisor-instructions.mjs', 'advisor-panel.mjs', 'parallel-panel.mjs',
   'advisor-ui.mjs', 'advisor-settings.mjs', 'advisor-sidebar.mjs', 'advisor-records.mjs',
   'secret-redaction.mjs', 'cli-sources.mjs', 'prompt-snippets.mjs', 'config-repair.mjs', 'compatibility.mjs'];
-const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs',
+const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs', 'repair-notice.mjs',
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs',
   'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs', 'parallel.mjs', 'parallel-kap.mjs', 'parallel-files.mjs', 'parallel-runner.mjs', 'parallel-review.mjs', 'parallel-remote.mjs',
@@ -253,6 +253,20 @@ export function checkDesktopSupport(identity, automatic) {
   }
 }
 
+async function checkRecoveryInstall(base, app, recovery, mode) {
+  const current = await recoveryTarget(base, app, recovery);
+  const config = await readJson(join(updateDirectory(base), 'config.json'));
+  const tag = 'v' + JSON.parse(readFileSync(join(sourceRoot, 'package.json'), 'utf8')).version;
+  const identity = inspectDesktop(app);
+  checkDesktopSupport(identity, true);
+  if (!isWindowsDesktop(app) || config?.app !== app || !['auto', 'manual'].includes(mode) ||
+      releaseChannel(tag) !== (config.channel ?? 'stable') || versionAtLeast('v' + current.version, tag) ||
+      (mode !== 'manual' && (!config.enabled || !automaticInstallation(config))) ||
+      identity.desktopVersion !== recovery.desktopVersion || identity.bundleHash !== recovery.bundleHash) {
+    throw new Error('desktop-changed');
+  }
+}
+
 async function installCachedRenderer(input, options) {
   const { base, sourceDir, bridgeBuild, repairId } = options;
   const renderer = loadRenderer(input);
@@ -262,6 +276,8 @@ async function installCachedRenderer(input, options) {
   const { settings } = await readFeatures(base, { terminalInstalled: renderer.terminal });
   const plan = prepareRenderer(renderer, { ...options, settings });
   if ((await bridgeStatus(base))?.build !== bridgeBuild) throw new Error('新版后台尚未就绪。');
+  if (options.recovery) await checkRecoveryInstall(base, renderer.dir, options.recovery, options.release);
+  if (await isSafeMode(base)) throw new Error('XTools 安全模式已开启。');
   try {
     const result = activateRenderer(renderer, plan);
     if ((await bridgeStatus(base))?.build !== bridgeBuild) throw new Error('写入入口后未能确认新版后台仍在运行。');
@@ -301,8 +317,19 @@ function stageOfflineCache(base, app, bridge) {
     assets: assets.map(({ name, contents }) => ({ name, hash: hash(contents) })) };
 }
 
+async function syncRepairShortcut(renderer, base, startup, cache) {
+  if (!isWindowsDesktop(renderer.dir)) return;
+  const update = startup ? startup.repairShortcut : repairShortcut;
+  if (!update) return;
+  let result;
+  try { result = await update(base, cache); } catch { /* The verified installation remains usable. */ }
+  if (result?.state !== (cache ? 'on' : 'off')) {
+    console.warn('未能同步开始菜单修复快捷方式。Could not update the Start menu repair shortcut.');
+  }
+}
+
 export async function installWindowsDesktop(input, {
-  base = desktopProfile(input), startup, applyRenderer, repair, release, refresh = false,
+  base = desktopProfile(input), startup, applyRenderer, repair, release, recovery, refresh = false,
 } = {}) {
   const renderer = loadRenderer(input);
   checkProfile(renderer, base);
@@ -315,7 +342,7 @@ export async function installWindowsDesktop(input, {
     if (await isSafeMode(base)) throw new Error('XTools 安全模式已开启。');
     const identity = inspectDesktop(input);
     // Cache recovery is unattended too, even when Release checks are disabled.
-    const automatic = Boolean(repair) || release === 'auto';
+    const automatic = Boolean(repair || recovery) || release === 'auto';
     if (isWindowsDesktop(renderer.dir)) checkDesktopSupport(identity, automatic);
     const migrated = await readFeatures(base, { terminalInstalled: renderer.terminal });
     if (migrated.origin === 'default') await saveFeatures(base, migrated.settings);
@@ -326,7 +353,10 @@ export async function installWindowsDesktop(input, {
           probe.cache.app !== renderer.dir || probe.stamp !== repair.stamp) return { skipped: true };
       cached = probe.cache;
     }
-    if (release) {
+    if (recovery) {
+      if (repair || !/^[a-f0-9-]{36}$/.test(recovery.id)) throw new Error('invalid-recovery-request');
+      await checkRecoveryInstall(base, renderer.dir, recovery, release);
+    } else if (release) {
       const config = await readJson(join(updateDirectory(base), 'config.json'));
       if (config?.app !== renderer.dir || (release !== 'manual' && !automaticInstallation(config)) || !loadRenderer(input).installed) {
         throw new Error('客户端安装或自动更新设置已经变更。');
@@ -338,6 +368,7 @@ export async function installWindowsDesktop(input, {
     try {
       cached ??= stageOfflineCache(base, renderer.dir, activeBridge);
       const info = { base, sourceDir: cacheSource(base, cached.id), bridgeBuild: activeBridge.revision, automatic };
+      if (recovery) Object.assign(info, { recovery, release, repairId: recovery.id });
       // An explicitly requested local refresh uses the same idle-only handoff as
       // a repair. Never invent a release ID or replace the user's running process.
       if (refresh && !repair && !release) info.repairId = randomUUID();
@@ -357,6 +388,7 @@ export async function installWindowsDesktop(input, {
           { ...previous, fromId: installed.releaseId, fromRevision: installed.revision })
           .catch(() => console.warn('无法保存回退记录。Could not save rollback metadata.'));
       }
+      await syncRepairShortcut(renderer, base, startup, cached);
       return { ...installed, bridgeBuild: activeBridge.revision };
     } catch (error) {
       try { await activeBridge.rollback(); } catch (failure) {
@@ -380,7 +412,11 @@ async function applyWindowsRenderer(input, options, receipt) {
     '--bridge-build', bridgeBuild, '--result', receipt, '--state-dir', base];
   if (releaseId) args.push('--release-id', releaseId);
   if (repairId) args.push('--repair-id', repairId);
-  if (options.automatic) args.push('--update-mode', 'auto');
+  if (options.recovery) {
+    const { cacheId, stamp, desktopVersion, bundleHash } = options.recovery;
+    args.push('--cache-id', cacheId, '--stamp', stamp, '--desktop-version', desktopVersion,
+      '--bundle-hash', bundleHash, '--update-mode', options.release);
+  } else if (options.automatic) args.push('--update-mode', 'auto');
   const matches = (result) => result.revision && result.releaseId === releaseId &&
     result.repairId === repairId && result.bridgeBuild === bridgeBuild;
   try {
@@ -497,6 +533,7 @@ export async function uninstallWindowsDesktop(input, { base = desktopProfile(inp
     await disableUpdates(base);
     await unlink(offlineCachePath(base)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
     await uninstallBridge({ base, startup });
+    await syncRepairShortcut(renderer, base, startup);
     await createDesktopStartup({ stateDir: base }).removeInstalled(renderer.dir);
     return uninstalled;
   });
@@ -516,7 +553,9 @@ function parseArgs(command, args) {
     ? new Set(['--app', '--release-id', '--state-dir', '--result', '--repair-id', '--cache-id', '--stamp', '--bridge-build'])
     : command === 'configure' ? new Set(['--app', '--terminal'])
     : ['safe', 'restore-entry'].includes(command) ? new Set(['--app', '--state-dir']) : new Set(['--app']);
-  if (['release-install', 'renderer-install'].includes(command)) allowed.add('--update-mode');
+  if (['release-install', 'renderer-install'].includes(command)) {
+    for (const key of ['--update-mode', '--desktop-version', '--bundle-hash']) allowed.add(key);
+  }
   const parsed = Object.create(null);
   for (let i = 0; i < args.length; i += 2) {
     const option = args[i];
@@ -562,11 +601,18 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       const updateMode = flags['--update-mode'] ?? 'auto';
       if (!['auto', 'manual'].includes(updateMode)) throw new Error('无效的更新方式。');
       const repair = command === 'repair-install' ? { cacheId: flags['--cache-id'], stamp: flags['--stamp'] } : undefined;
+      const recovery = !repair && flags['--cache-id'] ? {
+        id: repairId, cacheId: flags['--cache-id'], stamp: flags['--stamp'],
+        desktopVersion: flags['--desktop-version'], bundleHash: flags['--bundle-hash'],
+      } : undefined;
+      if (recovery && (!releaseId || !repairId || !recovery.stamp || !recovery.desktopVersion || !recovery.bundleHash)) {
+        throw new Error('invalid-recovery-request');
+      }
       const result = command === 'renderer-install' ? await installCachedRenderer(input, {
         sourceDir: sourceRoot, releaseId, repairId, bridgeBuild: flags['--bridge-build'], base: flags['--state-dir'],
-        automatic: flags['--update-mode'] === 'auto',
+        automatic: Boolean(recovery) || flags['--update-mode'] === 'auto', recovery, release: updateMode,
       }) : await installWindowsDesktop(input, {
-        base: flags['--state-dir'], release: command === 'release-install' ? updateMode : undefined, repair,
+        base: flags['--state-dir'], release: command === 'release-install' ? updateMode : undefined, repair, recovery,
         applyRenderer: (path, info) => applyWindowsRenderer(path, { ...info, releaseId, repairId }, receipt + '.renderer'),
       });
       await writeJson(receipt, result);

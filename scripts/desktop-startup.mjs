@@ -2,7 +2,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSafeMode } from './feature-settings.mjs';
-import { offlineCachePath } from './repair-state.mjs';
+import { cacheSource, offlineCachePath } from './repair-state.mjs';
 import { discoverKimi, verifyPortableEntry, windowsPowerShell } from './runtime-platform.mjs';
 import { windowsShortcutArguments } from './runtime-shortcuts.mjs';
 import { isCanaryProfile, readJson, withProcessLock } from './update-state.mjs';
@@ -90,11 +90,20 @@ public class LoginLink {
 '@
 `;
 
-async function loginShortcut(shell, action, portable, launch, canary) {
+async function windowsLink(shell, action, portable, launch, canary, repair = false) {
+  const label = canary ? 'XTools Canary' : 'XTools';
+  const repairMark = 'kimi-code-xtools repair ' + (canary ? 'canary' : 'stable');
   const { stdout } = await shell(`
-    $folder = [Environment]::GetFolderPath('Startup', 'DoNotVerify')
-    if (!$folder) { throw 'The current-user Startup folder is unavailable.' }
+    $folder = [Environment]::GetFolderPath('${repair ? 'Programs' : 'Startup'}', 'DoNotVerify')
+    if (!$folder) { throw 'The current-user shortcut folder is unavailable.' }
     $path = Join-Path $folder $env:XTOOLS_LOGIN_NAME
+    if ($env:XTOOLS_REPAIR_ZH) {
+      $zh = Join-Path $folder $env:XTOOLS_REPAIR_ZH
+      if ((Test-Path -LiteralPath $zh) -or
+          ((Get-UICulture).TwoLetterISOLanguageName -eq 'zh' -and !(Test-Path -LiteralPath $path))) {
+        $path = $zh
+      }
+    }
     $action = $env:XTOOLS_LOGIN_ACTION
     $mark = $env:XTOOLS_LOGIN_MARK
     $target = $env:XTOOLS_LOGIN_TARGET
@@ -147,8 +156,10 @@ async function loginShortcut(shell, action, portable, launch, canary) {
       [Console]::Write('missing-target')
     }
   `, { env: { ...process.env, XTOOLS_LOGIN_ACTION: action,
-    XTOOLS_LOGIN_NAME: canary ? 'Kimi Code Canary XTools.lnk' : 'Kimi Code XTools.lnk', XTOOLS_LOGIN_MARK: portable ? portableMark : installerMark,
-    XTOOLS_LOGIN_OTHER_MARK: portable ? installerMark : portableMark, XTOOLS_LOGIN_TARGET: launch?.file ?? '',
+    XTOOLS_LOGIN_NAME: repair ? 'Repair ' + label + '.lnk' : canary ? 'Kimi Code Canary XTools.lnk' : 'Kimi Code XTools.lnk',
+    XTOOLS_REPAIR_ZH: repair ? '修复 ' + label + '.lnk' : '',
+    XTOOLS_LOGIN_MARK: repair ? repairMark : portable ? portableMark : installerMark,
+    XTOOLS_LOGIN_OTHER_MARK: repair ? repairMark : portable ? installerMark : portableMark, XTOOLS_LOGIN_TARGET: launch?.file ?? '',
     XTOOLS_LOGIN_ARGUMENTS: launch?.args ?? '', XTOOLS_LOGIN_ICON: launch?.icon ?? '',
     XTOOLS_LOGIN_WINDOW: launch?.minimized ? '7' : '1' } });
   const state = stdout.trim();
@@ -156,8 +167,22 @@ async function loginShortcut(shell, action, portable, launch, canary) {
   return { state };
 }
 
+// Installed clients only. Both the worker and the runtime survive replacement
+// of the official resources directory and deletion of the extracted installer.
+export async function repairShortcut(stateDir, cache, { shell = windowsPowerShell } = {}) {
+  const canary = isCanaryProfile(stateDir);
+  if (!cache) return windowsLink(shell, 'disable', false, null, canary, true);
+  if (!/^[0-9a-f]{16}$/.test(cache.id)) throw new Error('invalid-recovery-cache');
+  const script = join(cacheSource(stateDir, cache.id), 'scripts', 'release-updater.mjs');
+  if (await realpath(script) !== script) throw new Error('invalid-recovery-cache');
+  const args = windowsShortcutArguments([script, stateDir, 'repair-manual']);
+  if (args.length > 1023) throw new Error('shortcut-arguments-too-long');
+  const icon = join(dirname(dirname(cache.app)), canary ? 'Kimi Code Canary.exe' : 'Kimi Code.exe');
+  return windowsLink(shell, 'enable', false, { file: process.execPath, args, icon, minimized: true }, canary, true);
+}
+
 export function createDesktopStartup({ stateDir, portable = false, launcher, platform = process.platform, shell = windowsPowerShell }) {
-  const shortcut = (action, launch) => loginShortcut(shell, action, portable, launch, isCanaryProfile(stateDir));
+  const shortcut = (action, launch) => windowsLink(shell, action, portable, launch, isCanaryProfile(stateDir));
   const root = portable ? dirname(dirname(stateDir)) : dirname(stateDir);
   const lock = join(root, 'desktop-startup.pid');
   const supported = platform === 'win32';

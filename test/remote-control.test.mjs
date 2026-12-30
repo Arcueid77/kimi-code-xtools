@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
+import { kapController } from '../scripts/desktop-contract.mjs';
 import { searchAcrossDevices } from '../src/cross-device-search.mjs';
 import { installRemoteAdapter } from '../src/remote-adapter.mjs';
 import { originalBody, originalPath, remoteHost, remoteId, tagRemote } from '../src/remote-identity.mjs';
@@ -175,13 +176,29 @@ test('the bridge permits Desktop 1.7.1 PUT preflight and writes only on the auth
   body.delivery = 'queue';
   assert.equal((await put(path)).status, 200);
   assert.deepEqual(submitted[1], ['POST', '/devices/office/api/v1/sessions/same/prompts', { content: [], prompt_id: 'p_01-A' }]);
-  const modern = ['1.7.1', '1.7.2', '1.8.0', '1.8.1'];
+  const modern = ['1.7.1', '1.7.2', '1.8.0', '1.8.1', '1.9.0'];
   for (const desktop of modern) {
     version = 'kimi-code-desktop/' + desktop;
     assert.equal((await put(path)).status, 200);
     assert.deepEqual(submitted.at(-1), ['PUT', '/devices/office/api/v1/sessions/same/prompts/p_01-A', body]);
   }
   assert.equal(submitted.length, 2 + modern.length);
+});
+
+test('prompt discovery follows the active KAP engine and rejects missing or ambiguous routes', () => {
+  const route = 'method:\x60PUT\x60,path:\x60/sessions/{session_id}/prompts/{prompt_id}\x60';
+  const files = { 'src-kap.cjs': route, 'src-docs.cjs': route };
+  const read = name => files[name];
+  assert.equal(kapController(read, 'legacy'), 'legacy');
+  files['engine.cjs'] = 'require("./engine-host-a.cjs")';
+  files['engine-host-a.cjs'] = 'require("./src-other.cjs")';
+  assert.throws(() => kapController(read, route), /engine routes/);
+  files['engine-host-a.cjs'] += ';require("./src-kap.cjs")';
+  assert.equal(kapController(read, 'legacy'), route);
+  files['engine-host-a.cjs'] += ';require("./src-docs.cjs")';
+  assert.throws(() => kapController(read, 'legacy'), /engine routes/);
+  files['engine.cjs'] += ';require("./engine-host-b.cjs")';
+  assert.throws(() => kapController(read, 'legacy'), /engine host/);
 });
 
 function fixtureWindow() {

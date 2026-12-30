@@ -35,6 +35,8 @@
 2. 完整解压 `*-windows-x64-portable.zip`，双击解压目录里的 `Launch.cmd`。客户端使用自己的账号、项目与会话。
 3. 启动器优先查找当前用户的安装位置，再检查系统安装位置，也识别 Canary 和 Preview。自定义安装可指定 EXE 或目录。
 
+官方更新可能直接启动普通客户端。此时从托盘退出 Kimi Code，再用便携入口打开。启动器只连接自己启动并验证归属的进程。便携模式没有安装入口需要修复，也不会自动更新便携包。若官方接口改动导致加载失败，请解压适配新版的便携包。
+
 ```powershell
 .\Launch.cmd --app "D:\Apps\Kimi Code\Kimi Code.exe"
 .\Launch.cmd --status
@@ -56,7 +58,13 @@
 
 下载 `*-windows-x64.zip`，完整解压后双击 `Install.cmd`，再正常重开 Kimi Code Desktop。自定义安装位置可传入 `Install.cmd --app "安装目录"`。
 
-Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动。Stable、Beta 和 Canary 分别读取 GitHub Pages 上的 `update.json`，从 GitHub Release 下载安装包，应用前核对安装包和标签提交。官方客户端升级替换入口时，后台可用离线缓存恢复并验证。需要手动处理时，从对应版本的 ZIP 运行 `Repair.cmd` 或 `Uninstall.cmd`，再重开客户端。[更新与修复流程](feature-management.md#升级检查与恢复)
+Windows 安装器写入独立渲染入口，维护后台随 Windows 登录启动。Stable、Beta 和 Canary 分别读取 GitHub Pages 上的 `update.json`，从 GitHub Release 下载安装包，应用前核对安装包和标签提交。
+
+**升级后找不到入口时**，从 Windows 开始菜单打开 **修复 XTools** 或 **修复 XTools Canary**。这两个入口分别使用当前用户目录下的缓存和维护程序，解压目录可以移走。修复会先查本地缓存，必要时检查所选频道，并在安装新版前询问。系统安装目录可能需要 Windows 管理员授权。
+
+后台自动修复也会先查缓存。若需等待适配版，开启「自动检查更新」后会立即检查并每隔 30 分钟复查，打开「发现后自动安装」后才会自动安装。修复完成后，已加载 XTools 的空闲窗口会自行刷新。窗口如果早于修复打开，请保存草稿，切到新建会话后按 `Ctrl+R`，或正常退出并重开客户端。
+
+旧版后台需要先安装一次具备此功能的安装包。找不到快捷方式或缓存缺失时，下载兼容版本运行 `Install.cmd`。同版本离线重装可用 `Repair.cmd`，卸载用 `Uninstall.cmd`。[更新与修复流程](feature-management.md#升级检查与恢复)
 
 在解压目录打开 PowerShell，运行 `.\Install.cmd --help`。若帮助列出以下参数，直接使用当前安装版本对应的包即可，无需安装 Node.js 或 npm。
 
@@ -114,4 +122,5 @@ macOS 打包脚本支持可选的 Developer ID 签名和公证。向目标 runne
 - **Start at sign-in.** In **XTools → Settings → Interface & editing**, turn on **Start at sign-in** to open Kimi Code through the current installation or portable launcher when you sign in. It is off by default and applies to your Windows account. Windows Startup apps can disable this entry. After moving the portable package, turn the setting off and on from the new location. To remove the portable startup entry before deleting the package, run `Launch.cmd --remove-login-entry`.
 - **Shortcuts and safe mode.** Add or remove the current user's shortcuts with `--desktop-entry`, `--start-menu-entry`, `--remove-desktop-entry`, or `--remove-start-menu-entry`. Use `--safe` to stop the enhancement, and `--enable` before the next launcher start to resume. The portable launcher leaves Desktop's files intact and needs no administrator access.
 - **Installer.** Extract the ZIP ending in `windows-x64.zip`, open `Install.cmd`, and reopen Desktop. This mode supports native remote terminals, Release updates, and repair after Desktop upgrades. Open PowerShell in the extracted folder and run `.\Install.cmd --help`. Use `--status`, `--safe on`, `--safe off` or `--terminal on` / `off` if listed. Use the package matching the installed release and reopen Desktop after changes. For v0.6.3 run `.\runtime\node.exe .\payload\scripts\desktop-doctor.mjs` to check the installation.
+- **After a Desktop upgrade.** Search Start for **Repair XTools** or **Repair XTools Canary**. The helper tries the offline cache first. If it needs a compatible release, automatic checks run immediately and then every 30 minutes on your selected channel. Manual repair asks before installing a new release. A window opened before repair may need a restart. Older installations need a compatible `Install.cmd` package to add this shortcut. For portable mode, quit Desktop fully and reopen it with `Launch.cmd`.
 - **Maintenance.** The recovery launcher restarts a stopped maintenance process. In **XTools → Settings → Version & maintenance**, choose **Recover service** if the helper is disconnected. The updater becomes available after the helper passes its health check.

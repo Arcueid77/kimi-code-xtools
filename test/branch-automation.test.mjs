@@ -5,9 +5,27 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { greenPush, publish, restore } from '../scripts/branch-automation.mjs';
 import { repository, makeBundle, syncCanary } from '../scripts/branch-candidate.mjs';
-import { contractDelta } from '../scripts/compatibility-check.mjs';
+import { contractDelta, preflightRenderer } from '../scripts/compatibility-check.mjs';
 
 const rows = JSON.parse(readFileSync(new URL('../scripts/desktop-builds.json', import.meta.url)));
+test('Canary browser preflight caches only passes per renderer and probe revision, without changing approval', async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'xtools-preflight-'));
+  t.after(() => rmSync(cache, { recursive: true }));
+  const feed = { name: 'canary', support: 'unverified', contract: { hash: 'c'.repeat(64) } };
+  let attempts = 0;
+  const run = async () => { attempts++; };
+  await assert.rejects(preflightRenderer(cache, 'v1', feed, async () => { throw Error('missing control'); }));
+  assert.deepEqual(await preflightRenderer(cache, 'v1', feed, run), { passed: true, cached: false });
+  assert.equal((await preflightRenderer(cache, 'v1', feed, run)).cached, true);
+  await preflightRenderer(cache, 'v2', feed, run);
+  feed.contract.hash = 'a'.repeat(64);
+  await preflightRenderer(cache, 'v2', feed, run);
+  assert.equal(feed.support, 'unverified');
+  await preflightRenderer(cache, 'v3', { ...feed, name: 'latest' }, run);
+  await preflightRenderer(cache, 'v3', { ...feed, support: 'matched' }, run);
+  assert.equal(attempts, 3);
+});
+
 test('interface reports distinguish missing capabilities from renderer-only changes', () => {
   const previous = rows.at(-1);
   const contract = { ...previous, version: '9.9.9', hash: 'c'.repeat(64) };

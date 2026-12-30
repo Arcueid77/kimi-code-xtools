@@ -4,7 +4,7 @@
 
 **Kimi Code Desktop 的开源增强工具箱。** 在历史会话里找回上周跑过的命令，把本机 CLI 会话导入桌面，或请另一个模型在右侧栏审阅代码。用多台电脑时，还能在同一窗口继续远端对话并处理审批。
 
-**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.2) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
+**[下载稳定版](https://github.com/Arcueid77/kimi-code-xtools/releases/latest)** · [Beta 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.7.0-beta.6) · [Canary 版](https://github.com/Arcueid77/kimi-code-xtools/releases/tag/v1.6.1-canary.1) · [功能实拍](#功能实拍) · [安装与卸载](docs/installation.md) · [交给 Agent 安装](#交给-agent-安装) · [更新记录](CHANGELOG.md)
 
 | Windows x64 | 选择安装包 | 怎么打开 |
 | --- | --- | --- |
@@ -209,7 +209,7 @@ npm run desktop:install -- --app "D:\Apps\Kimi Code"
 
 ### 功能管理与安全模式
 
-**客户端兼容性**　Windows 安装版按 Kimi Code 的版本和前端文件摘要判断是否自动安装。已核对 1.6.1、1.7.0、1.7.1、1.7.2、1.8.0 和 1.8.1 的指定构建。Canary 单独按构建审核。其他构建默认只提示。打开 **XTools → 功能** 查看各项探测结果。符合回退条件时，**设置 → 版本与维护** 提供上一版入口。[查看兼容矩阵](docs/compatibility.md)
+**客户端兼容性**　Windows 安装版按 Kimi Code 的版本和前端文件摘要判断是否自动安装。已核对 1.6.1、1.7.0、1.7.1、1.7.2、1.8.0、1.8.1 和 1.9.0 的指定构建。Canary 单独按构建审核。其他构建默认只提示。打开 **XTools → 功能** 查看各项探测结果。符合回退条件时，**设置 → 版本与维护** 提供上一版入口。[查看兼容矩阵](docs/compatibility.md)
 
 在 **XTools → 功能** 可以逐项选择 **自动、开启或关闭**。自动和开启都会执行兼容探测。关闭会清理该功能的界面和运行资源。界面会显示受影响的依赖、降级原因及重启要求。
 
@@ -268,7 +268,11 @@ npm run desktop:update -- enable
 
 ### Kimi Code 升级后的自动修复
 
-Windows 安装器会在客户端目录外保留离线缓存。Kimi Code 升级后，如果 XTools 入口或资源缺失，维护后台会核对客户端版本和主模块 SHA-256。已验证构建会自动恢复上次安装的版本，未验证构建会暂停修复，已知不兼容版本禁止安装。这项离线修复独立于 GitHub Release 检查。
+**Windows 安装版**会先尝试从本地缓存恢复。若缓存尚未适配，已开启自动检查的后台会立即查找当前频道的兼容版本，之后每 30 分钟复查。只有客户端版本和主模块 SHA-256 均已审核，且你开启了自动安装，后台才会安装新版。
+
+入口消失时，可以在 Windows 开始菜单搜索 **修复 XTools**。手动修复会在安装新版前询问。旧版没有此快捷方式时，请下载适配当前客户端的安装包，运行 `Install.cmd`。
+
+**Windows 便携版**没有写入客户端的入口。官方升级后若看不到 XTools，请正常退出 Kimi Code，再从 `Launch.cmd` 或便携快捷方式打开。若新版接口有变化，请换用兼容的便携包。
 
 如果状态显示「已修复，待刷新」，当前窗口可能还没有加载 XTools。可以正常退出并重开 Kimi Code，或先切到「新建会话」再按 `Ctrl+R`。已安装版本和修复状态可通过 `npm run desktop:update -- status` 查看。
 

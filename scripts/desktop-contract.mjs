@@ -4,6 +4,21 @@ import { join } from 'node:path';
 import { nativeControls } from './native-ui.mjs';
 import { patchTerminalEntry } from './terminal-entry.mjs';
 
+// Newer desktops run KAP in a utility process. Follow only the engine's actual
+// direct dependencies, never a coincidental route in swagger or bundled docs.
+export function kapController(read, legacy) {
+  const engine = read('engine.cjs');
+  if (!engine) return legacy;
+  const imports = (source, prefix) => [...new Set([...source.matchAll(/require\("\.\/([\w-]+\.cjs)"\)/g)]
+    .map(match => match[1]).filter(name => name.startsWith(prefix)))];
+  const hosts = imports(engine, 'engine-host-');
+  if (hosts.length !== 1) throw new Error('Unrecognized KAP engine host');
+  const modules = imports(read(hosts[0]), 'src-').map(read)
+    .filter(source => /method:\x60(?:POST|PUT)\x60,path:\x60\/sessions\/\{session_id\}\/prompts/.test(source));
+  if (modules.length !== 1) throw new Error('Unrecognized KAP engine routes');
+  return modules[0];
+}
+
 // Inspect only the installed resources. Do not load modules from the app or run its installer.
 function application(bytes) {
   const files = JSON.parse(bytes.toString('utf8', 16, 16 + bytes.readUInt32LE(12))).files;
@@ -16,7 +31,8 @@ function application(bytes) {
   };
   const controllers = Object.entries(files.out.files).filter(([name]) => /^controller-[\w-]+\.cjs$/.test(name));
   if (controllers.length !== 1) throw new Error('Unrecognized KAP controller');
-  return { version: JSON.parse(read(files['package.json'])).version, controller: read(controllers[0][1]),
+  const controller = kapController(name => files.out.files[name] && read(files.out.files[name]), read(controllers[0][1]));
+  return { version: JSON.parse(read(files['package.json'])).version, controller,
     preload: files.out.files['preload.cjs'] ? read(files.out.files['preload.cjs']) : '' };
 }
 
@@ -39,8 +55,10 @@ export function inspectResources(resources) {
     ? 'api' : shared?.includes('loadWorkspaces') ? 'store' : null;
   // A file path bridge alone doesn't imply that Sidebar handles directory drops.
   const folderDrop = preload.includes('getPathForFile') && ['getPathForFile', 'webkitGetAsEntry()?.isDirectory',
-    'folderPaths', '"addWorkspacePaths",', 'onAddWorkspacePaths:', 'addWorkspaceByPath(', '"workspace_drop"']
-    .every(token => main.includes(token)) && shared?.includes('.addWorkspace(') === true;
+    'folderPaths', '"addWorkspacePaths",', 'onAddWorkspacePaths:', '"workspace_drop"']
+    .every(token => main.includes(token)) && shared?.includes('.addWorkspace(') === true &&
+    (main.includes('addWorkspaceByPath(') || (/\{addWorkspaceByPath:[\w$]+,createWorkspace:/.test(main) &&
+      shared.includes('addWorkspaceByPath:')));
   const undo = ['conversation.undoTooltip', 'conversation.undoConfirm', 'undoTurnId', ':undo`,{turn_id:',
     'removed_turn_ids', 'loadComposerForEdit'].every(token => main.includes(token)) &&
     ['mainUndoTarget', '.undoSession(', '"turns.removed"', 'turn_ids'].every(token => shared?.includes(token)) &&
