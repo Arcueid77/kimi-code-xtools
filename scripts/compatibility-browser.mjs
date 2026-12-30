@@ -530,7 +530,8 @@ async function exercise(manifest, boot) {
         },
       });
       const defaults = featurePreset();
-      for (const id in defaults.features) if (id !== 'chat.parallel') defaults.features[id] = 'off';
+      if (defaults.features['chat.parallel'] !== 'off') throw new Error('Parallel must require opt-in');
+      for (const id in defaults.features) defaults.features[id] = id === 'chat.parallel' ? 'on' : 'off';
       const resumed = createFeatureRuntime(background, app, { ...boot, nativeUi: manifest }, defaults);
       await resumed.nativeUi.load();
       let evidence, requests = 0;
