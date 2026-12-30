@@ -935,7 +935,7 @@ async function exercise(manifest, boot) {
     checkOnDemand(defaults, 'en');
     const remember = defaults.querySelector('fieldset > .xtools-advisor-check:not(.xtools-advisor-consent) input');
     remember.click();
-    if (defaults.querySelector('[type="submit"]').textContent !== 'Save' ||
+    if (defaults.querySelector('[type="submit"]').textContent !== 'Save as host default' ||
         !defaults.querySelector('.xtools-advisor-hint').textContent.includes('compaction')) throw new Error('Missing host guide opt-in');
     defaults.querySelector('.xtools-advisor-consent input').click();
     defaults.requestSubmit();
@@ -984,7 +984,7 @@ async function exercise(manifest, boot) {
     if (!trigger.title.includes('On-demand advisor active') || await send('continue-again') !== 1) throw new Error('Repeated guide');
     const { advisorSettings } = await import('/src/advisor.mjs');
     const prefs = advisorSettings(window.localStorage);
-    prefs.write(hostId, prefs.read('local'));
+    prefs.write(hostId, prefs.read('local'), undefined, true);
     await resume(remoteChat);
     checkState('pending');
     if (await send('background-1', true) !== 2 || guide()) throw new Error('Remote steer left instructions pending');
@@ -1201,6 +1201,122 @@ async function exercise(manifest, boot) {
     trigger.click();
     if (!dock()?.querySelector('[data-advisor-retry="review"]')) throw new Error('Missing review retry');
     if (closed !== 2 || submissions.length !== sentBefore + 1) throw new Error('Unexpected automatic consultation or feedback');
+    trigger.click();
+    const preset = {
+      primary: { id: 'review', provider: 'managed:kimi-code', role: 'quality', effort: 'high' },
+      second: { id: 'b', provider: 'beta', role: 'security' },
+      mode: 'steps', forward: true, every: 9, seconds: 88, timeout: 55, calls: 6, tokens: 1350,
+    };
+    const refreshPrefs = async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: prefs.key }));
+      advisors.paint();
+      await tick();
+    };
+    async function openSettings(expected) {
+      if (!advisors.open()) throw new Error('Missing advisor settings');
+      await tick();
+      const dialog = document.querySelector('.xtools-advisor-dialog[open]');
+      dialog.style.width = '320px';
+      const form = dialog.querySelector('form');
+      const source = dialog.querySelector('.xtools-advisor-source');
+      if (source?.dataset.source !== expected || !trigger.title.includes(source.firstElementChild.textContent)) {
+        throw new Error('Advisor source mismatch: ' + expected + ' / ' + trigger.title);
+      }
+      const save = form.querySelector('button[type="submit"]');
+      const permission = form.querySelector('.xtools-advisor-consent input');
+      const remember = form.querySelector('.xtools-advisor-remember input');
+      if (remember.checked || !save.disabled) throw new Error('Pristine form can overwrite settings');
+      const advanced = form.querySelector('details');
+      advanced.open = true;
+      if (dialog.scrollWidth > dialog.clientWidth + 1) throw new Error('Narrow advisor configuration overflow');
+      return { form, source, save, permission, remember, forward: advanced.querySelector('input[type="checkbox"]'),
+        timeout: advanced.querySelector('input[max="300"]') };
+    }
+    const setNumber = (input, value) => {
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    prefs.write('local', preset, undefined, true);
+    await refreshPrefs();
+    for (const lang of ['zh', 'en']) {
+      document.documentElement.lang = lang;
+      const session = 'settings-' + lang;
+      await resume(session);
+      checkState('configured', true);
+      const inherited = await openSettings('inherited');
+      const { form, permission, remember, forward, timeout, save } = inherited;
+      if (!permission.checked || !forward.checked || timeout.value !== '55' ||
+          [...form.querySelectorAll('input[type=number]')].map(el => el.value).join() !== '9,88,6,55,1350' ||
+          !['review', 'quality', 'high', 'steps', 'b', 'security'].every(id => form.querySelector('option[value="' + id + '"]:checked'))) {
+        throw new Error('Incomplete inherited settings');
+      }
+      form.requestSubmit();
+      if (!form.isConnected || prefs.resolve(session, 'local').source !== 'inherited') throw new Error('No-op submit wrote an override');
+      setNumber(timeout, 42);
+      if (save.disabled || !permission.checked) throw new Error('Timeout lost consent');
+      setNumber(timeout, 55);
+      if (!save.disabled) throw new Error('Reverting a change must restore disabled Save');
+      forward.click();
+      if (permission.checked || !save.disabled) throw new Error('Forwarding change kept permission');
+      forward.click();
+      chooseAdvisorOption(form, 'architecture');
+      if (!permission.checked || save.disabled) throw new Error('Changing review focus lost consent');
+      const second = form.querySelector('details .xtools-advisor-model');
+      second.value = 'c';
+      second.dispatchEvent(new Event('change', { bubbles: true }));
+      if (permission.checked || !save.disabled) throw new Error('Same-provider model swap kept consent');
+      permission.click();
+      remember.click();
+      if (permission.checked) throw new Error('A new chat grant expanded to host scope');
+      remember.click();
+      second.value = 'b';
+      second.dispatchEvent(new Event('change', { bubbles: true }));
+      setNumber(timeout, 42);
+      form.requestSubmit();
+      await tick();
+      if (prefs.read('local').timeout !== 55 || prefs.read(session, 'local').timeout !== 42) throw new Error('Chat changed host defaults');
+      const chat = await openSettings('sessionOnly');
+      chat.remember.click();
+      if (chat.permission.checked || !chat.save.disabled) throw new Error('Promotion must require host permission');
+      chat.permission.click();
+      chat.form.requestSubmit();
+      await tick();
+      if (prefs.read('local').timeout !== 42 || prefs.resolve(session, 'local').source !== 'inherited') {
+        throw new Error('Promoted chat stopped following defaults');
+      }
+      prefs.write('local', preset, undefined, true);
+      await refreshPrefs();
+      const changed = await openSettings('inherited');
+      if (changed.timeout.value !== '55' || !changed.permission.checked) throw new Error('Default update did not propagate');
+      changed.permission.click();
+      if (changed.save.disabled) throw new Error('Missing permission revocation');
+      changed.form.requestSubmit();
+      await tick();
+      checkState('revoked');
+      if (advisors.pickerEvidence !== 'advisor-revoked') throw new Error('Revoked advisor appears active in diagnostics');
+      if (prefs.read(session, 'local').primary || !prefs.read('local').primary) throw new Error('Revocation scope mismatch');
+      const paused = await openSettings('sessionOnly');
+      if (paused.permission.checked || paused.timeout.value !== '55') throw new Error('Revoked values not preserved');
+      paused.source.querySelector('button').click();
+      await tick();
+      checkState('configured', true);
+      if (prefs.resolve(session, 'local').source !== 'inherited') throw new Error('Could not restore host defaults');
+    }
+    const entries = JSON.parse(localStorage.getItem(prefs.key));
+    entries.push({ key: 'legacy-settings', settings: preset });
+    localStorage.setItem(prefs.key, JSON.stringify(entries));
+    await resume('legacy-settings');
+    checkState('needsConsent');
+    if (advisors.pickerEvidence !== 'advisor-needs-consent') throw new Error('Missing consent status in diagnostics');
+    const legacy = await openSettings('sessionOnly');
+    if (legacy.permission.checked || !legacy.forward.checked) throw new Error('Legacy consent was assumed or choices lost');
+    legacy.permission.click();
+    legacy.form.requestSubmit();
+    await tick();
+    checkState('configured', true);
+    if (!(await openSettings('sessionOnly')).permission.checked || closed !== 2 || submissions.length !== sentBefore + 1) {
+      throw new Error('Consent not persisted or unexpected review on settings change');
+    }
     await scope.dispose();
     if (document.querySelector('.xtools-advisor-trigger, .xtools-advisor-dialog, .xtools-advisor-strip, .xtools-advisor-toggle, [data-xtools-advisor]') ||
         controls.panelVisible.value ||

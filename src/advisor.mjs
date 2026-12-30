@@ -31,8 +31,18 @@ export function preferences(value) {
   return result;
 }
 
-// Keep consent local to the account, host and conversation. No question,
-// advice, credential or message body is saved in preferences or exports.
+// The owner key includes account, space, host and (for overrides) session.
+// Scheduling intervals, limits and review style never change the recipients.
+export function sharingScope(owner, value) {
+  const s = preferences(value);
+  if (!s.primary) return;
+  const recipient = model => model && [model.provider, model.id];
+  return JSON.stringify([1, owner, recipient(s.primary), recipient(s.second), s.mode,
+    Boolean(s.second && s.parallel), s.forward, s.autoInstructions]);
+}
+
+// Keep the configured values available for editing even if consent is absent.
+// Only the effective settings may reach the engine or the prompt interceptor.
 export function advisorSettings(storage, portable) {
   const key = 'kimi-code-xtools.advisor.' + (portable ? 'portable.' : '') + 'v1';
   function list() {
@@ -41,19 +51,44 @@ export function advisorSettings(storage, portable) {
       return Array.isArray(values) ? values.filter(x => typeof x?.key === 'string') : [];
     } catch { return []; }
   }
+  function resolve(id, defaults = id) {
+    const entries = list();
+    const explicit = entries.findLast(x => x.key === id);
+    const fallback = entries.findLast(x => x.key === defaults);
+    const entry = explicit ?? fallback;
+    const source = id === defaults ? 'hostDefault' : explicit ? 'sessionOnly' : 'inherited';
+    const settings = preferences(entry?.settings);
+    const scope = sharingScope(entry?.key, settings);
+    const authorized = Boolean(scope && entry.grant === scope);
+    return {
+      source, settings, authorized, hasDefault: Boolean(fallback?.settings?.primary),
+      revoked: Boolean(scope && entry.grant === null),
+      effective: authorized ? settings : preferences(),
+    };
+  }
   return {
     key, instructionsKey: key + '.instructions',
-    hasInstructions() { return list().some(x => preferences(x.settings).autoInstructions); },
-    read(id, defaults) {
-      const entries = list();
-      const explicit = entries.findLast(x => x.key === id);
-      return preferences((explicit ?? entries.findLast(x => x.key === defaults))?.settings);
+    resolve,
+    hasInstructions() {
+      const seen = new Set();
+      return list().reverse().some(entry => {
+        if (seen.has(entry.key)) return false;
+        seen.add(entry.key);
+        return entry.settings?.autoInstructions === true && entry.settings.mode === 'smart' &&
+          Boolean(entry.grant) && entry.grant === sharingScope(entry.key, entry.settings);
+      });
     },
-    write(id, value, defaults) {
-      const entries = list().filter(x => x.key !== id && x.key !== defaults);
-      // Keep an explicit opt-out even after a default is set or changed.
-      if (value !== undefined) entries.push({ key: id, settings: value ? preferences(value) : null });
-      if (defaults && defaults !== id && value?.primary) entries.push({ key: defaults, settings: preferences(value) });
+    read(id, defaults) { return resolve(id, defaults).effective; },
+    write(id, value, defaults, approved = false) {
+      // Promoting a chat to the host default removes its override atomically.
+      // null explicitly opts out. undefined removes just this key (inherit).
+      const owner = value?.primary && defaults ? defaults : id;
+      const entries = list().filter(x => x.key !== id && x.key !== owner);
+      if (value !== undefined) {
+        const settings = value ? preferences(value) : null;
+        const grant = approved === true ? sharingScope(owner, settings) : null;
+        entries.push({ key: owner, settings, grant });
+      }
       storage.setItem(key, JSON.stringify(entries));
     },
   };

@@ -92,19 +92,77 @@ test('advisor preferences are scoped, respect opt-outs and never persist chat co
   assert.equal(store.read('a', 'host').primary, undefined);
   assert.equal(db.size, 0);
   const settings = { mode: 'smart', primary: model, forward: true, prompt: 'private', calls: 500, timeout: -2 };
-  store.write('a', settings, 'host');
+  store.write('a', settings, 'host', true);
   assert.equal(store.read('b', 'host').forward, true);
   assert.equal(store.read('b', 'other-host').primary, undefined);
   assert.equal(advisorSettings(storage, true).read('a').primary, undefined);
-  assert.equal(store.read('a').calls, 3);
-  assert.equal(store.read('a').timeout, 120);
+  assert.equal(store.read('a', 'host').calls, 3);
+  assert.equal(store.read('a', 'host').timeout, 120);
+  assert.equal(store.read('a').primary, undefined);
   assert.equal(db.get(store.key).includes('private'), false);
   store.write('a', null);
-  store.write('host', settings);
+  store.write('host', settings, undefined, true);
   assert.equal(store.read('a', 'host').primary, undefined);
   store.write('host', undefined);
   assert.equal(store.read('b', 'host').primary, undefined);
   assert.equal(preferences({ ...settings, mode: 'invalid' }).forward, false);
+});
+
+test('promoting removes a chat override, updated defaults reach followers, and restore removes even a saved opt-out', () => {
+  let raw;
+  const store = advisorSettings({ getItem: () => raw, setItem: (key, value) => { raw = value; } });
+  const config = { primary: model, second, mode: 'smart', parallel: false, forward: true, autoInstructions: true, calls: 4 };
+  store.write('chat', config, undefined, true);
+  assert.equal(store.resolve('chat', 'host').source, 'sessionOnly');
+  store.write('chat', config, 'host', true);
+  assert.deepEqual(JSON.parse(raw).map(row => row.key), ['host']);
+  assert.equal(store.resolve('chat', 'host').source, 'inherited');
+  assert.equal(store.resolve('host', 'host').source, 'hostDefault');
+  assert.equal(store.hasInstructions(), true);
+  store.write('other', { ...config, timeout: 55 }, undefined, true);
+  store.write('host', { ...config, timeout: 80 }, undefined, true);
+  assert.equal(store.read('chat', 'host').timeout, 80);
+  assert.equal(store.read('other', 'host').timeout, 55);
+  store.write('chat', null);
+  assert.equal(store.resolve('chat', 'host').source, 'sessionOnly');
+  assert.equal(store.read('chat', 'host').primary, undefined);
+  store.write('chat', undefined);
+  assert.deepEqual(store.read('chat', 'host'), preferences({ ...config, timeout: 80 }));
+  store.write('host', undefined);
+  assert.equal(store.read('chat', 'host').primary, undefined);
+  assert.equal(store.read('other', 'host').timeout, 55);
+});
+
+test('unconfirmed, changed or revoked grants preserve editable settings but never provide executable preferences', () => {
+  const config = preferences({ primary: model, second, mode: 'smart', forward: true, autoInstructions: true });
+  let raw = JSON.stringify([{ key: 'host', settings: config }]);
+  const store = advisorSettings({ getItem: () => raw, setItem: (key, value) => { raw = value; } });
+  const pending = store.resolve('chat', 'host');
+  assert.deepEqual(pending.settings, config);
+  assert.equal(pending.authorized, false);
+  assert.equal(store.hasInstructions(), false);
+  assert.equal(store.read('chat', 'host').primary, undefined);
+  store.write('host', config, undefined, true);
+  const [entry] = JSON.parse(raw);
+  for (const change of [{ primary: { ...model, id: 'new' } }, { primary: { ...model, provider: 'other' } },
+    { second: undefined }, { parallel: false }, { forward: false }, { mode: 'steps' }, { autoInstructions: false }]) {
+    raw = JSON.stringify([{ ...entry, settings: { ...config, ...change } }]);
+    assert.equal(store.read('chat', 'host').primary, undefined);
+    assert.equal(store.hasInstructions(), false);
+  }
+  raw = JSON.stringify([{ ...entry, key: 'other-host' }]);
+  assert.equal(store.read('chat', 'other-host').primary, undefined);
+  raw = JSON.stringify([{ ...entry, settings: { ...config, timeout: 45, every: 4, seconds: 42, calls: 8, tokens: 999,
+    primary: { ...model, role: 'security', effort: '' } } }]);
+  assert.equal(store.read('chat', 'host').timeout, 45);
+  assert.equal(store.hasInstructions(), true);
+  store.write('chat', config, undefined, false);
+  assert.equal(store.resolve('chat', 'host').revoked, true);
+  assert.equal(store.read('chat', 'host').primary, undefined);
+  assert.equal(store.read('sibling', 'host').timeout, 45);
+  store.write('host', config, undefined, false);
+  assert.equal(store.hasInstructions(), false);
+  assert.equal(store.read('sibling', 'host').primary, undefined);
 });
 
 test('catalog, provider, reasoning effort and budget are checked before creating an agent', () => {

@@ -780,6 +780,25 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
 .xtools-advisor-dialog header .xtools-workspace-button { min-block-size: 26px; min-inline-size: 0; background: transparent; }
 .xtools-advisor-dialog header button:hover { color: var(--color-text); background: var(--color-hover); }
 .xtools-advisor-dialog form:not([hidden]) { grid-template-columns: minmax(0, 1fr); gap: 0; margin: 0; }
+.xtools-advisor-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--advisor-gutter);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  border-block-end: var(--p-hairline) solid var(--advisor-line);
+}
+.xtools-advisor-source .xtools-workspace-button {
+  min-block-size: 24px;
+  font-size: inherit;
+  color: var(--color-accent);
+  padding: var(--space-1) var(--space-2);
+}
+.xtools-advisor-dialog .xtools-advisor-remember { padding: var(--space-2) var(--advisor-gutter); }
+.xtools-advisor-dialog form > button[type="submit"]:disabled { opacity: .48; cursor: default; }
 .xtools-advisor-options {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

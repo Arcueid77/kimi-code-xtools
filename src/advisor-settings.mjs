@@ -1,6 +1,6 @@
 import { lineIcon as glyph } from './native-ui.mjs';
 import { ui, button } from './advisor-ui.mjs';
-import { limits, modes, preferences, roles } from './advisor.mjs';
+import { limits, modes, preferences, roles, sharingScope } from './advisor.mjs';
 
 // Keep native keyboard handling and let the browser mirror the chosen option.
 function pickerFace(select) {
@@ -78,7 +78,7 @@ export function advisorModelChoices(models, store, host) {
 
 export function renderForm(window, box, context, data, t, apply) {
   const { document } = window;
-  const { settings, models, choices } = data;
+  const { settings, models, choices, source, authorized } = data;
   const form = ui(document, 'form');
   const group = parent => {
     const grid = ui(document, 'div', '', 'xtools-advisor-grid');
@@ -101,21 +101,39 @@ export function renderForm(window, box, context, data, t, apply) {
           ui(document, 'span', ' · ', 'xtools-advisor-separator'), ui(document, 'span', choice.source, 'xtools-advisor-provider'));
       }
     }
+    // A missing model or a reused ID must not turn into "No advisor", or
+    // silently bind the saved settings to a different provider.
+    if (value && !select.value) {
+      const missing = new Option(value.id + ' · ' + value.provider + ' · ' + t.missingModel, 'unavailable:' + value.id);
+      missing.disabled = true;
+      select.add(missing);
+      missing.selected = true;
+    }
     const grid = group(controls);
     const role = addSelect(grid, t.role, options(roles), value?.role);
     const effort = addSelect(grid, t.effort, []);
     function refresh() {
-      const model = models.find(m => m.id === select.value);
+      const model = select.selectedOptions[0]?.disabled ? null : models.find(m => m.id === select.value);
       select.title = select.selectedOptions[0]?.title || label;
       grid.hidden = !model;
       effort.replaceChildren(new Option(t.follow, ''));
       for (const level of model?.efforts ?? []) effort.add(new Option(level, level));
-      if (model && model.id === value?.id && model.efforts.includes(value.effort)) effort.value = value.effort;
-      effort.parentElement.hidden = !model?.efforts.length;
+      if (model?.id === value?.id && model?.provider === value?.provider && value?.effort) {
+        if (!model.efforts.includes(value.effort)) {
+          const missing = new Option(value.effort + ' · ' + t.missingModel, value.effort);
+          missing.disabled = true;
+          effort.add(missing);
+        }
+        effort.value = value.effort;
+      }
+      effort.parentElement.hidden = !model?.efforts.length && !effort.value;
     }
     select.addEventListener('change', refresh);
     refresh();
-    return { select, read() {
+    return { select, get missing() {
+      return Boolean(select.selectedOptions[0]?.disabled || select.value && effort.selectedOptions[0]?.disabled);
+    }, read() {
+      if (select.selectedOptions[0]?.disabled) return value;
       const model = models.find(m => m.id === select.value);
       if (model) return { id: model.id, provider: model.provider, role: role.value, effort: effort.value };
     } };
@@ -153,22 +171,42 @@ export function renderForm(window, box, context, data, t, apply) {
   }
   advanced.append(ui(document, 'p', t.bounds));
   const auto = check(advanced, t.auto, settings.forward);
-  const remember = context.session && check(advanced, t.remember, false);
+  const remember = context.session && check(fields, t.remember, false);
+  if (remember) remember.parentElement.classList.add('xtools-advisor-remember');
   const sharing = ui(document, 'span');
   const consent = ui(document, 'span');
-  consent.append(sharing, ui(document, 'small', t.disclosure));
-  const permission = check(fields, consent, false);
-  permission.required = true;
+  const hint = ui(document, 'small');
+  hint.setAttribute('role', 'status');
+  consent.append(sharing, ui(document, 'small', t.disclosure), hint);
+  const permission = check(fields, consent, authorized);
   permission.parentElement.classList.add('xtools-advisor-consent');
   const save = button(document, t.save, null, true);
   save.type = 'submit';
   form.append(save);
   const hostDefault = () => !context.session || remember.checked;
   const insertOnSave = () => !hostDefault() && data.canInsert && mode.value === 'smart' && settings.mode !== 'smart';
+  function read() {
+    return preferences({
+      primary: primary.read(), second: second.read(), parallel: mode.value !== 'smart' || strategy.value === 'both',
+      forward: auto.checked, mode: mode.value,
+      autoInstructions: mode.value === 'smart' && (settings.mode !== 'smart' || settings.autoInstructions),
+      ...Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.valueAsNumber])),
+    });
+  }
+  const owner = source === 'sessionOnly' ? context.key : context.defaults;
+  const savedScope = authorized && sharingScope(owner, settings);
+  let checkedScope = savedScope;
+  let withdrawn = false;
+  function scopeOf(config) {
+    // An inherited host grant also covers narrower changes in this chat.
+    // A chat grant can never authorize a host-wide default.
+    const hostScope = sharingScope(context.defaults, config);
+    return hostDefault() || hostScope === savedScope ? hostScope : sharingScope(context.key, config);
+  }
   function scheduleHint() {
     if (mode.value === 'smart') {
       help.hidden = false;
-      help.textContent = hostDefault() ? t.hostHelp : t.smartHelp;
+      help.textContent = hostDefault() || source === 'inherited' ? t.hostHelp : t.smartHelp;
       return;
     }
     const hint = { steps: t.stepsHelp, timer: t.timerHelp }[mode.value];
@@ -178,14 +216,10 @@ export function renderForm(window, box, context, data, t, apply) {
   }
   function refresh() {
     fields.hidden = fields.disabled = !primary.select.value;
-    save.hidden = !primary.select.value && !settings.primary;
-    save.textContent = primary.select.value && insertOnSave() ? t.saveInsert : t.save;
     const smart = mode.value === 'smart';
-    if (remember && remember.parentElement.parentElement !== (smart ? fields : advanced)) {
-      if (smart) help.after(remember.parentElement);
-      else advanced.append(remember.parentElement);
+    for (const [index, option] of [...second.select.options].entries()) {
+      if (index <= models.length) option.disabled = Boolean(option.value && option.value === primary.select.value);
     }
-    for (const option of second.select.options) option.disabled = Boolean(option.value && option.value === primary.select.value);
     if (primary.select.value && primary.select.value === second.select.value) {
       second.select.value = '';
       second.select.dispatchEvent(new Event('change'));
@@ -197,38 +231,56 @@ export function renderForm(window, box, context, data, t, apply) {
     inputs.seconds.disabled = inputs.seconds.parentElement.hidden = mode.value !== 'timer';
     auto.parentElement.hidden = mode.value === 'manual';
     scheduleHint();
-    active.textContent = [second.select.value && t.two, !auto.parentElement.hidden && auto.checked && t.forwarding,
-      remember?.checked && t.hostDefault].filter(Boolean).join(' · ');
+    active.textContent = [second.select.value && t.two, !auto.parentElement.hidden && auto.checked && t.forwarding].filter(Boolean).join(' · ');
     const providers = new Map();
-    for (const picker of [primary, second]) {
-      const choice = choices.get(picker.select.value);
-      if (choice) providers.set(choice.provider, choice.source);
+    const config = read();
+    for (const recipient of [config.primary, config.second].filter(Boolean)) {
+      const choice = choices.get(recipient.id);
+      providers.set(recipient.provider, choice?.provider === recipient.provider ? choice.source : recipient.provider);
     }
     sharing.title = [...providers.keys()].join(', ');
     sharing.textContent = t.consent([...providers.values()].join(', '));
+    const scope = scopeOf(config);
+    const missing = primary.missing || second.missing;
+    const existing = Boolean(scope && scope === savedScope);
+    if (checkedScope !== scope) checkedScope = existing && !withdrawn ? scope : undefined;
+    permission.checked = Boolean(scope && checkedScope === scope && !missing);
+    permission.required = !existing;
+    permission.disabled = missing;
+    const revoking = existing && !permission.checked && !missing;
+    const promoting = remember?.checked && source === 'sessionOnly';
+    const changed = JSON.stringify(config) !== JSON.stringify(settings);
+    if (!config.primary) {
+      save.disabled = !settings.primary;
+      save.textContent = context.session ? t.disable : t.clear;
+    } else {
+      save.disabled = missing || form.matches(':invalid') || !(changed || promoting || revoking || !existing && permission.checked);
+      save.textContent = revoking ? (hostDefault() ? t.revokeHost : t.revokeSession) :
+        hostDefault() ? t.saveDefault : insertOnSave() ? t.saveInsert : t.saveSession;
+    }
+    hint.textContent = missing ? t.changed : revoking ? t.revokeHint :
+      permission.checked ? (existing ? t.granted : t.approveOnSave) : data.revoked && !changed ? t.revoked : t.needsConsent;
+    return { config, revoking };
   }
   form.addEventListener('input', e => {
-    if (e.target !== permission) permission.checked = false;
-    if (e.target === inputs.every || e.target === inputs.seconds) scheduleHint();
+    if (e.target.type === 'number') refresh();
   });
   form.addEventListener('change', e => {
-    if (e.target === permission) return;
-    permission.checked = false;
+    if (e.target === permission) {
+      const scope = scopeOf(read());
+      if (scope === savedScope) withdrawn = !permission.checked;
+      checkedScope = permission.checked ? scope : undefined;
+    }
     refresh();
   });
   refresh();
   form.onsubmit = event => {
     event.preventDefault();
-    if (!primary.select.value) {
-      if (settings.primary) apply(context.session ? null : undefined);
-      return;
-    }
-    const config = preferences({
-      primary: primary.read(), second: second.read(), parallel: mode.value !== 'smart' || strategy.value === 'both',
-      forward: auto.checked, mode: mode.value, autoInstructions: mode.value === 'smart',
-      ...Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.valueAsNumber])),
-    });
-    if (config.primary && permission.checked) apply(config, remember?.checked, insertOnSave());
+    const { config, revoking } = refresh();
+    if (save.disabled) return;
+    if (!config.primary) return apply(context.session ? null : undefined);
+    if (revoking) return apply(settings, remember?.checked, false, false);
+    if (permission.checked) apply(config, remember?.checked, insertOnSave(), true);
   };
   box.append(form);
   return primary.select;

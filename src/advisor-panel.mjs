@@ -181,6 +181,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     const slot = sessions.acquire(target);
     if (slot) {
       slot.target = target;
+      slot.profile = settings.resolve(target.key, target.defaults);
       slot.valid = () => !scope.signal.aborted && bound === slot && slot.active() && context()?.key === target.key;
     }
     return slot;
@@ -215,19 +216,23 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     }
     updateTracking();
   }
-  function save(value, remember, withInstructions = false) {
+  function save(value, remember, withInstructions = false, approved = false) {
     if (!bound?.valid()) return;
-    const { target, choices } = bound;
+    const { target, choices, profile, settings: previous } = bound;
     try {
-      settings.write(target.key, value, remember ? target.defaults : undefined);
-      sessions.sync();
-      if (!bound.active()) {
-        bound = select(target);
-        bound.choices = choices;
+      if (JSON.stringify(settings.resolve(target.key, target.defaults)) !== JSON.stringify(profile)) {
+        sessions.sync();
+        bind(target);
+        schedule();
+        return;
       }
-      if (value?.autoInstructions) guides.arm(target, 'next', true);
+      settings.write(target.key, value, remember ? target.defaults : undefined, approved);
+      sessions.sync();
+      bound = select(target);
+      bound.choices = choices;
+      if (bound.settings.autoInstructions && !previous.autoInstructions) guides.arm(target, 'next', true);
       updateTracking();
-      if (withInstructions && guides.status(target) !== 'active') insert();
+      if (withInstructions && bound.settings.autoInstructions && guides.status(target) !== 'active') insert();
       else {
         const editor = fromComposer && mainEditor();
         close();
@@ -240,30 +245,46 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     const current = bound;
     if (!current?.valid()) return;
     const seq = ++formId;
-    const { target, settings: options, kap } = current;
+    const { target, profile, kap } = current;
+    const options = profile.settings;
     const t = tr();
+    const valid = () => current.valid() && seq === formId;
+    const apply = (...args) => { if (valid()) save(...args); };
+    const source = ui(doc, 'div', '', 'xtools-advisor-source');
+    source.dataset.source = profile.source;
+    const label = profile.source === 'inherited' && !profile.hasDefault ? t.inherited + ' · ' + t.noDefault : t[profile.source];
+    source.append(ui(doc, 'span', label));
+    if (profile.source === 'sessionOnly') source.append(button(doc, t.inherit, () => apply(undefined)));
     loading?.abort();
     loading = new AbortController();
     const signal = loading.signal;
-    content.replaceChildren(ui(doc, 'p', t.loading));
+    content.replaceChildren(source, ui(doc, 'p', t.loading));
     try {
       const models = await kap.catalog(signal);
-      if (!current.valid() || seq !== formId) return;
-      content.replaceChildren();
-      if (models.length) {
+      if (!valid()) return;
+      content.replaceChildren(source);
+      if (models.length || options.primary) {
         const choices = advisorModelChoices(models, modelStore?.(), target.host);
         current.choices = choices;
+        current.unavailable = [options.primary, options.second].some(recipient => recipient &&
+          !models.some(m => m.id === recipient.id && m.provider === recipient.provider &&
+            (!recipient.effort || m.efforts.includes(recipient.effort))));
         const canInsert = fromComposer && Boolean(mainEditor());
-        const model = renderForm(window, content, target, { settings: options, models, choices, canInsert }, t, save);
+        const model = renderForm(window, content, target, { ...profile, models, choices, canInsert }, t, apply);
+        schedule();
         if (doc.activeElement === dismiss || doc.activeElement === dialog) model.focus({ preventScroll: true });
       } else content.append(ui(doc, 'p', t.catalog));
     } catch (error) {
-      if (!current.valid() || seq !== formId) return;
-      content.replaceChildren(ui(doc, 'p', errorLabel(error?.reviewCode)), button(doc, t.retry, configure));
+      if (!valid()) return;
+      content.replaceChildren(source, ui(doc, 'p', errorLabel(error?.reviewCode)), button(doc, t.retry, configure));
     }
     const foot = ui(doc, 'div', '', 'xtools-workflow-actions');
-    if (target.session && options.primary && !content.querySelector('form')) foot.append(button(doc, t.disable, () => save(null)));
-    if (settings.read(target.defaults).primary) foot.append(button(doc, t.clear, () => {
+    if (options.primary && (current.unavailable || !content.querySelector('form'))) {
+      if (profile.authorized) foot.append(button(doc, target.session ? t.revokeSession : t.revokeHost, () => apply(options)));
+      if (target.session) foot.append(button(doc, t.disable, () => apply(null)));
+    }
+    if (profile.hasDefault) foot.append(button(doc, t.clear, () => {
+      if (!valid()) return;
       try { settings.write(target.defaults, undefined); sessions.sync(); detach(); schedule(); } catch { note = 'storage'; schedule(); }
     }));
     if (foot.childElementCount) content.append(foot);
@@ -293,7 +314,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     if (!bound?.valid()) return;
     const t = tr();
     const { target, settings: values, engine } = bound;
-    const next = values.primary && target.session ? tab ?? 'results' : 'config';
+    const next = values.primary && target.session ? tab ?? (bound.unavailable ? 'config' : 'results') : 'config';
     const docked = anchor && (sidebar.active || next === 'results' && sidebar.reveal(automatic));
     if (automatic && !docked) return;
     if (docked && dialog.open) dialog.close();
@@ -356,8 +377,10 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
   }
   function advisorState() {
     if (!bound) return 'unavailable';
-    if (!bound.settings.primary) return 'off';
+    if (!bound.settings.primary) return bound.profile.revoked ? 'revoked' : bound.profile.settings.primary ? 'needsConsent' : 'off';
     if (bound.engine.busy) return 'consulting';
+    if (bound.target.offline) return 'unavailable';
+    if (bound.unavailable) return 'changed';
     if (bound.settings.mode !== 'smart') return 'configured';
     if (bound.checking) return 'checking';
     return guides.status(bound.target);
@@ -382,7 +405,7 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       t.used + ' ' + spent.calls + '/' + bound.settings.calls + ' · ' + usage].filter(Boolean).join('   /   ');
     if (notice.textContent !== message) notice.textContent = message;
     if (panel === 'results') {
-      consult.disabled = engine.busy;
+      consult.disabled = engine.busy || Boolean(bound.unavailable || bound.target.offline);
       consult.hidden = engine.busy;
       stop.hidden = !engine.busy && !engine.watching;
       stop.textContent = engine.busy ? t.cancel : t.stopWatching;
@@ -459,13 +482,13 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
       if (slot.nextElementSibling !== entry) slot.after(entry);
     } else if (slot.previousElementSibling !== entry) slot.before(entry);
     const state = advisorState();
-    const status = [config?.primary?.id, config?.mode === 'smart' && t.smart, stateLabel(state, t)];
+    const status = [bound && t[bound.profile.source], bound?.profile.settings.primary?.id, config?.mode === 'smart' && t.smart, stateLabel(state, t)];
     entry.disabled = !bound;
     entry.title = [t.title, ...(bound ? status : [t.host]), engine?.pending ? t.handoff :
       engine?.watching && state === 'active' && waiting()].filter(Boolean).join(' · ');
     entry.setAttribute('aria-label', entry.title);
     entry.dataset.state = state;
-    entry.dataset.enabled = String(Boolean(config?.primary && (config.mode !== 'smart' ||
+    entry.dataset.enabled = String(Boolean(config?.primary && !bound.unavailable && !target.offline && (config.mode !== 'smart' ||
       (!bound.checking && guides.status(target) === 'active'))));
     entry.dataset.busy = String(Boolean(engine?.busy));
     const name = entry.lastElementChild;
@@ -528,8 +551,11 @@ export function mountAdvisors(window, app, { scope, language, context, hostTarge
     get pickerEvidence() {
       if (!entry.isConnected) return 'awaiting-composer';
       if (entry.disabled) return 'advisor-host-unavailable';
+      const state = advisorState();
+      if (state === 'needsConsent') return 'advisor-needs-consent';
+      if (['revoked', 'unavailable', 'changed'].includes(state)) return 'advisor-' + state;
       if (!bound?.settings.primary) return 'picker-no-advisor';
-      return bound.settings.mode === 'smart' ? 'advisor-' + advisorState() : 'advisor-selected';
+      return bound.settings.mode === 'smart' ? 'advisor-' + state : 'advisor-selected';
     },
     get tracking() { return Boolean(stopTracking); },
     observe(raw) {
