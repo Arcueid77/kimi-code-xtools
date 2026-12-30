@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { featurePreset } from '../src/feature-config.mjs';
+import { featurePreset, normalizeFeatures, setFeatureMode } from '../src/feature-config.mjs';
 import { createParallel } from '../scripts/parallel.mjs';
 import { attempt, runner } from '../scripts/parallel-runner.mjs';
 import { parallelIdentity, parallelKap } from '../scripts/parallel-kap.mjs';
@@ -240,13 +240,31 @@ test('validation cannot be replaced with a model claim and a failing final canno
   await assert.rejects(f.act('choose', job, job.candidates[0]), /stale/);
 });
 
-test('off in all presets, no dispatch on invalid consent, unsafe paths, disabled or safe mode', async t => {
-  for (const profile of ['standard', 'compatible', 'full']) assert.equal(featurePreset(profile).features['chat.parallel'], 'off');
+test('Parallel entry defaults on for fresh and pre-Parallel profiles and respects saved modes', () => {
+  const id = 'chat.parallel';
+  for (const profile of ['standard', 'compatible', 'full', 'custom']) {
+    const previous = featurePreset(profile);
+    assert.equal(previous.features[id], 'on');
+    delete previous.features[id];
+    assert.equal(normalizeFeatures(previous).features[id], 'on');
+    for (const mode of ['off', 'auto']) {
+      const saved = setFeatureMode(featurePreset(profile), id, mode);
+      assert.equal(normalizeFeatures(saved).features[id], mode);
+      assert.equal(normalizeFeatures(previous, saved).features[id], mode);
+    }
+  }
+});
+
+test('no dispatch on invalid consent, unsafe paths, disabled or safe mode', async t => {
   for (const input of ['../parent', 'X:\\file', '.git/config', 'a/.env', 'nested/../file', '//server']) assert.throws(() => selection(input));
   assert.throws(() => configuration({ ...baseConfig, mode: 'git' }, catalog), /branches/);
   assert.throws(() => configuration({ ...baseConfig, test: 'echo other' }, catalog), /invalid/);
   assert.throws(() => decision(result('B'), [{ label: 'A' }]), /verdict/);
   const f = await fixture(t);
+  assert.deepEqual(await f.request('status'), { job: null });
+  await assert.rejects(f.start({ confirm: false }), /invalid/);
+  await assert.rejects(f.start({ mode: 'git', branches: false }), /branches/);
+  assert.equal(f.sessions.size, 0);
   await setSafeMode(f.base, true);
   await assert.rejects(f.start(), /disabled/);
   await setSafeMode(f.base, false);
@@ -407,7 +425,7 @@ test('candidate deadline aborts the exact prompt and never retries it', async t 
   assert.equal(job.phase, 'ready');
 });
 
-test('authenticated control route is local, opt-in and revoked immediately', async t => {
+test('Parallel status is local and authenticated by default, disabling revokes access immediately', async t => {
   const base = await temporary(t);
   const host = await startControlHost({ stateDir: base, monitorUpdates: false });
   t.after(() => host.close());
@@ -416,16 +434,19 @@ test('authenticated control route is local, opt-in and revoked immediately', asy
     headers: { origin: 'app://renderer', authorization: 'Bearer ' + host.endpoint.secret,
       'content-type': 'application/json', ...override }, body: JSON.stringify(body) });
   const input = { action: 'status', parent: 'session_local', scope: 'profile' };
-  assert.equal((await post('/parallel', input)).status, 403);
-  const settings = featurePreset();
-  settings.features['chat.parallel'] = 'on';
-  assert.equal((await post('/features', settings)).status, 200);
   assert.equal((await post('/parallel', input, { origin: 'https://example.org' })).ok, false);
   assert.equal((await post('/parallel', input, { authorization: '' })).ok, false);
   assert.deepEqual(await (await post('/parallel', input)).json(), { job: null });
   assert.equal((await post('/parallel', { ...input, parent: 'xrc_remote' })).ok, false);
-  await post('/features', featurePreset());
+  const off = setFeatureMode(featurePreset(), 'chat.parallel', 'off');
+  assert.equal((await post('/features', off)).status, 200);
   assert.equal((await post('/parallel', input)).status, 403);
+  const old = { ...off, features: { ...off.features } };
+  delete old.features['chat.parallel'];
+  assert.equal((await post('/features', old)).status, 200);
+  assert.equal((await post('/parallel', input)).status, 403);
+  assert.equal((await post('/features', setFeatureMode(off, 'chat.parallel', 'on'))).status, 200);
+  assert.deepEqual(await (await post('/parallel', input)).json(), { job: null });
 });
 
 test('only an explicit local provider scope accepts the Desktop no-login 401', async () => {

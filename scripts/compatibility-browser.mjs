@@ -361,6 +361,18 @@ async function exercise(manifest, boot) {
       start.control.settings = async () => ({ settings: saved ?? clean });
       start.workspacePage.show('overview');
       await tick();
+      const shortcut = shell.querySelector('[data-action="parallel-settings"]');
+      if (shortcut?.textContent.trim() !== (lang === 'zh' ? '设置并行实现' : 'Parallel settings')) {
+        throw new Error('Missing Parallel settings shortcut: ' + lang);
+      }
+      shortcut.click();
+      await tick();
+      const mode = document.activeElement;
+      if (!mode?.matches('select.xtools-feature-select') || mode.value !== 'off' ||
+          mode.getAttribute('aria-label') !== (lang === 'zh' ? '并行实现' : 'Parallel') ||
+          !mode.getClientRects().length || saved) throw new Error('Parallel shortcut must only focus its setting');
+      start.workspacePage.show('overview');
+      await tick();
       const enable = shell.querySelector('[data-guide="local-search"]');
       if (enable?.textContent.trim() !== label || saved) throw new Error('Missing search opt-in: ' + lang);
       enable.click();
@@ -427,6 +439,25 @@ async function exercise(manifest, boot) {
       pin.focus();
       pin.click();
       if (getComputedStyle(tooltip).visibility !== 'visible' || !tooltip.textContent.includes('50 TPS')) throw new Error('TPS detail');
+      // A visible tooltip can still be painted behind the new-chat card.
+      // Sample their actual overlap, temporarily enabling pointer hit testing.
+      const inputCard = main.firstElementChild;
+      inputCard.style.height = '140px';
+      tooltip.style.pointerEvents = 'auto';
+      for (const draft of [false, true]) {
+        main.classList.toggle('empty-composer', draft);
+        if (draft && boot.emptyComposerScope) main.setAttribute(boot.emptyComposerScope, '');
+        const tip = tooltip.getBoundingClientRect();
+        const box = inputCard.getBoundingClientRect();
+        const x = tip.left + tip.width / 2;
+        const top = Math.max(tip.top, box.top), bottom = Math.min(tip.bottom, box.bottom);
+        if (bottom <= top || !tooltip.contains(document.elementFromPoint(x, (top + bottom) / 2))) {
+          throw new Error('TPS tooltip behind ' + (draft ? 'new chat' : 'chat') + ' card: ' +
+            getComputedStyle(tooltip).zIndex + '/' + getComputedStyle(inputCard).zIndex);
+        }
+      }
+      tooltip.style.removeProperty('pointer-events');
+      if (getComputedStyle(tooltip).pointerEvents !== 'none') throw new Error('TPS tooltip blocks editor');
       pin.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       if (getComputedStyle(tooltip).visibility !== 'hidden') throw new Error('TPS dismiss');
       let opens = 0;
@@ -473,12 +504,39 @@ async function exercise(manifest, boot) {
     app.append(sideComposer);
     app.append(composer);
     if (boot.reviewed && !/^1\.[67]\./.test(boot.desktopVersion)) {
+      // A background reload can suspend both the first animation frame and resize notifications.
+      const background = new Proxy(probeWindow, {
+        get(target, key) {
+          if (key === 'requestAnimationFrame') return () => 1;
+          if (key === 'cancelAnimationFrame') return () => {};
+          if (key === 'ResizeObserver') return undefined;
+          if (key === 'location') return new URL(target.location.href);
+          return target[key];
+        },
+      });
+      const defaults = featurePreset();
+      for (const id in defaults.features) if (id !== 'chat.parallel') defaults.features[id] = 'off';
+      const resumed = createFeatureRuntime(background, app, { ...boot, nativeUi: manifest }, defaults);
+      await resumed.nativeUi.load();
+      let evidence, requests = 0;
+      resumed.control.requestIdentity = async () => ({ account: 'account' });
+      resumed.control.settings = async () => ({ settings: defaults });
+      resumed.control.report = async data => { evidence = data.features['chat.parallel'].evidence; };
+      resumed.control.parallel = async () => { requests++; };
+      resumed.start();
+      await tick();
+      if (evidence !== 'parallel-trigger-visible' || !composer.querySelector('.xtools-parallel-trigger') || requests) {
+        throw new Error('Parallel unavailable after background reload: ' + evidence);
+      }
+      await resumed.close();
+      if (app.querySelector('.xtools-parallel-trigger')) throw new Error('Residual Parallel entry');
       const { mountParallel } = await import('/src/parallel-panel.mjs');
       const parallelScope = createScope();
       let target = { session: 'session_fixture', key: 'account/fixture' }, job, sends = 0;
       const current = () => document.documentElement.lang;
       const parallel = mountParallel(window, app, {
         scope: parallelScope, context: () => target, language: current, nativeUi: runtime.nativeUi,
+        createParent() { sends++; },
         request: async ({ action, host, parent }) => {
           if (host !== target.host || parent !== target.session) throw new Error('Wrong Parallel device');
           if (action === 'status') return { job };
@@ -489,6 +547,21 @@ async function exercise(manifest, boot) {
       });
       const editor = composer.querySelector('.ProseMirror');
       editor.textContent = 'Task draft';
+      for (const project of [{ id: local.id, root: local.root }, { host: hostId, id: remote.id, root: remote.root }]) {
+        target = { project, host: project.host, key: 'draft/' + project.id };
+        parallel.paint();
+        parallel.paint();
+        const entry = composer.querySelector('.xtools-parallel-trigger');
+        if (!entry || entry !== composer.querySelector('.toolbar-right').firstElementChild ||
+            app.querySelectorAll('.xtools-parallel-trigger').length !== 1) throw new Error('Missing Parallel in new chat');
+        await parallel.open();
+        await tick();
+        const setup = document.querySelector('dialog.xtools-parallel[open]');
+        if (!setup?.textContent.includes(project.root) || sends) throw new Error('Parallel draft target mismatch');
+        setup.close();
+        await tick();
+      }
+      target = { session: 'session_fixture', key: 'account/fixture' };
       for (const lang of ['zh', 'en']) {
         document.documentElement.lang = lang;
         composer.style.width = lang === 'zh' ? '330px' : '720px';
@@ -1135,6 +1208,9 @@ export async function verifyBrowser(directory, resources, contract) {
   const file = manifest.MenuItem.file;
   const source = load(file);
   const boot = { desktopVersion: contract.version, bundleHash: contract.hash, terminal: contract.terminal, tray: contract.tray };
+  const mainStyles = readdirSync(assets).filter(name => /^main-[\w-]+\.css$/.test(name)).map(load).join('\n');
+  const emptyCard = /\.empty-composer\[(data-v-[\w-]+)\]\s+\.composer-card\s*\{[^}]+\}/.exec(mainStyles);
+  boot.emptyComposerScope = emptyCard?.[1];
   boot.reviewed = desktopSupport(boot) === 'matched';
   const provider = /\.provide\(([\w$]+),([\w$]+)=>([\w$]+)\(\2\)\?\.component\)/.exec(main);
   if (provider && manifest.Icon) {
@@ -1184,7 +1260,8 @@ export async function verifyBrowser(directory, resources, contract) {
     }
     if (path === '/native.css') {
       res.setHeader('content-type', 'text/css; charset=utf-8');
-      return res.end(readdirSync(assets).filter(name => /^(?:style|icons)-[\w-]+\.css$/.test(name)).map(load).join('\n'));
+      return res.end([...readdirSync(assets).filter(name => /^(?:style|icons)-[\w-]+\.css$/.test(name)).map(load),
+        emptyCard?.[0]].join('\n'));
     }
     if (path === '/src/styles.css') {
       res.setHeader('content-type', 'text/css; charset=utf-8');

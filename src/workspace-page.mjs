@@ -31,7 +31,7 @@ const labels = {
     notificationsDenied: '请在系统或客户端设置中允许通知。', notificationsUnavailable: '当前客户端的桌面通知不可用。',
     metrics: '当前会话', speed: '生成速度', firstToken: '主机首响应', cacheHit: '缓存命中率',
     metricHistory: '最近生成记录', timestamp: '时间', outputTokens: '输出 Token',
-    chat: '会话', standalone: '新建无项目会话', opening: '正在打开…',
+    chat: '会话', standalone: '新建无项目会话', parallelSettings: '设置并行实现', opening: '正在打开…',
     exportMarkdown: '导出会话 Markdown', exporting: '正在导出…', exportFailed: '无法导出会话，请检查会话是否可访问。',
     standaloneError: '无法打开无项目会话。请检查 Kimi 的本地服务和专用目录。',
     display: '界面与编辑', interfaceLanguage: '界面语言', followLanguage: '跟随 Kimi Code',
@@ -98,7 +98,7 @@ const labels = {
     notificationsDenied: 'Allow notifications in your system or Desktop settings.', notificationsUnavailable: 'Desktop notifications are unavailable.',
     metrics: 'Current conversation', speed: 'Generation speed', firstToken: 'Host first response', cacheHit: 'Cache hit rate',
     metricHistory: 'Recent generations', timestamp: 'Time', outputTokens: 'Output tokens',
-    chat: 'Conversation', standalone: 'New chat without a project', opening: 'Opening…',
+    chat: 'Conversation', standalone: 'New chat without a project', parallelSettings: 'Parallel settings', opening: 'Opening…',
     exportMarkdown: 'Export chat as Markdown', exporting: 'Exporting…', exportFailed: 'Could not export this chat. Check whether the conversation is available.',
     standaloneError: 'Could not open the standalone chat. Check the local Kimi service and working directory.',
     display: 'Interface & editing', interfaceLanguage: 'Interface language', followLanguage: 'Follow Kimi Code',
@@ -343,6 +343,7 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
               <div class="xtools-workspace-group">
                 <div class="xtools-workspace-row xtools-chat-actions">
                   <button type="button" class="xtools-workspace-button xtools-workspace-primary" data-action="standalone" data-requires="chat.standalone"></button>
+                  <button type="button" class="xtools-workspace-button" data-action="parallel-settings"></button>
                   <button type="button" class="xtools-workspace-button" data-action="export"></button>
                 </div>
                 <div data-requires="chat.standalone"><p class="xtools-workspace-notice" data-value="standaloneError" role="alert" hidden></p></div>
@@ -549,6 +550,10 @@ export function createWorkspacePage({ app, language, languageMode, setLanguageMo
       label: overview().opening ? copy.opening : copy.standalone, disabled: overview().opening, variant: 'primary',
       hidden: Boolean(features && !features.active('chat.standalone')), icon: 'chat-new',
     }));
+    register(main.querySelector('[data-action="parallel-settings"]'), () => {
+      select('features', true);
+      featurePage?.focusFeature('chat.parallel');
+    }, copy => ({ label: copy.parallelSettings, hidden: !features, icon: 'sliders' }));
     register(main.querySelector('[data-action="export"]'), () => void runExport(), (copy) => ({
       label: exporting ? copy.exporting : copy.exportMarkdown, disabled: exporting || !activeSession(), variant: 'secondary', icon: 'download',
     }));
