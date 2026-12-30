@@ -1,17 +1,23 @@
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { readJson, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 import { applyFinal, check, checkedRoot, cleanCopy, disjoint, hash, same } from './parallel-files.mjs';
 import { connectDesktop, localId } from './parallel-kap.mjs';
 import { configuration } from './parallel-review.mjs';
-import { attempt, participants, runner, usage } from './parallel-runner.mjs';
+import { projectKind } from './parallel-source.mjs';
+import { discoverValidation, selectedChecks } from './parallel-validation.mjs';
+import { attempt, available, participants, runner, usage } from './parallel-runner.mjs';
 import { remoteHostOrigin, remoteId, remoteIdOrigin } from '../src/remote-identity.mjs';
 
 const uuid = v => typeof v === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v);
 const moving = ['preparing', 'implementing', 'reviewing', 'integrating', 'recovering', 'applying', 'cleaning'];
-const available = row => row.state === 'passed';
+const remembered = config => ({
+  candidates: config.candidates, judge: config.judge, mode: config.mode, merge: config.merge,
+  test: config.test, command: config.command, script: config.script, cwd: config.cwd,
+  concurrency: config.concurrency, minutes: config.minutes, calls: config.calls, tokens: config.tokens,
+});
 function present(job, active) {
   if (!job) return null;
   const phase = !active && moving.includes(job.phase) ? 'interrupted' : job.phase;
@@ -25,6 +31,7 @@ function present(job, active) {
     id: job.id, epoch: job.epoch, phase, active, error: job.error, created: job.created, root: job.root,
     ...(job.host && { host: job.host, workspace: remoteId(job.host, job.workspace) }),
     task: job.config.task, acceptance: job.config.acceptance, mode: job.config.mode, merge: job.config.merge,
+    kind: job.kind, partial: job.partial, finalCheck: show(job.finalCheck), sections: job.sections?.map(show),
     calls: job.config.calls, used: job.used, tokens: job.config.tokens, total: usage(job),
     candidates: job.candidates.map(show), judge: show(job.judge), final: show(job.final),
     selected: job.selected, verdict: job.verdict, cleaned: job.cleaned, history: job.previous.map(show),
@@ -63,7 +70,7 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
         await persist();
         await work(engine);
       } catch (error) {
-        job.phase = 'failed';
+        job.phase = job.phase === 'applying' && error.parallel === 'readonly' ? 'ready' : 'failed';
         job.error = error.parallel ?? 'operation';
       } finally {
         try { await persist(); }
@@ -108,8 +115,17 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
     const owner = await kap.identity();
     const target = await kap.parent(parent);
     if (!host) for (const path of [base, scratch]) disjoint(target.root, path);
-    if (action === 'catalog') return { models: await kap.models(), root: target.root, idle: target.idle,
-      ...(host && { host, git: await kap.remote.canUseGit(parent), workspace: remoteId(host, target.workspace) }) };
+    const preferences = join(directory, 'options-' + hash(JSON.stringify([owner, host, target.workspace, target.root])) + '.json');
+    if (action === 'catalog') {
+      const options = await readJson(preferences);
+      const models = await kap.models();
+      const common = { models, root: target.root, workspace: target.workspace, idle: target.idle, options };
+      if (host) return { ...common, host, git: await kap.remote.canUseGit(parent), workspace: remoteId(host, target.workspace) };
+      const { kind, git } = await projectKind(target.root);
+      const { checks, truncated } = await discoverValidation(target.root);
+      return { ...common, kind, git, truncated, checks: checks.map(({ id, command, at, auto, script, missing }) =>
+        ({ id, command, at, auto, script, missing: Boolean(missing) })) };
+    }
     check(await allowed(), 'disabled');
     if (action === 'start') {
       check(uuid(run) && target.idle && input.previous === (job?.id ?? null) &&
@@ -118,6 +134,11 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
       if (host) check(input.config?.remote === true && input.config.workspace === remoteId(host, target.workspace) &&
         kap.remote.equal(input.config.root, target.root), 'stale');
       const config = configuration(input.config, models, Boolean(host));
+      if (!host && input.config.root !== undefined) check(same(target.root, input.config.root) &&
+        target.workspace === input.config.workspace, 'stale');
+      const plan = host ? undefined : selectedChecks(config,
+        ['auto','script'].includes(config.test) ? await discoverValidation(target.root) : undefined);
+      check(await allowed() && await kap.identity() === owner, 'stale');
       const home = join(directory, run), work = join(scratch, run);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await checkedRoot(directory);
@@ -127,7 +148,9 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
       }
       await mkdir(home, { mode: 0o700 });
       if (!host) await mkdir(work, { mode: 0o700 });
-      job = { id: run, created: Date.now(), key, owner, parent, host, workspace: target.workspace, root: target.root,
+      if (input.config.remember === true) await writeJson(preferences, remembered(config));
+      if (input.config.remember === false && await readJson(preferences)) await writeJson(preferences, null);
+      job = { id: run, created: Date.now(), key, owner, parent, host, workspace: target.workspace, root: target.root, plan,
         work, home, base: join(home, 'base'), phase: 'preparing', config, used: 0, epoch: 1, previous: [],
         candidates: config.candidates.map(({ model, strategy }, i) => attempt('ABCD'[i], model, strategy)),
         aliases: models.flatMap(m => [m.id, m.label, m.provider]).filter(v => typeof v === 'string') };
@@ -155,7 +178,7 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
     }
     check(!unknown, 'unknown');
     if (host && action === 'handoff') {
-      check(phase === 'ready' && target.idle && job.final?.state === 'passed' && input.digest === job.final.digest, 'stale');
+      check(phase === 'ready' && target.idle && available(job.final) && input.digest === job.final.digest, 'stale');
       await kap.remote.confirm(job, job.final);
       check(await allowed() && await kap.identity() === job.owner, 'stale');
       return { ...result(), verified: true };
@@ -169,7 +192,7 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
       return result();
     }
     if (action === 'apply') {
-      check(phase === 'ready' && target.idle && job.final?.state === 'passed' && input.digest === job.final.digest, 'stale');
+      check(phase === 'ready' && target.idle && available(job.final) && input.digest === job.final.digest, 'stale');
       return begin('applying', async engine => {
         await engine.guard();
         await applyFinal(job, { beforeWrite: () => engine.guard() });
@@ -181,6 +204,13 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
       return begin('cleaning', async engine => {
         try {
           for (const item of [...participants(job), ...job.previous]) {
+            if (item.validationRoot && item.validationDigest && !item.validationCleaned) {
+              const name = basename(item.validationRoot);
+              check(uuid(name) && same(item.validationRoot, join(job.work, name)), 'unsafe-path');
+              await engine.guard();
+              await cleanCopy(item.validationRoot, item.validationDigest);
+              item.validationCleaned = true;
+            }
             if (!item.root || item.native || !item.digest || item.cleaned) continue;
             check(uuid(item.id) && same(item.root, join(job.work, item.id)), 'unsafe-path');
             await engine.guard();
@@ -207,7 +237,10 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
       job.previous.push(row);
       job.candidates[job.candidates.indexOf(row)] = attempt(row.label, row.model, row.strategy);
     } else check(action === 'review' && passed.length, 'stale');
-    job.previous.push(...[job.final, job.judge].filter(Boolean));
+    job.previous.push(...[job.final, job.judge, job.finalCheck, ...(job.sections ?? [])].filter(Boolean));
+    delete job.finalCheck;
+    delete job.sections;
+    for (const candidate of job.candidates) delete candidate.notes;
     delete job.final;
     delete job.judge;
     delete job.selected;

@@ -61,7 +61,7 @@ async function fixture(t, options = {}) {
       turns.set(id, { status: 'ended', outcome: 'completed', items: [
         { type: 'user_message', prompt_ids: [promptId] },
         { type: 'tool_call', name: 'Shell', status: 'ended', outcome: 'completed',
-          input: { command: 'node --test --test-concurrency=1' }, output: state.output ?? '# pass 1\n# fail 0\n' },
+          input: { command: state.command ?? 'node --test --test-concurrency=1' }, exit_code: state.exit, output: state.output ?? '# pass 1\n# fail 0\n' },
         { type: 'assistant_message', text },
       ] });
       if (state.lost) throw new Error('lost acknowledgement');
@@ -71,7 +71,7 @@ async function fixture(t, options = {}) {
       entries: edited || state.dirty ? { 'answer.txt': 'modified' } : {} };
     if (op === 'fs:diff') return { path: body.path, truncated: false, diff:
       'diff --git a/answer.txt b/answer.txt\n--- a/answer.txt\n+++ b/answer.txt\n@@ -1 +1 @@\n-before\n+' + session.label + '\n' };
-    if (op === 'fs:list') return { items: edited ? [{ path: 'answer.txt', kind: 'file' }] : [], truncated: false };
+    if (op === 'fs:list') return { items: edited || id === 'session_parent' && state.discovery ? [{ path: 'answer.txt', kind: 'file' }] : [], truncated: false };
     if (op === 'fs:read') {
       const content = session.label ? (state.changed || session.label) + '\n' : state.source;
       return { path: body.path, content, size: Buffer.byteLength(content), encoding: 'utf-8', truncated: !!state.truncated };
@@ -172,6 +172,27 @@ test('RC on Linux uses native worktrees for a clean Git branch and checks test o
   assert.match(f.prompts[3].content[0].text, /\+A/);
 });
 
+test('remote auto mode discovers files through the bound parent and keeps static review unverified', async t => {
+  const f = await fixture(t, { discovery: true });
+  await f.start({ mode: 'auto', paths: '' });
+  const job = await f.result();
+  assert.equal(job.phase, 'ready', job.error);
+  assert.equal(job.final.state, 'unverified');
+  assert.match(job.final.diff, /answer\.txt/);
+  await assert.rejects(f.request('apply', { epoch: job.epoch, confirm: true, digest: job.final.digest }), /remote-write/);
+});
+
+test('remote custom validation requires the requested command and an actual successful exit code', async t => {
+  const command = 'node scripts/check.mjs';
+  for (const exit of [0, 1, undefined]) {
+    const f = await fixture(t, { command, exit });
+    await f.start({ test: 'custom', command });
+    const job = await f.result();
+    assert.equal(job.phase, exit === 0 ? 'ready' : 'failed');
+    if (exit !== 0) assert.ok(job.candidates.every(c => c.error === 'tests'));
+  }
+});
+
 test('unknown RC receipts survive reload, reconcile only the original prompt and never resend', async t => {
   const f = await fixture(t, { lost: true, hidden: true });
   await f.start({ concurrency: 1 });
@@ -181,7 +202,7 @@ test('unknown RC receipts survive reload, reconcile only the original prompt and
   await f.reload();
   f.state.hidden = false;
   await f.request('recover', { epoch: job.epoch, confirm: true });
-  assert.equal((await f.result()).candidates[0].state, 'passed');
+  assert.equal((await f.result()).candidates[0].state, 'unverified');
   assert.equal(f.prompts.length, 1);
 });
 

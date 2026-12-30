@@ -4,15 +4,18 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { advisorDelivery, matchesPrompt, reviewAnswer, reviewerUsage } from '../src/advisor-kap.mjs';
 import { redactSecrets } from '../src/secret-redaction.mjs';
-import { applyFinal, capture, changes, check, checkedRoot, digest, disjoint, manifest, prepareCopy, same, verifyTree } from './parallel-files.mjs';
+import { applyFinal, capture, changes, check, checkedRoot, digest, disjoint, file, manifest, prepareCopy, same, verifyTree } from './parallel-files.mjs';
+import { captureSource, sourceBroker, sourceHelp } from './parallel-source.mjs';
 import { idle } from './parallel-kap.mjs';
-import { decision, evaluation, implementation, synthesis, validateCode } from './parallel-review.mjs';
+import { decision, evaluation, implementation, reviewSections, sectionPrompt, synthesis, validateCode } from './parallel-review.mjs';
 
 export function attempt(label, model, strategy) {
   return { id: randomUUID(), label, model, strategy, state: 'waiting' };
 }
-export const participants = job => [...job.candidates, job.judge, job.final].filter(Boolean);
-const eligible = job => job.candidates.filter(r => r.state === 'passed');
+export const participants = job => [...job.candidates, ...(job.sections ?? []), job.judge, job.final, job.finalCheck].filter(Boolean);
+export const available = row => row?.state === 'passed' || row?.state === 'unverified';
+const eligible = job => job.candidates.filter(available);
+const reviewing = (job, row) => row === job.judge || row.reviewer;
 const uncertain = job => participants(job).some(row => row.state === 'unknown');
 const reason = error => error?.parallel ?? (error?.reviewCode ? 'answer' : 'operation');
 
@@ -45,14 +48,17 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
       ![...participants(job), ...job.previous].some(r => r.ended && !r.usage)), 'budget');
   }
   async function create(row, signal, winner) {
-    row.native = Boolean(job.git && (remote || row !== job.judge));
+    row.native = Boolean(job.git && (remote || !reviewing(job, row)));
     if (remote) {
       await guard(signal);
       await remote.prepare(job, row);
     } else if (!row.native) {
       row.root = join(job.work, row.id);
-      if (row === job.judge) await mkdir(row.root, { mode: 0o700 });
-      else await prepareCopy(job, row.root, winner?.seal, winner?.digest);
+      if (reviewing(job, row)) await mkdir(row.root, { mode: 0o700 });
+      else {
+        await prepareCopy(job, row.root, winner?.seal, winner?.digest);
+        if (job.sparse) row.inputs = { ...(winner?.inputs ?? job.files) };
+      }
     }
     await guard(signal);
     const created = await kap.create(job, row);
@@ -107,7 +113,7 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     signal.throwIfAborted();
     if (result && idle(current)) {
       row.answer = redactSecrets(result.text);
-      if (remote && row !== job.judge) row.validation = remote.validation(turn, config.test);
+      if (remote && !reviewing(job, row)) row.validation = remote.validation(turn, config.test, config.command);
       return true;
     }
     row.state = row.pending ? 'approval' : 'running';
@@ -124,7 +130,7 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
       // Collecting selected files can take time. Do not append to a chat the
       // user has started using while the remote snapshot was loading.
       check((await kap.turns(row)).turns?.length === 0, 'session');
-    } else if (row !== job.judge) {
+    } else if (!reviewing(job, row)) {
       const target = row === job.final ? job.selectedDigest : job.baseline;
       check(digest(await manifest(row.root, row.native ? job : {})) === target, 'baseline');
     }
@@ -135,6 +141,16 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     job.used++;
     // The intent must survive a crash BEFORE the sole billable PUT.
     await persist();
+    signal.throwIfAborted();
+    if (!remote && job.sparse && job.partial && !reviewing(job, row)) {
+      const close = await sourceBroker(job, row, { signal, guard, persist });
+      try { return await dispatch(row, prompt + '\n' + sourceHelp, signal); }
+      finally { await close(); }
+    }
+    return dispatch(row, prompt, signal);
+  }
+
+  async function dispatch(row, prompt, signal) {
     signal.throwIfAborted();
     let ack;
     try { ack = advisorDelivery(await kap.submit(row, prompt, signal), row.prompt); }
@@ -163,18 +179,33 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     await guard(signal);
     if (remote) {
       Object.assign(row, await remote.inspect(job, row));
-      check(row.validation?.passed, 'tests');
+      check(row.validation?.passed || row.validation?.unverified, 'tests');
       return;
     }
-    const before = await changes(job, row.root);
+    const before = await changes(job, row.root, { inputs: row.inputs });
     row.diff = before.diff;
     signal.throwIfAborted();
-    row.validation = await validate(row.root, config.test, signal);
-    check(row.validation.passed, 'tests');
+    const plan = job.plan ?? config.test;
+    if (Array.isArray(plan)) for (const { requires } of plan) {
+      if (requires && Object.hasOwn(row.inputs ?? job.files, requires)) check(await file(row.root, requires), 'check-changed');
+    }
+    if (validate === validateCode && Array.isArray(plan) && plan.some(step => !step.missing)) {
+      // Builds may create outputs. Never promote generated files from a validation
+      // run, or let a command change the already reviewed implementation.
+      const copy = row.validationRoot = join(job.work, randomUUID());
+      await mkdir(copy, { mode: 0o700 });
+      const snapshot = await manifest(row.root, row.native ? job : {}, copy);
+      check(digest(snapshot) === before.digest, 'conflict');
+      await guard(signal);
+      row.validation = await validate(copy, plan, signal);
+      for (const [name, stamp] of Object.entries(snapshot)) check((await file(copy, name))?.stamp === stamp, 'conflict');
+      row.validationDigest = await manifest(copy).then(digest, () => undefined);
+    } else row.validation = await validate(row.root, plan, signal);
+    check(row.validation.passed || row.validation.unverified, 'tests');
     signal.throwIfAborted();
     // Snapshot *after* running tests, and reject tests that changed the implementation.
     const seal = join(job.home, randomUUID());
-    Object.assign(row, await changes(job, row.root, { seal, expected: before.digest }), { seal });
+    Object.assign(row, await changes(job, row.root, { seal, expected: before.digest, inputs: row.inputs }), { seal });
   }
 
   async function perform(row, prompt, winner, recovery = false) {
@@ -196,9 +227,9 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
         await create(row, signal, winner);
         if (prompt) await send(row, prompt, signal);
       }
-      if (row !== job.judge) await verify(row, signal);
+      if (!reviewing(job, row)) await verify(row, signal);
       signal.throwIfAborted();
-      row.state = 'passed';
+      row.state = row.validation?.unverified ? 'unverified' : 'passed';
       delete row.error;
     } catch (error) {
       const code = timer.aborted ? 'timeout' : controller.signal.aborted ? 'cancelled' : reason(error);
@@ -219,6 +250,23 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     }
   }
 
+  async function sections(rows) {
+    if (rows.reduce((n, row) => n + row.diff.length, 0) <= 48000) return;
+    const batches = rows.map(row => reviewSections(row.diff));
+    const required = batches.reduce((n, chunks) => n + chunks.length, 1);
+    check(job.used + required <= config.calls, 'budget');
+    for (const [i, row] of rows.entries()) {
+      row.notes = [];
+      for (const [j, patch] of batches[i].entries()) {
+        const reviewer = { ...attempt('Review', config.judge), reviewer: true };
+        (job.sections ??= []).push(reviewer);
+        await perform(reviewer, sectionPrompt(job, row, patch, j + 1, batches[i].length));
+        check(reviewer.state === 'passed', reviewer.error ?? 'answer');
+        row.notes.push(reviewer.answer.slice(0, 1800));
+      }
+    }
+  }
+
   async function integrate(label) {
     const winner = eligible(job).find(row => row.label === label);
     check(winner && !uncertain(job), 'verdict');
@@ -226,19 +274,28 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     job.selectedDigest = winner.digest;
     job.phase = 'integrating';
     if (job.final) job.previous.push(job.final);
+    if (job.finalCheck) job.previous.push(job.finalCheck);
+    delete job.finalCheck;
     if (remote && config.merge !== 'auto') {
       await guard();
       await remote.confirm(job, winner);
       // Adopt the exact, reread remote copy. Never dispatch a second prompt to
       // reconstruct a manually selected implementation or count it twice.
-      job.final = { ...attempt('Final', winner.model), state: 'passed', root: winner.root, session: winner.session,
+      job.final = { ...attempt('Final', winner.model), state: winner.state, root: winner.root, session: winner.session,
         diff: winner.diff, digest: winner.digest, validation: winner.validation, native: winner.native, branch: winner.branch };
       job.phase = 'ready';
       return;
     }
     job.final = attempt('Final', config.judge);
     await perform(job.final, config.merge === 'auto' ? synthesis(job, winner, eligible(job)) : null, winner);
-    check(job.final.state === 'passed', job.final.error ?? 'failed');
+    check(available(job.final), job.final.error ?? 'failed');
+    if (job.final.validation.unverified && config.merge === 'auto') {
+      await sections([job.final]);
+      const reviewer = job.finalCheck = { ...attempt('Review', config.judge), reviewer: true };
+      await perform(reviewer, evaluation(job, [job.final]));
+      check(reviewer.state === 'passed', reviewer.error ?? 'answer');
+      check(decision(reviewer.answer, [job.final]).winner, 'no-winner');
+    }
     job.phase = 'ready';
   }
 
@@ -248,6 +305,7 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     check(rows.length, 'no-winner');
     job.phase = 'reviewing';
     if (job.judge) job.previous.push(job.judge);
+    await sections(rows);
     job.judge = attempt('Review', config.judge);
     await perform(job.judge, evaluation(job, rows));
     check(job.judge.state === 'passed', job.judge.error ?? 'failed');
@@ -261,6 +319,7 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     if (!job.baseline) {
       await guard();
       if (remote) await remote.capture(job);
+      else if (config.sparse) await captureSource(job);
       else await capture(job);
     }
     job.phase = 'implementing';
@@ -281,12 +340,17 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
   async function recover() {
     await guard();
     for (const row of participants(job)) {
-      if (['passed', 'failed', 'stopped'].includes(row.state)) continue;
+      if (available(row) || ['failed', 'stopped'].includes(row.state)) continue;
       if (row.prompt) await perform(row, null, null, true);
       else { row.state = 'stopped'; row.error = 'interrupted'; }
     }
     check(!uncertain(job), 'unknown');
-    if (job.final?.state === 'passed') job.phase = 'ready';
+    if (available(job.final)) {
+      if (job.final.validation?.unverified && config.merge === 'auto') {
+        check(job.finalCheck?.state === 'passed' && decision(job.finalCheck.answer, [job.final]).winner, 'verdict');
+      }
+      job.phase = 'ready';
+    }
     else if (job.judge?.state === 'passed') {
       job.verdict = decision(job.judge.answer, eligible(job));
       check(job.verdict.winner, 'no-winner');

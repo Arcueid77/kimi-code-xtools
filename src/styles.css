@@ -780,6 +780,25 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
 .xtools-advisor-dialog header .xtools-workspace-button { min-block-size: 26px; min-inline-size: 0; background: transparent; }
 .xtools-advisor-dialog header button:hover { color: var(--color-text); background: var(--color-hover); }
 .xtools-advisor-dialog form:not([hidden]) { grid-template-columns: minmax(0, 1fr); gap: 0; margin: 0; }
+.xtools-advisor-source {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--advisor-gutter);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  border-block-end: var(--p-hairline) solid var(--advisor-line);
+}
+.xtools-advisor-source .xtools-workspace-button {
+  min-block-size: 24px;
+  font-size: inherit;
+  color: var(--color-accent);
+  padding: var(--space-1) var(--space-2);
+}
+.xtools-advisor-dialog .xtools-advisor-remember { padding: var(--space-2) var(--advisor-gutter); }
+.xtools-advisor-dialog form > button[type="submit"]:disabled { opacity: .48; cursor: default; }
 .xtools-advisor-options {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1917,7 +1936,12 @@ button.xtools-quiet.ui-button:disabled { color: var(--color-text-quaternary); }
 .xtools-parallel header { margin-block-end: var(--space-3); }
 .xtools-parallel-grid { display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
 .xtools-parallel-grid label, .xtools-parallel label:not(.xtools-parallel-check) { display: grid; min-width: 0; gap: var(--space-1); }
-.xtools-parallel :is(select, textarea, input[type=number]) { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; color: inherit; }
+.xtools-parallel :is(select, textarea, input[type=number], input[type=text]) { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; color: inherit; }
+.xtools-parallel [hidden] { display: none !important; }
+.xtools-parallel-advanced > :not(summary) { margin-block-start: var(--space-3); }
+.xtools-parallel-plan { padding: var(--space-2); max-height: 8rem; overflow: auto; background: var(--color-hover); border-radius: var(--radius-md); }
+.xtools-parallel :is(.xtools-parallel-grid, details, pre, section, section > span) { min-inline-size: 0; max-inline-size: 100%; box-sizing: border-box; }
+:is(.xtools-parallel, .xtools-parallel-card) [data-state=unverified] > strong { color: var(--color-warning, var(--color-text)); }
 .xtools-parallel select { background: var(--color-bg); }
 .xtools-parallel-check { display: flex; gap: var(--space-2); align-items: start; }
 .xtools-parallel-check input { accent-color: var(--color-accent); flex: none; }

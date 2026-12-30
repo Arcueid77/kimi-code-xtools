@@ -1019,7 +1019,7 @@ test('restores a replaced Kimi renderer from the offline cache and records a pen
   const cache = await readJson(offlineCachePath(base));
   const source = cacheSource(base, cache.id);
   assert.ok(relative(app, source).startsWith('..'));
-  for (const name of ['ws', 'smol-toml']) assert.ok((await readFile(join(source, 'node_modules', name, 'package.json'))).length > 0);
+  for (const name of ['ws', 'smol-toml', 'diff']) assert.ok((await readFile(join(source, 'node_modules', name, 'package.json'))).length > 0);
   let reads = 0, time = 1, notify;
   const verifier = createRepairVerifier({ now: () => time, read: file => { reads++; return readFile(file); },
     observe: (_path, _opts, fn) => { notify = fn; return { on() {}, close() {} }; } });

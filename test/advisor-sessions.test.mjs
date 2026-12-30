@@ -37,7 +37,7 @@ function setup(t) {
   };
   function configure(session, overrides = {}) {
     const target = hostTarget(remoteIdOrigin(session)?.host, session);
-    settings.write(target.key, { mode: 'smart', primary: model, autoInstructions: true, ...overrides });
+    settings.write(target.key, { mode: 'smart', primary: model, autoInstructions: true, ...overrides }, undefined, true);
     state.turns.set(session, question());
     return target;
   }
@@ -109,6 +109,25 @@ test('a send that outlives the composer check and receipt stays bound to its ori
   await request;
   await setImmediate();
   assert.deepEqual(owners, [['a', 'p', true, 'a']]);
+});
+
+test('revoking a default stops a queued review even after reload, without disabling another chat grant', async t => {
+  const f = setup(t);
+  const chat = f.configure('chat'), other = f.configure('other');
+  const config = f.settings.read(chat.key);
+  f.settings.write(chat.key, config, chat.defaults, true);
+  const first = f.watch(chat);
+  await first.submitted('p', receipt('p'));
+  assert.equal(first.watching, true);
+  f.settings.write(chat.defaults, config, undefined, false);
+  f.getRegistry().sync();
+  assert.equal(f.settings.read(chat.key, chat.defaults).primary, undefined);
+  assert.equal(f.journal().includes('"stage":"watch"'), false);
+  f.reload();
+  await f.watch(chat).submitted('p', receipt('p'));
+  await f.watch(other).submitted('p', receipt('p'));
+  await f.tick(350);
+  assert.deepEqual(f.charges, ['other']);
 });
 
 test('local and remote chats with identical prompt, turn and item IDs keep separate reviews and handoffs', async t => {

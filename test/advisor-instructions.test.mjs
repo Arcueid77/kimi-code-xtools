@@ -292,7 +292,7 @@ test('existing chats inherit the guide independently, with scoped receipts and p
   const settings = advisorSettings({ getItem: k => saved.get(k), setItem: (k,v) => saved.set(k,v) });
   const host = first.defaults;
   const smart = { primary: { id: 'model', provider: 'provider' }, mode: 'smart', autoInstructions: true };
-  settings.write(host, smart);
+  settings.write(host, smart, undefined, true);
   settings.write('excluded', null);
   const open = session => {
     s.target = { ...first, session };

@@ -36,7 +36,12 @@ const labels = {
   sensitive: ['发现疑似凭据，已阻止传递', 'Possible credentials detected. Transfer blocked'],
   'unsafe-path': ['路径、链接或文件类型不安全', 'Unsafe path, link or file type'],
   overlap: ['工作目录重叠', 'Workspace paths overlap'], empty: ['范围内没有文件', 'No files in scope'],
-  'no-changes': ['没有可用差异', 'No changes'], binary: ['仅支持小型 UTF-8 文本改动', 'Only small UTF-8 text edits are supported'],
+  'no-changes': ['没有可用差异', 'No changes'], binary: ['仅支持 UTF-8 或带 BOM 的 UTF-16 文本', 'Use UTF-8 or UTF-16 text with a BOM'],
+  unverified: ['未验证', 'Unverified'], static: ['仅静态评审', 'Static review only'],
+  'missing-tool': ['缺少工具', 'Tool unavailable'], 'missing-files': ['副本缺少验证文件', 'Check files missing from copy'],
+  'no-tests': ['没有执行到测试', 'No tests executed'], command: ['请使用一条命令，不支持 Shell 串联', 'Use one command without shell chaining'],
+  'source-required': ['修改已有文件前需先读取原件', 'Read the original before editing an existing file'],
+  'check-changed': ['项目验证命令已改变，无法按原计划验证', 'The original project check has changed'],
   scope: ['候选改动超出所选路径', 'Changes outside the selected paths'],
   limit: ['范围过大，请缩小文件范围或改动', 'Reduce the file scope or patch size'],
   conflict: ['文件已变化，已阻止覆盖或清理', 'Files changed. Overwrite or cleanup blocked'],
@@ -203,77 +208,113 @@ export function mountParallel(window, app, { scope, language, context, request, 
     const composer = entry.closest('.composer');
     const task = field(pane, t('同一完整任务', 'Full task for every candidate'), null,
       draft ?? composer?.querySelector('.ProseMirror')?.innerText?.trim() ?? '', 'textarea');
-    const acceptance = field(pane, t('统一验收条件', 'Acceptance criteria'), null, '', 'textarea');
-    const context = field(pane, t('共用上下文（可选，不自动附带历史）', 'Shared context (optional, no history included)'), null, '', 'textarea');
-    const settings = grid(), agents = grid(), bottom = grid();
-    pane.append(settings, agents, bottom);
-    const count = field(settings, t('并行数量', 'Candidates'), [2, 3, 4].map(n => [n, '×' + n]));
+    const saved = data.options ?? {};
+    const settings = grid(), extra = el('details', null, 'xtools-parallel-advanced');
+    const agents = grid(), bottom = grid();
+    extra.append(el('summary', t('高级选项 · 模型、上下文与预算', 'Advanced · models, context and limits')));
+    pane.append(settings);
+    const count = field(settings, t('并行数量', 'Candidates'), [2, 3, 4].map(n => [n, '×' + n]), saved.candidates?.length);
+    const merge = field(settings, t('选择方式', 'Selection'), [
+      ['auto', t('自动综合', 'Synthesize')], ['best', t('采用最佳候选', 'Best candidate')], ['manual', t('手动指定', 'Manual choice')],
+    ], saved.merge);
+    const mode = field(settings, t('工作区隔离', 'Isolation'), [
+      ['auto', remote ? t('自动选择远端文件', 'Auto-select remote files') :
+        data.kind === 'p4' ? t('自动 · P4 独立副本', 'Auto · P4 copies') : t('自动 · 按需复制', 'Auto · on-demand copies')],
+      ...(data.git ? [['git', t('原生 Git 工作树', 'Native Git worktrees')]] : []),
+      ['patch', t('指定文件', 'Selected files')], ['p4', t('P4 独立副本', 'P4 physical copies')],
+    ], saved.mode === 'git' && !data.git ? 'auto' : saved.mode);
+    const checks = data.checks ?? [], automatic = checks.filter(c => c.auto), scripts = checks.filter(c => c.script);
+    const describe = c => (c.at ? c.at + ' · ' : '') + c.command + (c.missing ? ' · ' + tr('missing-tool') : '');
+    const test = field(settings, t('验证方式', 'Validation'), [
+      ...(remote ? [['diff', t('仅静态评审', 'Static review only')], ['node', 'node --test --test-concurrency=1'],
+        ['python', 'python -B -m unittest discover'], ['go', 'go test ./...'], ['rust', 'cargo test --offline']] :
+        [['auto', t('自动识别', 'Auto-detect')], ['static', t('仅静态评审', 'Static review only')],
+          ...(scripts.length ? [['script', t('项目已有脚本', 'Project script')]] : [])]),
+      ['custom', t('自定义命令', 'Custom command')],
+    ], saved.test);
+    if (!test.value) test.value = remote ? 'diff' : 'static';
+    const script = field(pane, t('项目脚本', 'Project script'), scripts.map(c => [c.id, describe(c)]), saved.script);
+    const command = field(pane, t('命令与参数（不经 Shell 拼接）', 'Command and arguments (no shell chaining)'), null, saved.command, 'text');
+    const cwd = field(pane, t('运行目录（项目相对路径，可留空）', 'Working directory (optional project-relative path)'), null, saved.cwd, 'text');
+    const paths = field(pane, remote ? tr('remote-files') + t('，每行一个相对路径', '. One relative path per line.') :
+      t('相对路径，每行一个。留空按需复制', 'Relative paths, one per line. Leave blank for on-demand copies'), null, '', 'textarea');
+    const hint = el('p', null, 'xtools-parallel-plan');
+    hint.setAttribute('role', 'status');
+    pane.append(hint, extra);
+    const acceptance = field(extra, t('验收条件（可选）', 'Acceptance criteria (optional)'), null, '', 'textarea');
+    const context = field(extra, t('共享上下文（不自动附带历史）', 'Shared context (history excluded)'), null, '', 'textarea');
     const models = data.models.map(m => [m.id, m.label + ' · ' + m.provider]);
-    const initial = data.models.find(m => m.id === binding.model)?.id ?? data.models[0].id;
-    const judge = field(settings, t('独立评审与整合模型', 'Review and integration model'), models, initial);
-    const choices = Array.from('ABCD', label => {
-      const model = field(agents, t('候选 ', 'Candidate ') + label, models, initial);
+    const initial = id => [id, binding.model].find(key => data.models.some(m => m.id === key)) ?? data.models[0].id;
+    const judge = field(extra, t('独立评审与整合模型', 'Review and integration model'), models, initial(saved.judge));
+    extra.append(agents, bottom);
+    const choices = Array.from('ABCD', (label, i) => {
+      const previous = saved.candidates?.[i];
+      const model = field(agents, t('候选 ', 'Candidate ') + label, models, initial(previous?.model));
       const strategy = field(agents, label + t(' 的策略', ' strategy'), [
         ['same', t('独立尝试', 'Independent')], ['small', t('最小改动', 'Minimal changes')],
         ['design', t('架构优化', 'Design')], ['speed', t('性能优先', 'Performance')],
-      ]);
+      ], previous?.strategy);
       return { model, strategy };
     });
-    const merge = field(bottom, t('选择方式', 'Selection'), [
-      ['auto', t('自动综合', 'Synthesize')], ['best', t('采用最佳候选', 'Best candidate')], ['manual', t('手动指定', 'Manual choice')],
-    ]);
-    const mode = field(bottom, t('工作区隔离', 'Isolation'), [
-      ...(!remote || data.git ? [['git', t('原生 Git 工作树', 'Native Git worktrees')]] : []),
-      ['patch', remote ? t('远端指定文件', 'Selected remote files') : t('轻量补丁', 'Scoped copies')],
-      ['p4', remote ? t('P4 指定文件', 'Selected P4 files') : t('P4 独立物理副本', 'P4 physical copies')],
-    ]);
-    const test = field(bottom, remote ? t('远端验证依据', 'Remote verification') : t('每份实现和最终版均执行', 'Validate each candidate and final'), [
-      ...(remote ? [['diff', t('仅核对实际 Diff，不运行测试', 'Verify diff only, no tests')]] : []),
-      ['node', 'node --test --test-concurrency=1'], ['python', 'python -B -m unittest discover'], ['go', 'go test ./...'], ['rust', 'cargo test --offline'],
-    ]);
-    const concurrency = field(bottom, t('同时执行上限', 'Concurrency'), null, 2);
-    const minutes = field(bottom, t('每次超时（分钟）', 'Minutes per attempt'), null, 30);
-    const calls = field(bottom, t('提交次数上限（含评审与重试）', 'Prompt cap including retries'), null, 8);
-    const tokens = field(bottom, t('Token 软上限（0 不限）', 'Soft token cap (0 unlimited)'), null, 0);
-    const paths = field(pane, remote ? tr('remote-files') + t('，每行一个相对路径', '. One relative path per line.') :
-      t('相对路径，每行一个。留空复制整个目录（最多 192 MiB）', 'Relative paths, one per line. Blank copies the directory (192 MiB max)'), null, '', 'textarea');
+    const concurrency = field(bottom, t('同时执行上限', 'Concurrency'), null, saved.concurrency ?? 2);
+    const minutes = field(bottom, t('每次超时（分钟）', 'Minutes per attempt'), null, saved.minutes ?? 30);
+    const calls = field(bottom, t('提交上限（含分段评审与重试）', 'Prompt cap including review and retries'), null, saved.calls ?? 12);
+    const tokens = field(bottom, t('Token 软上限（0 不限）', 'Soft token cap (0 unlimited)'), null, saved.tokens ?? 0);
+    const remember = toggle(t('记住此项目的选项和命令，不保存任务和授权', 'Remember options and commands for this project, excluding task and consent'));
+    remember.input.checked = Boolean(data.options);
+    extra.append(remember.wrap);
     const branches = toggle(t('允许 Kimi 为候选、评审和整合创建所需的独立 Git 分支与工作树。', 'Allow Kimi to create separate Git branches and worktrees as needed for candidates, review and integration.'));
     const consent = toggle(remote ? t(
       '我信任此设备和项目，允许创建远端会话与工作目录、按选择验证，并向所选模型发送任务、指定文件、差异和验证摘要。消耗远端额度，副本不是系统沙箱。',
       'I trust this device and project. Create remote chats and folders, run the selected checks and send the task, selected files, diffs and check summaries to the models. Uses remote quota. Copies are not OS sandboxes.') :
-      t('我信任此项目，允许在副本运行测试，并向所选模型发送任务、差异和验证摘要。会消耗额度，副本不提供系统级沙箱。', 'I trust this project. Run its tests and send the task, diffs and test summaries to the selected models. Uses quota. Copies are not OS sandboxes.'));
-    const hint = el('p');
+      t('我信任此项目，允许读取项目文本、在副本执行所选验证，并向模型提供任务、相关文件、差异和验证摘要。会消耗额度，副本不提供系统级沙箱。', 'I trust this project. Read project text, run the selected checks on copies and share the task, relevant files, diffs and check summaries with the models. Uses quota. Copies are not OS sandboxes.'));
     function update() {
       choices.forEach(({ model, strategy }, i) => { model.parentNode.hidden = strategy.parentNode.hidden = i >= +count.value; });
       concurrency.max = count.value;
       if (+concurrency.value > +count.value) concurrency.value = count.value;
       branches.wrap.hidden = mode.value !== 'git';
-      paths.parentNode.hidden = mode.value === 'git';
-      if (remote) {
-        hint.textContent = (mode.value === 'git' ? t('须保持远端 Git 分支干净。', 'Keep the remote Git branch clean.') :
-          t('仅发送指定文件内容。每个候选在远端独立空目录中重建改动文件，目录和会话会保留。', 'Only selected file contents are shared. Each candidate recreates changed files in a separate empty folder on the device. Chats and folders are retained.')) +
-          (test.value === 'diff' ? '' : t(' 选择测试时会核对远端 Shell 调用与输出，请在候选会话处理审批。', ' Checks use remote Shell calls and output. Handle approvals in each chat.'));
-        return;
-      }
-      hint.textContent = mode.value === 'p4' ? t('复制可见文件，不连接 P4 服务器。写回前请自行签出只读文件。', 'Copies visible files without a P4 server connection. Check out read-only files before applying.') :
-        t('可在候选会话审批工具。用量按已上报数据累计，运行中可能超出。', 'Handle approvals in each session. Reported usage may lag behind running turns.');
+      paths.parentNode.hidden = ['git', 'auto'].includes(mode.value);
+      script.parentNode.hidden = test.value !== 'script';
+      command.parentNode.hidden = test.value !== 'custom';
+      cwd.parentNode.hidden = remote || command.parentNode.hidden;
+      const tips = [];
+      if (!remote && mode.value === 'auto') tips.push(data.git ?
+        t('按需复制当前文件和未提交改动。如需独立分支，可选 Git 工作树。', 'Copy current files and local edits on demand. Select Git worktrees for separate branches.') :
+        t('每个候选使用独立副本，可按需搜索和读取项目文本。', 'Each candidate can search and read project text into a separate copy.'));
+      if (mode.value === 'p4' || data.kind === 'p4') tips.push(t('写回前请先在原工作区签出只读文件。', 'Check out read-only files before applying.'));
+      if (remote && mode.value === 'auto') tips.push(t('最多选取 24 个文件，共 96 KiB。', 'Up to 24 files, 96 KiB total.'));
+      if (test.value === 'auto' && automatic.length) tips.push(automatic.map(describe).join('\n'));
+      if (test.value === 'auto' && data.truncated) tips.push(t('已达探测上限，可手动指定命令。', 'Discovery limit reached. You can specify a command.'));
+      if (['static', 'diff'].includes(test.value) || test.value === 'auto' && !automatic.length) {
+        tips.push(t('仅做静态评审，结果将标记为未验证。', 'Static review only. Results will be marked unverified.'));
+      } else tips.push(remote ? t('请在远端会话审批验证命令。', 'Approve checks in the remote chats.') :
+        t('每份实现和最终版分别验证。缺少工具会标记未验证，执行失败会淘汰方案。', 'Checks run on each candidate and the final. Missing tools leave results unverified. Failed checks disqualify a solution.'));
+      hint.textContent = tips.join('\n');
     }
+    for (const node of [settings, extra, command, script, paths, cwd]) node.oninput = () => {
+      consent.input.checked = false;
+      update();
+    };
     count.onchange = mode.onchange = test.onchange = update;
     update();
-    pane.append(hint, branches.wrap, consent.wrap);
+    pane.append(branches.wrap, consent.wrap);
     primary(t('开始并行实现', 'Start Parallel'), () => {
       if (mode.value === 'git' && !branches.input.checked) { notice.textContent = tr('branches'); return; }
-      if (remote && mode.value !== 'git' && !paths.value.trim()) { notice.textContent = tr('remote-files'); return; }
-      if (!consent.input.checked || !task.value.trim() || !acceptance.value.trim()) {
-        notice.textContent = t('请填写任务、验收条件并确认授权。', 'Enter the task and criteria, then confirm consent.');
+      if (remote && !paths.parentNode.hidden && !paths.value.trim()) { notice.textContent = tr('remote-files'); return; }
+      if (!consent.input.checked || !task.value.trim()) {
+        notice.textContent = t('请填写任务并确认授权。', 'Enter a task and confirm consent.');
         return;
       }
       void act('start', { run: window.crypto.randomUUID(), previous: job?.id ?? null, config: {
-        ...(remote && { remote, workspace: data.workspace, root: data.root }),
-        task: task.value, context: context.value, acceptance: acceptance.value, paths: mode.value === 'git' ? '' : paths.value,
+        remote, workspace: data.workspace, root: data.root, remember: remember.input.checked,
+        task: task.value, context: context.value, acceptance: acceptance.value, paths: paths.parentNode.hidden ? '' : paths.value,
         candidates: choices.slice(0, +count.value).map(c => ({ model: c.model.value, strategy: c.strategy.value })),
         judge: judge.value, merge: merge.value, mode: mode.value, test: test.value, concurrency: +concurrency.value,
-        minutes: +minutes.value, calls: +calls.value, tokens: +tokens.value, branches: branches.input.checked, confirm: true, zh: language() === 'zh',
+        ...(test.value === 'custom' && { command: command.value, cwd: cwd.value }),
+        ...(test.value === 'script' && { script: script.value }),
+        ...(test.value === 'auto' && { checkIds: automatic.map(c => c.id) }),
+        minutes: +minutes.value, calls: +calls.value, tokens: +tokens.value, branches: mode.value === 'git' && branches.input.checked,
+        confirm: true, zh: language() === 'zh',
       } });
     });
     task.focus();
@@ -301,12 +342,36 @@ export function mountParallel(window, app, { scope, language, context, request, 
       refresh();
     } else if (!dialog.open && lost) { page = 'error'; dialog.showModal(); }
   }
+  function diffView(row) {
+    if (row.diff.length <= 32000) return el('pre', row.diff);
+    const parts = el('div');
+    for (let at = 0, n = 1; at < row.diff.length; n++) {
+      let end = Math.min(at + 32000, row.diff.length);
+      if (end < row.diff.length) {
+        const line = row.diff.lastIndexOf('\n', end);
+        if (line > at) end = line + 1;
+        if (/[\uD800-\uDBFF]/.test(row.diff[end - 1])) end--;
+      }
+      const part = el('details'), value = row.diff.slice(at, end);
+      part.dataset.id = row.id + '-' + n;
+      part.append(el('summary', t('差异片段 ', 'Diff part ') + n + ' · ' + value.split('\n', 1)[0].slice(0, 80)));
+      part.ontoggle = () => { if (part.open && !part.querySelector('pre')) part.append(el('pre', value)); };
+      parts.append(part);
+      at = end;
+    }
+    return parts;
+  }
   function confirm(action, row, text) {
     setPage('confirm');
     const git = job.mode === 'git' && ['review', 'retry', 'choose'].includes(action);
     pane.append(el('h3', text), el('p', [binding.name, job.root].filter(Boolean).join(' · ')));
-    if (action === 'apply') pane.append(el('pre', job.final.diff), el('p', t('只写入以上改动，保留 Git 暂存区，不提交。', 'Apply only these changes. Leave the index untouched. No commit.')));
-    else if (action === 'handoff') pane.append(el('pre', job.final.diff), el('p', t(
+    if (['apply', 'handoff'].includes(action)) {
+      if (job.final.validation?.unverified) pane.append(el('strong', tr('unverified') + ' · ' + tr(job.final.validation.reason ?? 'static'), 'xtools-parallel-error'));
+      if (job.kind === 'p4') pane.append(el('p', tr('readonly')));
+      pane.append(diffView(job.final));
+    }
+    if (action === 'apply') pane.append(el('p', t('只写入以上改动，保留 Git 暂存区，不提交。', 'Apply only these changes. Leave the index untouched. No commit.')));
+    else if (action === 'handoff') pane.append(el('p', t(
       '将重新核对源项目和最终差异，在同一远端项目新建会话并附上补丁草稿。由你检查并发送。',
       'Recheck the source and final diff, then attach the patch to a draft in a new chat in this remote project. Review and send it yourself.')));
     else if (action === 'archive') pane.append(el('p', t('结束本次选择，不写回原项目。保留任务记录和工作副本。', 'Finish without applying changes. Keep the run record and working copies.')));
@@ -325,8 +390,9 @@ export function mountParallel(window, app, { scope, language, context, request, 
     render(pane, true);
   }
   function render(container, full) {
-    const passed = job.candidates.filter(r => r.state === 'passed');
-    const uncertain = [...job.candidates, job.judge, job.final].some(row => row?.state === 'unknown');
+    const passed = job.candidates.filter(r => ['passed', 'unverified'].includes(r.state));
+    const currentRows = [...job.candidates, ...(job.sections ?? []), job.judge, job.final, job.finalCheck].filter(Boolean);
+    const uncertain = currentRows.some(row => row.state === 'unknown');
     const choice = (action, row, label) => button(label, () => confirm(action, row, label));
     if (full) {
       container.append(el('h3', job.task), el('p', job.acceptance), el('p', [binding.name, job.root].filter(Boolean).join(' · ')),
@@ -339,12 +405,13 @@ export function mountParallel(window, app, { scope, language, context, request, 
       }
     }
     if (job.error) container.append(el('p', tr(job.error), 'xtools-parallel-error'));
-    const rows = [...job.candidates, job.judge, job.final, ...(full ? job.history : [])].filter(Boolean);
+    const rows = full ? currentRows.concat(job.history) : currentRows;
     for (const row of rows) {
       const line = el('section');
       const elapsed = row.started ? Math.max(0, Math.round(((row.finished ?? Date.now()) - row.started) / 1000)) + 's' : '';
       const historical = job.history.includes(row);
-      const label = (historical ? t('上次 ', 'Previous ') : '') + tr(row.label);
+      const label = job.sections?.includes(row) ? t('分段评审 ', 'Review part ') + (job.sections.indexOf(row) + 1) :
+        row === job.finalCheck ? t('最终静态评审', 'Final static review') : (historical ? t('上次 ', 'Previous ') : '') + tr(row.label);
       const state = row.state === 'passed' && row.validation?.kind === 'diff' ? t('已核对 Diff，未测试', 'Diff checked, untested') :
         row.state === 'passed' && row.validation?.kind === 'remote-tool' ? t('已核对远端测试记录', 'Remote test record checked') : tr(row.state);
       const title = el('strong', label + ' · ' + state);
@@ -353,11 +420,11 @@ export function mountParallel(window, app, { scope, language, context, request, 
         elapsed, (row.usage?.total ?? '—') + ' tokens'].filter(Boolean).join(' · ')));
       if (row.session) line.append(button(t('打开会话', 'Open chat'), () => { dialog.close(); openSession(row.session); }));
       if (job.candidates.includes(row)) {
-        if (job.active && !['failed', 'passed', 'unknown', 'stopped'].includes(row.state)) {
+        if (job.active && !['failed', 'passed', 'unverified', 'unknown', 'stopped'].includes(row.state)) {
           line.append(button(t('取消', 'Cancel'), () => act('cancel', { id: row.id })));
         } else if (full && !job.active && !uncertain && ['ready', 'failed', 'choose'].includes(job.phase)) {
           if (['failed', 'stopped'].includes(row.state)) line.append(choice('retry', row, t('重试 ', 'Retry ') + label));
-          if (row.state === 'passed' && job.verdict?.winner) line.append(choice('choose', row, t('采用 ', 'Use ') + label));
+          if (passed.includes(row) && job.verdict?.winner) line.append(choice('choose', row, t('采用 ', 'Use ') + label));
         }
       }
       if (row.error) line.append(el('p', tr(row.error), 'xtools-parallel-error'));
@@ -371,8 +438,12 @@ export function mountParallel(window, app, { scope, language, context, request, 
         if (row.tools?.length) detail.append(el('pre', row.tools.map(item =>
           [item.step ?? '–', item.name, item.status].join(' · ')).join('\n')));
         if (row.answer) detail.append(el('p', row.answer));
-        if (row.diff) detail.append(el('pre', row.diff));
-        if (row.validation) detail.append(el('pre', row.validation.command + (row.validation.ms == null ? '' : ' · ' + row.validation.ms + 'ms') + '\n' + row.validation.log));
+        if (row.diff) detail.append(diffView(row));
+        if (row.validation) {
+          const checks = row.validation.checks ?? [row.validation];
+          detail.append(el('pre', checks.map(c => [c.command, tr(c.reason ?? (c.passed ? 'passed' : c.unverified ? 'unverified' : 'failed')),
+            c.ms != null && c.ms + 'ms'].filter(Boolean).join(' · ')).join('\n') + '\n' + row.validation.log));
+        }
         line.append(detail);
       }
       container.append(line);
