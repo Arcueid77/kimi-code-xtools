@@ -4,13 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, truncate, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { featurePreset, normalizeFeatures, setFeatureMode } from '../src/feature-config.mjs';
 import { createParallel } from '../scripts/parallel.mjs';
 import { attempt, runner } from '../scripts/parallel-runner.mjs';
 import { parallelIdentity, parallelKap } from '../scripts/parallel-kap.mjs';
 import { validateCode, configuration, decision } from '../scripts/parallel-review.mjs';
+import { discoverValidation, parseCommand, selectedChecks } from '../scripts/parallel-validation.mjs';
+import { hunk, originalFormat } from '../scripts/parallel-files.mjs';
 import { applyFinal, capture, changes, digest, manifest, prepareCopy, selection, verifyTree } from '../scripts/parallel-files.mjs';
 import { setSafeMode } from '../scripts/feature-settings.mjs';
 import { startControlHost } from '../scripts/control-host.mjs';
@@ -35,14 +37,17 @@ async function fixture(t, settings = {}) {
   const folder = await temporary(t);
   const root = join(folder, 'project'), base = join(folder, 'profile');
   await mkdir(root);
-  await writeFile(join(root, 'notes.txt'), 'user edits\r\n');
-  await writeFile(join(root, 'answer.cjs'), 'module.exports = 0;\n');
-  await writeFile(join(root, 'answer.test.cjs'), "require('node:assert').equal(require('./answer.cjs'), 42);\n");
+  if (settings.setup) await settings.setup(root);
+  else {
+    await writeFile(join(root, 'notes.txt'), 'user edits\r\n');
+    await writeFile(join(root, 'answer.cjs'), 'module.exports = 0;\n');
+    await writeFile(join(root, 'answer.test.cjs'), "require('node:assert').equal(require('./answer.cjs'), 42);\n");
+  }
   const parent = 'session_parent';
   const identity = { parent, port: 3210, scope: 'account1' };
   const run = randomUUID();
   const sends = [], stopped = [], sessions = new Map(), records = new Map();
-  let enabled = true, owner = 'same', live = 0, peak = 0;
+  let enabled = true, owner = 'same', live = 0, peak = 0, implementationError;
   const kap = {
     identity: async () => owner,
     models: async () => catalog,
@@ -60,14 +65,20 @@ async function fixture(t, settings = {}) {
       live++;
       peak = Math.max(peak, live);
       const { label } = row;
-      const answer = label === 'Review' ? result(settings.winner === undefined ? 'A' : settings.winner) : 'Alpha VendorA alpha-1 explanation';
+      const answer = label !== 'Review' ? 'Alpha VendorA alpha-1 explanation' :
+        prompt.includes('"candidate":"Final"') ? JSON.stringify({ winner: 'Final', reason: 'Static review', scores: { Final: [9, 8, 9, 8, 9, 9] } }) :
+        result(settings.winner === undefined ? 'A' : settings.winner);
       try {
         if (settings.wait === label) {
           settings.onWaiting?.();
           await delay(10000, undefined, { signal });
         }
         await delay(15);
-        if (label !== 'Review') {
+        if (label !== 'Review' && settings.implement) {
+          try { await settings.implement(row, prompt); }
+          catch (error) { implementationError = error; throw error; }
+        }
+        else if (label !== 'Review') {
           const path = join(row.root, 'answer.cjs');
           assert.equal(await readFile(join(row.root, 'notes.txt'), 'utf8'), 'user edits\r\n');
           if (label === 'Final') assert.match(await readFile(path, 'utf8'), /\/\/ A/);
@@ -99,6 +110,7 @@ async function fixture(t, settings = {}) {
   const wait = async (condition = j => !j.active) => {
     for (let i = 0; i < 2000; i++) {
       const { job } = await request('status');
+      if (implementationError) throw implementationError;
       if (condition(job)) return job;
       await delay(10);
     }
@@ -111,6 +123,237 @@ async function fixture(t, settings = {}) {
     act: (action, job, row) => request(action, { epoch: job.epoch, confirm: true, digest: job.final?.digest, id: row?.id }),
   };
 }
+
+const automatic = { mode: 'auto', test: 'auto', calls: 12, acceptance: '', context: '' };
+const read = (root, name) => readFile(join(root, name), 'utf8');
+const checkPhase = (job, expected) => assert.equal(job.phase, expected, JSON.stringify(
+  [job.error, ...job.candidates.map(c => [c.error, c.validation]), job.final?.error, job.finalCheck?.error]).slice(0, 1500));
+
+test('task alone completes an unknown-language project with independent static review and opt-in preferences', async t => {
+  const f = await fixture(t, { validate: validateCode,
+    setup: root => writeFile(join(root, 'rules.anything'), 'start\r\n'),
+    async implement({ root, label }) {
+      assert.equal(await read(root, 'rules.anything'), label === 'Final' ? 'A\r\n' : 'start\r\n');
+      await writeFile(join(root, 'rules.anything'), label + '\n');
+    } });
+  const info = await f.request('catalog');
+  assert.equal(info.kind, 'directory');
+  assert.deepEqual(info.checks, []);
+  await f.request('start', { previous: null, config: { task: 'Implement the rule', confirm: true, remember: true } });
+  const job = await f.wait();
+  checkPhase(job, 'ready');
+  assert.deepEqual(job.candidates.map(r => r.state), ['unverified', 'unverified']);
+  assert.equal(job.final.state, 'unverified');
+  assert.equal(job.final.validation.passed, false);
+  assert.equal(job.finalCheck.state, 'passed');
+  assert.equal(await read(f.root, 'rules.anything'), 'start\r\n');
+  assert.equal(f.sends.length, 5);
+  assert.match(f.sends.at(-1).prompt, /\+Final/);
+  await f.restart();
+  const { options } = await f.request('catalog');
+  assert.equal(options.candidates.length, 2);
+  for (const key of ['task','context','confirm','branches','paths']) assert.equal(options[key], undefined);
+  await f.act('apply', job);
+  checkPhase(await f.wait(), 'applied');
+  assert.equal(await read(f.root, 'rules.anything'), 'Final\r\n');
+  f.changeOwner();
+  assert.equal((await f.request('catalog')).options, null);
+});
+
+test('TypeScript web and Python subprojects run their own checks on each copy and the final, without promoting build output', async t => {
+  const f = await fixture(t, { validate: validateCode,
+    async setup(root) {
+      const web = join(root, 'apps', 'web'), server = join(root, 'server');
+      await mkdir(web, { recursive: true });
+      await mkdir(server);
+      await writeFile(join(web, 'package.json'), JSON.stringify({ type: 'module', scripts: {
+        test: 'node --test page.test.mjs', 'docs:check': 'node --check page.test.mjs',
+      } }));
+      await writeFile(join(web, 'page.ts'), 'export const title: string = "before";');
+      await writeFile(join(web, 'page.test.mjs'), 'import {title} from "./page.ts"; import fs from "node:fs"; ' +
+        'if (title !== "after") throw Error("title"); fs.writeFileSync("report.tmp","ok");');
+      await writeFile(join(server, 'api.py'), 'answer = 0\n');
+      await writeFile(join(server, 'test_api.py'), 'from api import answer\nimport unittest\nclass API(unittest.TestCase):\n def test_answer(self): self.assertEqual(answer,42)\n');
+    },
+    async implement({ root }) {
+      await writeFile(join(root, 'apps/web/page.ts'), 'export const title: string = "after";');
+      await writeFile(join(root, 'server/api.py'), 'answer = 42\n');
+    } });
+  const { checks } = await f.request('catalog');
+  const plan = checks.filter(c => c.auto);
+  assert.deepEqual(plan.map(c => c.at).sort(), ['apps/web','server']);
+  assert.ok(checks.some(c => c.script && !c.auto && c.command.includes('docs:check')));
+  await assert.rejects(f.start({ ...automatic, checkIds: [] }), /stale/);
+  await f.start({ ...automatic, checkIds: plan.map(c => c.id) });
+  const job = await f.wait();
+  checkPhase(job, 'ready');
+  for (const row of [...job.candidates, job.final]) {
+    assert.equal(row.validation.checks.length, 2);
+    for (const [index, step] of row.validation.checks.entries()) {
+      assert.equal(step.passed, !plan[index].missing, row.validation.log);
+      if (plan[index].missing) assert.equal(step.reason, 'missing-tool');
+    }
+  }
+  await f.act('apply', job);
+  checkPhase(await f.wait(), 'applied');
+  assert.match(await read(f.root, 'apps/web/page.ts'), /after/);
+  assert.match(await read(f.root, 'server/api.py'), /42/);
+  await assert.rejects(read(f.root, 'apps/web/report.tmp'), { code: 'ENOENT' });
+});
+
+async function source(root, id, request) {
+  const dir = join(root, '.xtools-source');
+  await writeFile(join(dir, 'request.json'), JSON.stringify({ id, ...request }));
+  for (let i = 0; i < 300; i++) {
+    const result = await readJson(join(dir, id + '.json'));
+    if (result) return result;
+    await delay(20);
+  }
+  throw Error('source request timed out');
+}
+
+test('large mixed P4 tree uses a text broker, independent baselines, checkout and explicit two-file apply', async t => {
+  const f = await fixture(t, { validate: validateCode,
+    async setup(root) {
+      await mkdir(join(root, 'source'));
+      await writeFile(join(root, '.p4config'), 'P4CLIENT=sample');
+      await writeFile(join(root, '.env'), 'do-not-share');
+      await writeFile(join(root, 'asset'), Buffer.from([0, 1]));
+      await truncate(join(root, 'asset'), 200 * 1024 * 1024);
+      await writeFile(join(root, 'source/core.cpp'), 'int v=0;\n');
+      await writeFile(join(root, 'source/config.lua'), 'return 0\n');
+      await chmod(join(root, 'source/config.lua'), 0o444);
+      for (let i = 0; i < 260; i++) await writeFile(join(root, 'source/other' + i), 'irrelevant');
+    },
+    async implement({ root, label }, prompt) {
+      assert.match(prompt, /request\.json/);
+      const files = ['source/core.cpp', 'source/config.lua'];
+      if (label !== 'Final') {
+        await assert.rejects(read(root, files[0]), { code: 'ENOENT' });
+        assert.ok((await source(root, 1, { op: 'list', path: '' })).items.some(i => i.name === 'source'));
+        assert.equal((await source(root, 2, { op: 'search', query: 'int v=', path: 'source' })).items[0].line, 1);
+        assert.equal((await source(root, 3, { op: 'read', paths: ['../outside'] })).error, 'unsafe-path');
+        assert.equal((await source(root, 4, { op: 'read', paths: ['.env'] })).error, 'unsafe-path');
+        assert.equal((await source(root, 5, { op: 'read', paths: ['asset'] })).error, 'limit');
+        assert.deepEqual((await source(root, 6, { op: 'read', paths: files })).ready, files);
+        assert.equal(await read(root, files[0]), 'int v=0;\n');
+      }
+      await writeFile(join(root, files[0]), 'int v=42; // ' + label + '\n');
+      await writeFile(join(root, files[1]), 'return 42\n');
+    } });
+  await f.start({ ...automatic, concurrency: 1, test: 'static' });
+  const job = await f.wait();
+  checkPhase(job, 'ready');
+  assert.equal(job.kind, 'p4');
+  assert.equal(job.partial, true);
+  assert.equal(job.candidates[1].state, 'unverified');
+  assert.doesNotMatch(job.final.diff, /asset|.xtools-source|other200/);
+  await f.act('apply', job);
+  const blocked = await f.wait();
+  checkPhase(blocked, 'ready');
+  assert.equal(blocked.error, 'readonly');
+  assert.equal(await read(f.root, 'source/core.cpp'), 'int v=0;\n');
+  await chmod(join(f.root, 'source/config.lua'), 0o644);
+  await f.act('apply', blocked);
+  checkPhase(await f.wait(), 'applied');
+  assert.equal(await read(f.root, 'source/core.cpp'), 'int v=42; // Final\n');
+  assert.equal(await read(f.root, 'source/config.lua'), 'return 42\n');
+});
+
+test('independent checks distinguish unavailable tools, no tests and real failures without guessing languages', async t => {
+  const root = await temporary(t), signal = new AbortController().signal;
+  const run = command => validateCode(root, selectedChecks({ test: 'custom', command }), signal);
+  assert.equal((await run('xtools-test-tool-does-not-exist')).reason, 'missing-tool');
+  assert.equal((await run('node --test')).reason, 'no-tests');
+  assert.equal((await run('node -e "process.exit(9)"')).unverified, false);
+  assert.equal((await run('node -e "process.exit(0)"')).passed, true);
+  assert.throws(() => parseCommand('node a && node b'), /command/);
+  const f = await fixture(t, { validate: validateCode });
+  await f.start({ ...automatic, test: 'custom', command: 'node -e "process.exit(4)"' });
+  const job = await f.wait();
+  assert.equal(job.error, 'no-winner');
+  assert.deepEqual(job.candidates.map(r => r.error), ['tests','tests']);
+  assert.equal(f.sends.length, 2);
+});
+
+test('package manager and pinned script follow project declarations, stale or altered plans cannot silently pass', async t => {
+  const root = await temporary(t);
+  await writeFile(join(root, 'pnpm-lock.yaml'), '');
+  await mkdir(join(root, 'child'));
+  const pkg = join(root, 'child', 'package.json');
+  await writeFile(pkg, JSON.stringify({ scripts: { 'validate:extra': 'node tests.mjs' } }));
+  const info = await discoverValidation(root, { resolve: async () => true });
+  const [step] = info.checks;
+  assert.equal(step.command, 'pnpm run validate:extra');
+  const plan = selectedChecks({ test: 'script', script: step.id }, info);
+  assert.equal(plan[0].at, 'child');
+  await writeFile(pkg, JSON.stringify({ scripts: { 'validate:extra': 'echo ok' } }));
+  assert.throws(() => selectedChecks({ test: 'script', script: step.id }, { checks: [] }), /stale/);
+  await assert.rejects(validateCode(root, plan, new AbortController().signal), /check-changed/);
+});
+
+test('the sparse baseline detects subsequent edits to unchanged inputs and new untracked files', async t => {
+  for (const target of ['notes.txt', 'extra.txt']) {
+    const f = await fixture(t);
+    await f.start({ ...automatic, merge: 'best' });
+    const job = await f.wait();
+    checkPhase(job, 'ready');
+    await writeFile(join(f.root, target), 'new local work');
+    await f.act('apply', job);
+    assert.equal((await f.wait()).error, 'conflict');
+    assert.equal(await read(f.root, target), 'new local work');
+    assert.equal(await read(f.root, 'answer.cjs'), 'module.exports = 0;\n');
+  }
+});
+
+test('automatic mixed project discovery recommends optional checks and exposes build presets without running them', async t => {
+  const root = await temporary(t);
+  for (const [file, text] of Object.entries({
+    'game.lua': 'return 42', 'main.cpp': 'int main() {}', 'go.mod': 'module example', 'Cargo.toml': '',
+    'Makefile': 'check:\n\tfalse\n', 'CMakePresets.json': JSON.stringify({ buildPresets: [{ name: 'release' }] }),
+    'pyproject.toml': '[tool.pytest.ini_options]', 'tsconfig.json': '{}',
+  })) await writeFile(join(root, file), text);
+  const info = await discoverValidation(root, { resolve: async () => null });
+  const plans = selectedChecks({ test: 'auto' }, info);
+  assert.deepEqual(plans.map(p => p.argv[0]).sort(), ['cargo','go','luac','make','python','tsc']);
+  assert.ok(plans.every(p => p.missing));
+  assert.ok(info.checks.some(p => p.script && !p.auto && p.command === 'cmake --build --preset release'));
+  const result = await validateCode(root, plans, new AbortController().signal);
+  assert.equal(result.passed, false);
+  assert.equal(result.unverified, true);
+  assert.equal(result.reason, 'missing-tool');
+});
+
+test('unified multi-hunk text patches preserve BOM, UTF-16 and mixed EOLs, reject binary edits', () => {
+  const lines = Array.from({ length: 18000 }, (_, i) => 'original line of a sufficiently large document ' + i);
+  const before = lines.join('\r\n'), after = before.replace('line of', 'line1 of').replace('document 17999', 'document end');
+  const patch = hunk('path/to/file', { data: Buffer.from(before) }, { data: Buffer.from(after) });
+  assert.equal(patch.match(/^@@ /gm).length, 2);
+  assert.ok(patch.length < 1500);
+  assert.match(hunk('empty', undefined, { data: Buffer.alloc(0) }), /new file mode 100644/);
+  assert.match(hunk('empty', { data: Buffer.alloc(0) }, undefined), /deleted file mode 100644/);
+  for (const [bom, encoding] of [['efbbbf','utf8'], ['fffe','utf16le'], ['feff','utf16be']]) {
+    const encode = text => Buffer.concat([Buffer.from(bom, 'hex'), encoding === 'utf16be' ?
+      Buffer.from(text, 'utf16le').swap16() : Buffer.from(text, encoding)]);
+    assert.deepEqual(originalFormat(encode('A\r\nB\nC\r\n'), Buffer.from('A\nnew\nC\n')), encode('A\r\nnew\nC\r\n'));
+  }
+  assert.throws(() => hunk('asset', undefined, { data: Buffer.from([0,1]) }), /binary/);
+});
+
+test('long diffs receive independent section reviews before selection, within the prompt budget', async t => {
+  const f = await fixture(t, { validate: validateCode,
+    setup: root => writeFile(join(root, 'freeform'), 'old\n'),
+    implement: ({ root, label }) => writeFile(join(root, 'freeform'), Array.from({ length: 1200 },
+      (_, i) => label + ' implementation detail line ' + i).join('\n')) });
+  await f.start({ ...automatic, merge: 'best' });
+  const job = await f.wait();
+  checkPhase(job, 'ready');
+  assert.equal(job.sections.length, 4);
+  assert.ok(f.sends.some(s => s.prompt.includes('implementation detail line 1199')));
+  assert.match(f.sends.at(-1).prompt, /reviewedSections/);
+  assert.doesNotMatch(f.sends.at(-1).prompt, /implementation detail line 1199/);
+  assert.equal(job.final.state, 'unverified');
+});
 
 test('same task, physical copies, anonymous review, real node tests and a separate final validation before explicit apply', async t => {
   const f = await fixture(t, { validate: validateCode, lost: 'A' });

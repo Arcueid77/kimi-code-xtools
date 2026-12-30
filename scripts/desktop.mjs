@@ -40,6 +40,7 @@ const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-ent
   'remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'native-ui.mjs', 'request-history.mjs', 'windows-startup.mjs',
   'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs', 'parallel.mjs', 'parallel-kap.mjs', 'parallel-files.mjs', 'parallel-runner.mjs', 'parallel-review.mjs', 'parallel-remote.mjs',
+  'parallel-source.mjs', 'parallel-validation.mjs',
   'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
 const execute = promisify(execFile);
 

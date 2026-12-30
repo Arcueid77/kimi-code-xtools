@@ -17,6 +17,7 @@ const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const helperFiles = ['remote-auth.mjs', 'remote-bridge.mjs', 'release-updater.mjs', 'update-state.mjs', 'repair-state.mjs',
   'feature-settings.mjs', 'control-host.mjs', 'maintenance-supervisor.mjs', 'request-history.mjs', 'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs',
   'parallel.mjs', 'parallel-kap.mjs', 'parallel-files.mjs', 'parallel-runner.mjs', 'parallel-review.mjs', 'parallel-remote.mjs',
+  'parallel-source.mjs', 'parallel-validation.mjs',
   'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs'];
 const helperSource = ['advisor-kap.mjs', 'feature-config.mjs', 'request-metrics.mjs', 'workspace.mjs', 'remote-identity.mjs', 'secret-redaction.mjs',
   'local-control.mjs', 'compatibility.mjs', 'cli-sources.mjs', 'remote-project.mjs', 'project-files.mjs'];
@@ -46,7 +47,7 @@ export function npmCli() {
 
 export function dependencyRoots() {
   const require = createRequire(import.meta.url);
-  return { ws: dirname(require.resolve('ws/package.json')),
+  return { ws: dirname(require.resolve('ws/package.json')), diff: dirname(require.resolve('diff/package.json')),
     'smol-toml': dirname(dirname(require.resolve('smol-toml'))) };
 }
 

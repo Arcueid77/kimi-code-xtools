@@ -24,7 +24,7 @@ export const featureDefinitions = [
   { id: 'chat.project-handoff', title: ['复制对话到其他项目', 'Copy conversations to another project'], risk: 'medium', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.prompt-snippets', title: ['提示词片段', 'Prompt snippets'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.parallel', title: ['并行实现', 'Parallel'], risk: 'high', restartPolicy: 'hot', dependencies: [], added: true,
-    description: ['在本机或远控项目的输入框里，模型左侧显示「并行 ×2」。只有确认启动任务后，才会并行执行并匿名评审，额外消耗模型额度和磁盘空间。', 'Show Parallel ×2 to the left of the model picker in local and Remote Control projects. Only a confirmed run starts independent implementations and a blind review, using extra quota and disk space.'] },
+    description: ['在模型左侧点「并行 ×2」，让多个候选独立完成同一任务，比较实际差异并综合方案。本机可按需复制和自动识别验证命令。确认启动后会额外消耗额度和磁盘空间。', 'Choose Parallel ×2 beside the model to compare independent solutions and synthesize a final diff. Local projects support on-demand copies and automatic check discovery. Confirmed runs use extra quota and disk space.'] },
   { id: 'chat.advisor', title: ['执行模型与顾问', 'Execution model and advisors'], risk: 'high', restartPolicy: 'hot', dependencies: [], added: true },
   { id: 'chat.reading-width', title: ['宽屏阅读列', 'Wide conversation column'], risk: 'low', restartPolicy: 'hot', dependencies: [] },
   { id: 'chat.draft-files', title: ['草稿浏览文件', 'Browse files before sending'], risk: 'low', restartPolicy: 'hot', dependencies: [], added: true,

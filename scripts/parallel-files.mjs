@@ -6,6 +6,7 @@ import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
+import { createTwoFilesPatch, diffLines } from 'diff';
 import { containsSecrets } from '../src/secret-redaction.mjs';
 
 const execute = promisify(execFile);
@@ -22,12 +23,12 @@ export function disjoint(a, b) {
   check(!inside(a, b) && !inside(b, a), 'overlap');
 }
 
-const excluded = /^(?:\.git|\.hg|\.svn|\.p4config|\.p4tickets|\.p4enviro|\.env(?:\..*)?|\.npmrc|\.netrc|\.ssh|node_modules|\.venv|__pycache__|\.kimi-code-xtools)$/i;
-function cleanPart(part) {
+const excluded = /^(?:\.git|\.hg|\.svn|\.p4config|p4config\.txt|\.p4tickets|\.p4enviro|\.env(?:\..*)?|\.npmrc|\.netrc|\.ssh|node_modules|\.venv|__pycache__|\.kimi-code-xtools|\.aws|\.gnupg|\.kube|\.docker|\.config|\.credentials|\.git-credentials|\.pypirc|\.yarnrc(?:\.yml)?|\.xtools-source)$/i;
+export function cleanPart(part) {
   return part && !Object.hasOwn(Object.prototype, part) && !excluded.test(part) && !/[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(part) &&
     !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part);
 }
-function safeName(name) {
+export function safeName(name) {
   check(typeof name === 'string' && name.length <= 1024 && name.split('/').every(cleanPart));
   return name;
 }
@@ -48,7 +49,7 @@ export async function checkedRoot(path) {
   return root;
 }
 
-async function location(root, name, make = false) {
+export async function location(root, name, make = false) {
   const parts = safeName(name).split('/');
   let folder = root;
   for (const part of parts.slice(0, -1)) {
@@ -60,23 +61,24 @@ async function location(root, name, make = false) {
   return join(folder, parts.at(-1));
 }
 
-async function file(root, name) {
+export async function file(root, name, maxBytes = 16 * 1024 * 1024) {
   const path = await location(root, name);
   const stat = await info(path);
   if (!stat) return;
   check(stat.isFile() && stat.nlink === 1 && same(path, await realpath(path)));
-  check(stat.size <= 16 * 1024 * 1024, 'limit');
+  check(stat.size <= maxBytes, 'limit');
   const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const before = await handle.stat();
     check(before.ino === stat.ino && before.dev === stat.dev && before.nlink === 1 && before.size === stat.size);
     const data = await handle.readFile();
     check(data.length === stat.size && (await handle.stat()).mtimeMs === before.mtimeMs, 'conflict');
-    return { data, mode: stat.mode & 0o777, stamp: hash(data) + ':' + (stat.mode & 0o111) };
+    return { data, mode: stat.mode & 0o777, modified: Math.max(stat.ctimeMs, stat.mtimeMs),
+      stamp: hash(data) + ':' + (stat.mode & 0o111) };
   } finally { await handle.close(); }
 }
 
-async function put(root, name, value) {
+export async function put(root, name, value) {
   const path = await location(root, name, true);
   await writeFile(path, value.data, { flag: 'wx', mode: value.mode });
   if (process.platform !== 'win32') await chmod(path, value.mode);
@@ -90,7 +92,7 @@ async function git(root, ...args) {
     return stdout;
   } catch { check(false, 'git'); }
 }
-async function gitState(root) {
+export async function gitState(root) {
   const top = (await git(root, 'rev-parse', '--show-toplevel')).trim();
   check(same(top, root), 'git');
   return {
@@ -160,7 +162,11 @@ export async function prepareCopy(job, root, source = job.base, expected = job.b
   disjoint(job.root, root);
   await mkdir(root, { mode: 0o700 });
   await checkedRoot(root);
-  const map = await manifest(source, {}, root);
+  // Late reads populate a shared immutable cache. They must never change the seed
+  // for a queued candidate or a retry, even when the original seed was empty.
+  const seed = job.sparse && source === job.base;
+  const paths = seed ? Object.keys(job.files) : undefined;
+  const map = seed && !paths.length ? {} : await manifest(source, { paths }, root);
   check(digest(map) === expected && digest(await manifest(root)) === expected, 'baseline');
 }
 
@@ -175,67 +181,131 @@ export async function verifyTree(job, root) {
   check(digest(await manifest(root, job)) === job.baseline, 'baseline');
 }
 
-function lines(item) {
-  if (!item) return [];
-  check(item.data.length <= 512 * 1024 && !item.data.includes(0) && isUtf8Text(item.data), 'binary');
-  const text = item.data.toString();
+// Only decode unambiguous text. Never silently transcode invalid input to replacement characters.
+function decode(data) {
+  let encoding = 'utf8', offset = 0;
+  if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) offset = 3;
+  if (data[0] === 0xff && data[1] === 0xfe) { encoding = 'utf16le'; offset = 2; }
+  if (data[0] === 0xfe && data[1] === 0xff) { encoding = 'utf16be'; offset = 2; }
+  const payload = data.subarray(offset);
+  const swap = encoding === 'utf16be';
+  check(encoding === 'utf8' || payload.length % 2 === 0, 'binary');
+  const codec = encoding === 'utf8' ? 'utf8' : 'utf16le';
+  const bytes = swap ? Buffer.from(payload).swap16() : payload;
+  const text = bytes.toString(codec);
+  check(!/[\x00-\x08\x0e-\x1a\x1c-\x1f]/.test(text) && Buffer.from(text, codec).equals(bytes), 'binary');
+  return { text, encode(value) {
+    const result = Buffer.from(value, codec);
+    return Buffer.concat([data.subarray(0, offset), swap ? result.swap16() : result]);
+  } };
+}
+
+export function sourceText(data) {
+  const { text } = decode(data);
   check(!containsSecrets(text), 'sensitive');
-  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  return text;
 }
-const isUtf8Text = data => Buffer.from(data.toString()).equals(data);
 
-// Single hunk with exact common prefix and suffix. Preserve line endings and
-// missing final newline. Never pass model-provided patches to git or a shell.
+const options = { timeout: 3000, maxEditLength: 12000, context: 3 };
+export const maxDiff = 1024 * 1024;
+const lf = value => value.replace(/\r\n?/g, '\n');
+export function originalFormat(data, edited) {
+  const original = decode(data);
+  const value = lf(decode(edited).text);
+  const endings = original.text.match(/\r\n|[\n\r]/g) ?? [];
+  const first = endings[0] ?? '\n';
+  if (endings.every(e => e === first)) return original.encode(value.replaceAll('\n', first));
+  // Mixed files retain the exact endings of unchanged rows, even after inserted lines.
+  const parts = diffLines(lf(original.text), value, options);
+  check(parts, 'limit');
+  let at = 0, replacement;
+  const lines = [];
+  for (const part of parts) {
+    if (part.removed) { replacement = at; at += part.count; continue; }
+    let pos = part.added && replacement != null ? replacement : at;
+    lines.push(part.value.replace(/\n/g, () => endings[pos++] ?? endings.at(-1)));
+    if (!part.added) at += part.count;
+    replacement = undefined;
+  }
+  return original.encode(lines.join(''));
+}
+
 export function hunk(name, before, after) {
-  const a = lines(before), b = lines(after);
-  let i = 0, j = 0;
-  while (i < a.length && i < b.length && a[i] === b[i]) i++;
-  while (j < Math.min(a.length, b.length) - i && a.at(-j - 1) === b.at(-j - 1)) j++;
-  const mark = (sign, row) => sign + row + (row.endsWith('\n') ? '' : '\n\\ No newline at end of file\n');
-  const header = '--- ' + (before ? 'a/' + name : '/dev/null') + '\n+++ ' + (after ? 'b/' + name : '/dev/null') + '\n';
-  const start = Math.max(0, i - 3), tail = Math.max(0, j - 3);
-  const range = array => (array.length ? start + 1 : 0) + ',' + (array.length - start - tail);
-  return header + '@@ -' + range(a) + ' +' + range(b) + ' @@\n' +
-    a.slice(start, i).map(row => mark(' ', row)).join('') +
-    a.slice(i, a.length - j).map(row => mark('-', row)).join('') +
-    b.slice(i, b.length - j).map(row => mark('+', row)).join('') +
-    a.slice(a.length - j, a.length - tail).map(row => mark(' ', row)).join('');
+  // With no lines, unified headers alone do not describe an addition or deletion.
+  if ((!before || !after) && !(before ?? after).data.length) {
+    const mode = (before ?? after).mode & 0o111 ? '100755' : '100644';
+    return 'diff --git a/' + name + ' b/' + name + '\n' + (after ? 'new' : 'deleted') + ' file mode ' + mode + '\n';
+  }
+  const patch = createTwoFilesPatch(before ? 'a/' + name : '/dev/null', after ? 'b/' + name : '/dev/null',
+    before ? sourceText(before.data) : '', after ? sourceText(after.data) : '', '', '', options);
+  check(patch, 'limit');
+  return patch.replace(/^=+\n/, '');
 }
 
-export async function changes(job, root, { seal, expected } = {}) {
+// Restore the original encoding and newlines inside the isolated copy before testing.
+// Only replace the bytes we just inspected. Never normalize the user's source in place.
+async function restoreFormat(job, root, inputs) {
+  disjoint(job.root, root);
+  const map = await manifest(root, { git: job.git });
+  for (const [name, stamp] of Object.entries(inputs)) {
+    if (!map[name] || map[name] === stamp) continue;
+    const a = await file(job.base, name), b = await file(root, name);
+    check(a?.stamp === stamp && b?.stamp === map[name], 'conflict');
+    const data = originalFormat(a.data, b.data);
+    if (b.data.equals(data)) continue;
+    const target = await location(root, name);
+    const temp = target + '.xtools-' + randomUUID();
+    await writeFile(temp, data, { flag: 'wx', mode: b.mode });
+    check((await file(root, name))?.stamp === b.stamp, 'conflict');
+    await rename(temp, target);
+  }
+}
+
+export async function changes(job, root, { seal, expected, inputs = job.files } = {}) {
+  if (!expected) await restoreFormat(job, root, inputs);
   if (seal) await mkdir(seal, { mode: 0o700 });
   const map = await manifest(root, { git: root === job.final?.root && !job.final.native ? null : job.git }, seal);
   if (expected) check(digest(map) === expected, 'conflict');
-  const changed = [...new Set([...Object.keys(job.files), ...Object.keys(map)])].filter(n => job.files[n] !== map[n]);
+  const changed = [...new Set([...Object.keys(inputs), ...Object.keys(map)])].filter(n => inputs[n] !== map[n]);
   check(changed.length, 'no-changes');
-  check(changed.length <= 100, 'limit');
+  check(changed.length <= 256, 'limit');
   if (job.config.paths.length) check(changed.every(name => job.config.paths.some(path =>
     path === name || name.startsWith(path + '/'))), 'scope');
   let diff = '';
   for (const name of changed) {
-    const a = await file(job.base, name), b = await file(seal ?? root, name);
-    check(a?.stamp === job.files[name] && b?.stamp === map[name], 'conflict');
+    if (job.sparse && !Object.hasOwn(inputs, name)) check(!await info(await location(job.root, name)), 'source-required');
+    const a = inputs[name] ? await file(job.base, name) : undefined, b = await file(seal ?? root, name);
+    check(a?.stamp === inputs[name] && b?.stamp === map[name], 'conflict');
     check(!a || !b || (a.mode & 0o111) === (b.mode & 0o111), 'binary');
     diff += hunk(name, a, b);
-    check(diff.length <= 48000, 'limit');
+    check(diff.length <= maxDiff, 'limit');
   }
   return { diff, changed, digest: digest(map) };
 }
 
 export async function applyFinal(job, { seedRoot, beforeWrite } = {}) {
-  const { final, files } = job;
+  const { final } = job;
+  const files = final.inputs ?? job.files;
   const root = seedRoot ?? job.root;
   if (seedRoot) disjoint(job.root, seedRoot);
   await checkedRoot(root);
   await checkedRoot(final.seal);
   disjoint(root, final.seal);
-  check(digest(await manifest(final.seal)) === final.digest, 'conflict');
+  const sealed = await manifest(final.seal);
+  check(digest(sealed) === final.digest, 'conflict');
   if (job.git && !seedRoot) check((await gitState(root)).branch === job.git.branch, 'conflict');
-  check(digest(await manifest(root, { git: job.git, paths: job.config.paths })) === job.baseline, 'conflict');
+  if (job.sparse) {
+    if (job.sourceGit) {
+      const state = await gitState(root);
+      check(state.branch === job.sourceGit.branch && state.commit === job.sourceGit.commit &&
+        same(state.common, job.sourceGit.common), 'conflict');
+    }
+    for (const [name, stamp] of Object.entries(files)) check((await file(root, name))?.stamp === stamp, 'conflict');
+  } else check(digest(await manifest(root, { git: job.git, paths: job.config.paths })) === job.baseline, 'conflict');
   const edits = [];
   for (const name of final.changed) {
     const old = await file(root, name), value = await file(final.seal, name);
-    check(old?.stamp === files[name], 'conflict');
+    check(old?.stamp === files[name] && value?.stamp === sealed[name], 'conflict');
     if (old) check(old.mode & 0o200, 'readonly');
     edits.push({ name, old, value });
   }

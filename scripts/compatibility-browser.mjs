@@ -541,6 +541,7 @@ async function exercise(manifest, boot) {
           if (host !== target.host || parent !== target.session) throw new Error('Wrong Parallel device');
           if (action === 'status') return { job };
           if (action === 'catalog') return { idle: true, host, git: false, root: host ? '/srv/sample' : 'C:/sample',
+            checks: host ? [] : [{ at: 'apps/web', id: 'test-fixture', auto: true, script: true, command: 'npm run test' }],
             models: [{ id: 'model', label: 'A', provider: 'Local' }] };
           sends++;
         },
@@ -578,6 +579,23 @@ async function exercise(manifest, boot) {
         if (!panel.querySelector('textarea').value.includes('Task draft') ||
             !panel.querySelector('.xtools-native-control button') || panel.scrollWidth > panel.clientWidth + 1) {
           throw new Error('Parallel form, draft or native control mismatch');
+        }
+        const advanced = panel.querySelector('.xtools-parallel-advanced');
+        const validation = panel.querySelector('option[value="custom"]')?.parentElement;
+        const plan = panel.querySelector('.xtools-parallel-plan');
+        if (!advanced || advanced.open || validation?.value !== 'auto' || !plan?.textContent.includes('apps/web · npm run test') ||
+            !validation.querySelector('option[value="script"]')) throw new Error('Missing Parallel recommendations');
+        validation.value = 'custom';
+        validation.dispatchEvent(new Event('change'));
+        advanced.open = true;
+        await tick();
+        if (!panel.querySelector('input[type=text]')?.getClientRects().length || panel.scrollWidth > panel.clientWidth + 1) {
+          throw new Error('Custom validation not available in the narrow Parallel form');
+        }
+        validation.value = 'static';
+        validation.dispatchEvent(new Event('change'));
+        if (!/未验证|unverified/.test(plan.textContent) || panel.querySelector('input[type=text]').getClientRects().length) {
+          throw new Error('Static Parallel review needs an unverified label');
         }
         panel.querySelector('.xtools-native-control button').click();
         panel.close();

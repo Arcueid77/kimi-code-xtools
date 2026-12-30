@@ -21,6 +21,7 @@ const officialArchives = {
 const scripts = ['control-host.mjs', 'maintenance-supervisor.mjs', 'cli-import.mjs', 'cli-import-formats.mjs', 'cli-adapters.mjs', 'cli-handoff.mjs', 'feature-settings.mjs', 'native-ui.mjs', 'release-updater.mjs', 'remote-auth.mjs',
   'remote-bridge.mjs', 'repair-state.mjs', 'request-history.mjs', 'runtime-cdp.mjs', 'runtime-launcher.mjs', 'runtime-platform.mjs', 'runtime-shortcuts.mjs',
   'update-state.mjs', 'parallel.mjs', 'parallel-kap.mjs', 'parallel-files.mjs', 'parallel-runner.mjs', 'parallel-review.mjs', 'parallel-remote.mjs',
+  'parallel-source.mjs', 'parallel-validation.mjs',
   'workflow-services.mjs', 'session-timing.mjs', 'kimi-config-repair.mjs', 'desktop-startup.mjs'];
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
