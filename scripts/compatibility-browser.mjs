@@ -152,6 +152,27 @@ async function exercise(manifest, boot) {
     // Inspect every feature, including those disabled by default, without
     // starting them. Keep the real Pinia stores and component implementations.
     for (const load of [native.testFiles, native.testAuth, native.testSessionViews, native.testModels]) load();
+    if (boot.tray && manifest.sessionViews) {
+      const { trayCounts, trayInput } = await import('/src/tray-attention.mjs');
+      const projection = runtime.nativeUi.sessionViews;
+      const previous = sessions.sessions;
+      const updatedAt = '2026-01-01T12:00:00.000Z';
+      const remoteChat = remoteId(hostId, 'pending');
+      const recent = { id: 'tray-test', title: 'Recent', workspaceId: local.id, cwd: local.root, updatedAt };
+      try {
+        sessions.sessions = [recent, { ...recent, id: remoteChat, title: 'Review', hostId,
+          workspaceId: remote.id, cwd: remote.root, pendingInteraction: 'approval' }];
+        const input = trayInput(key => native.testPinia._s.get(key), projection, runtime.workspaceView().items);
+        const data = trayCounts(...input, [{ hostId, name: 'Demo', status: 'ready', rows: [
+          { id: remoteChat, kind: 'approval', title: 'Review', at: Date.parse(updatedAt) },
+        ] }]);
+        if (data.recentItems.length !== 1 || data.recentItems[0].sessionId !== recent.id ||
+            data.recentItems[0].workspaceName !== '无项目会话' || data.recentItems[0].updatedAt !== updatedAt ||
+            data.approvals !== 1 || data.items[0]?.sessionId !== remoteChat || !data.items[0].title.includes('Demo')) {
+          throw new Error('Native tray projection mismatch: ' + JSON.stringify(data));
+        }
+      } finally { sessions.sessions = previous; }
+    }
     if (native.testSchema) {
       const { localQueue, installQuotaContinue } = await import('/src/quota-continue.mjs');
       const prompt = native.testPrompt();

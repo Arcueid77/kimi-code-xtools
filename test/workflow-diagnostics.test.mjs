@@ -5,6 +5,7 @@ import { filterRequests } from '../src/request-page.mjs';
 import { createHistorySearch, searchTurn } from '../src/local-search.mjs';
 import { findNativeTurn, pastePlan, readyToRewind, pathSegments } from '../src/editor-flow.mjs';
 import { liveOutboundRows, trayCounts } from '../src/attention.mjs';
+import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 import { featurePreset, importSettings, normalizeFeatures, workflowOptions } from '../src/feature-config.mjs';
 import { offlineCss } from '../src/appearance.mjs';
 
@@ -109,19 +110,20 @@ test('local search uses stable cursors, exact snippets and archived local histor
 });
 
 test('attention counts merge active native and remote rows and exclude stale snapshots', () => {
-  const groups = [{ hostId: 'host', status: 'ready', rows: [
-    { id: 'remote', kind: 'approval', at: 100, title: 'private' },
-    { id: 'done', kind: 'completed', at: 101 },
-    { id: 'stale', kind: 'failed', at: 105, stale: true },
+  const hostId = remoteHost('owner', 'host');
+  const groups = [{ hostId, status: 'ready', rows: [
+    { id: remoteId(hostId, 'remote'), kind: 'approval', at: 100, title: 'private' },
+    { id: remoteId(hostId, 'done'), kind: 'completed', at: 101 },
+    { id: remoteId(hostId, 'stale'), kind: 'failed', at: 105, stale: true },
   ] }];
-  const value = trayCounts([{ id: 'native', pendingInteraction: 'question' }, { id: 'remote', pendingInteraction: 'approval' }],
+  const value = trayCounts([{ id: 'native', pendingInteraction: 'question' }, { id: remoteId(hostId, 'remote'), pendingInteraction: 'approval' }],
     { native: true }, {}, groups);
   assert.equal(value.approvals, 1);
   assert.equal(value.questions, 1);
   assert.equal(value.unread, 2);
   assert.deepEqual(liveOutboundRows(groups, 100), [
-    { status: 'approval', device: 'host', session: 'remote', event: '100' },
-    { status: 'completed', device: 'host', session: 'done', event: '101' },
+    { status: 'approval', device: hostId, session: remoteId(hostId, 'remote'), event: '100' },
+    { status: 'completed', device: hostId, session: remoteId(hostId, 'done'), event: '101' },
   ]);
 });
 

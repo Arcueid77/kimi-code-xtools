@@ -66,7 +66,7 @@ export function createNativeUi(window, root, manifest) {
     if (!manifest) return false;
     pending ??= (async () => {
       try {
-        const names = ['createApp', 'vnode', ...nativeComponents, ...nativeVisuals, 'Markdown', 'workspaceViews', 'deviceApi'];
+        const names = ['createApp', 'vnode', ...nativeComponents, ...nativeVisuals, 'Markdown', 'workspaceViews', 'sessionViews', 'deviceApi'];
         const entries = await Promise.all(names.map(async (name) => {
           const { file, symbol } = manifest[name] ?? {};
           if (!/^[\w.-]+\.js$/.test(file) || !/^[\w$]+$/.test(symbol)) return [name, undefined];
@@ -109,6 +109,9 @@ export function createNativeUi(window, root, manifest) {
   return { load, mount, replace, has: (name) => Boolean(api?.[name]), get available() { return Boolean(api); },
     get workspaceViews() {
       try { return api?.workspaceViews?.(); } catch { return undefined; }
+    },
+    get sessionViews() {
+      try { return api?.sessionViews?.(); } catch { return undefined; }
     },
     get deviceApi() {
       try { return api?.deviceApi?.(); } catch { return undefined; }
