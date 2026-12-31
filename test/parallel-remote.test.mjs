@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createParallel } from '../scripts/parallel.mjs';
-import { remoteParallel } from '../scripts/parallel-remote.mjs';
+import { discoverRemotePaths, remoteParallel } from '../scripts/parallel-remote.mjs';
+import { isLegacyCopy } from '../src/parallel-panel.mjs';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { remoteHost, remoteId, remoteIdOrigin } from '../src/remote-identity.mjs';
 
@@ -85,11 +86,18 @@ async function fixture(t, options = {}) {
       async devices() { return { devices: [{ id: 'office', online: state.online, version: 'kimi-code-desktop/1.8.1' }] }; },
       async request(_, path, init) {
         assert.ok(path.startsWith('/devices/office/api/v1/'));
+        if (path.endsWith('/session_parent/fs:list') && state.scanStatus) {
+          state.scans ??= [];
+          const params = JSON.parse(init.body);
+          state.scans.push(params.depth);
+          if (state.scanStatus === 'timeout') throw new DOMException('deadline', 'TimeoutError');
+          return new Response('gateway error', { status: state.scanStatus });
+        }
         const data = reply(path.slice('/devices/office/api/v1'.length), init.method, init.body && JSON.parse(init.body));
         return Response.json({ code: 0, data });
       },
     } });
-  const create = () => createParallel(base, { enabled: () => true, scratch,
+  const create = () => createParallel(base, { enabled: () => true, scratch, historyIdentity: profile,
     connect: () => assert.fail('no local KAP fallback'), validate: () => assert.fail('never execute tests locally'),
     delay: (_, value, opts) => delay(2, value, opts),
     connectRemote: (device, scope) => remoteParallel(device, scope, profile, (...args) => bridge.parallelCall(device, ...args)),
@@ -121,6 +129,23 @@ async function fixture(t, options = {}) {
     service = create();
   } };
 }
+
+test('recent runs retain the remote parent and exclude deselected devices and other accounts', async t => {
+  const f = await fixture(t, { scanStatus: 'timeout' });
+  await f.start({ mode: 'auto', paths: '' });
+  const original = await f.result();
+  await f.reload();
+  const recent = hosts => f.request('recent', { hosts, profile: JSON.stringify(['account', null, null, null]) });
+  assert.deepEqual((await recent([other])).runs, []);
+  const { runs } = await recent([host, other]);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].id, original.id);
+  assert.equal(runs[0].parent, binding(host).parent);
+  assert.equal(runs[0].used, 0);
+  f.state.account = 'other';
+  await assert.rejects(recent([host]), /account/);
+  assert.equal(f.prompts.length, 0);
+});
 
 test('RC on Windows uses only the selected device, independent directories and one prompt per participant', async t => {
   const f = await fixture(t);
@@ -172,12 +197,74 @@ test('RC on Linux uses native worktrees for a clean Git branch and checks test o
   assert.match(f.prompts[3].content[0].text, /\+A/);
 });
 
+test('remote discovery bounds depth, stays inside returned directories and ignores untrusted children', async () => {
+  const calls = [];
+  const result = await discoverRemotePaths('Find the target', async (params, signal) => {
+    calls.push(params.path);
+    assert.equal(params.depth, 2);
+    assert.equal(params.allow_external_symlinks, false);
+    assert.ok(!signal.aborted);
+    if (params.path === '.') return { items: [
+      { kind: 'directory', path: 'src' }, { kind: 'directory', path: 'link', is_symlink_to: 'src' },
+      { kind: 'file', path: '.env' }, { kind: 'file', path: 'start' }], children_by_path: {
+      src: [{ kind: 'directory', path: 'src/target' }, { kind: 'file', path: '../escaped' }],
+      link: [{ kind: 'file', path: 'link/forbidden' }],
+    } };
+    return { items: [{ kind: 'file', path: 'src/target/code' }, { kind: 'file', path: 'other/file' }], truncated: true };
+  });
+  assert.deepEqual(calls, ['.', 'src/target']);
+  assert.deepEqual(result.paths, ['src/target/code', 'start']);
+  assert.equal(result.partial, true);
+  let pages = 0;
+  const bounded = await discoverRemotePaths('', async ({ path }) => {
+    pages++;
+    return { items: path === '.' ? Array.from({ length: 50 }, (_, i) => ({ kind: 'directory', path: 'sub' + i })) : [] };
+  });
+  assert.equal(pages, 6);
+  assert.ok(bounded.partial);
+});
+
+test('slow remote roots fall back to a single level without retrying prompts', async () => {
+  const calls = [];
+  const result = await discoverRemotePaths('file', async ({ depth }) => {
+    calls.push(depth);
+    if (depth > 1) throw Object.assign(new Error('slow'), { parallel: 'remote-timeout' });
+    return { items: [{ path: 'readme', kind: 'file' }] };
+  });
+  assert.deepEqual(calls, [2, 1]);
+  assert.deepEqual(result.paths, ['readme']);
+});
+
+test('scan timeouts, relay failures, access denial and offline devices have distinct outcomes before billing', async t => {
+  for (const scanStatus of ['timeout', 503, 504, 403]) {
+    const f = await fixture(t, { scanStatus });
+    await f.start({ mode: 'auto', paths: '' });
+    const job = await f.result();
+    assert.equal(job.error, scanStatus === 403 ? 'remote-permission' : 'remote-scan');
+    assert.deepEqual(f.state.scans, scanStatus === 403 ? [2] : [2, 1]);
+    assert.equal(job.used, 0);
+    assert.equal(job.retryOptions.mode, 'auto');
+    assert.equal(f.writes.length + f.prompts.length, 0);
+  }
+  const offline = await fixture(t, { online: false });
+  await assert.rejects(offline.request('catalog'), /remote-offline/);
+});
+
+test('legacy remote workspaces are bound to a single RC device and session', () => {
+  const name = '.kimi-xtools-parallel-' + randomUUID();
+  const workspace = { name, hostId: host, id: remoteId(host, 'ws'), root: '/home/user/' + name, kind: 'implicit' };
+  const sessions = [{ id: remoteId(host, 'session_a'), title: 'Parallel · A · 12345678' }];
+  assert.ok(isLegacyCopy({ workspace, sessions }));
+  assert.ok(!isLegacyCopy({ workspace, sessions: [{ ...sessions[0], id: remoteId(other, 'session_a') }] }));
+});
+
 test('remote auto mode discovers files through the bound parent and keeps static review unverified', async t => {
   const f = await fixture(t, { discovery: true });
   await f.start({ mode: 'auto', paths: '' });
   const job = await f.result();
   assert.equal(job.phase, 'ready', job.error);
   assert.equal(job.final.state, 'unverified');
+  assert.ok(f.writes.filter(r => r.workspace_root).every(w => w.hidden === true));
   assert.match(job.final.diff, /answer\.txt/);
   await assert.rejects(f.request('apply', { epoch: job.epoch, confirm: true, digest: job.final.digest }), /remote-write/);
 });

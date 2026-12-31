@@ -19,6 +19,49 @@ const reviewing = (job, row) => row === job.judge || row.reviewer;
 const uncertain = job => participants(job).some(row => row.state === 'unknown');
 const reason = error => error?.parallel ?? (error?.reviewCode ? 'answer' : 'operation');
 
+// A large report can consume the entire prompt budget when split at 32k.
+// Keep short patches granular and group larger changes without dropping text.
+export function reviewBatches(rows) {
+  if (rows.reduce((n, row) => n + row.diff.length, 0) <= 48000) return [];
+  return rows.map(row => reviewSections(row.diff, row.diff.length > 48000 ? 96000 : 32000));
+}
+
+// Require a single original user prompt. Only follow KAP's explicit turn
+// continuation to a notification for a tool task already seen in this run.
+export function participantTurn(page, prompt) {
+  const turns = page?.turns;
+  check(Array.isArray(turns) && !page.has_more && turns.length <= 32, 'session');
+  if (!turns.length) return;
+  const first = turns[0];
+  const messages = first.items?.filter(item => item.type === 'user_message');
+  check(matchesPrompt(first, prompt) && messages.length === 1 && messages[0].prompt_ids.length === 1 &&
+    (first.ordinal == null || first.ordinal === 0), 'session');
+  if (turns.length === 1) return first;
+  const tasks = new Set();
+  for (const [index, turn] of turns.entries()) {
+    check(turn.ordinal === index && Array.isArray(turn.items), 'session');
+    if (index) {
+      const previous = turns[index - 1];
+      const event = turn.items[0];
+      check(previous.status === 'ended' && previous.outcome === 'completed' && !previous.error && !previous.end_reason &&
+        previous.continuation === 'turn' && event?.type === 'notification' &&
+        !turn.items.some(item => item.type === 'user_message'), 'session');
+      for (const item of turn.items.filter(i => i.type === 'notification')) {
+        check(item.source?.kind === 'background_task' && item.source.id === item.task_id &&
+          tasks.has(item.task_id) && item.notification_type?.startsWith('task.'), 'session');
+      }
+    }
+    for (const item of turn.items) {
+      if (item.type === 'tool_call' && typeof item.task_id === 'string' && item.task_id) tasks.add(item.task_id);
+    }
+  }
+  // Keep the last turn's completion/error, but validate its answer and tool
+  // evidence in the context of the original prompt and count all LLM steps.
+  const last = turns.at(-1);
+  return { ...last, items: turns.flatMap(t => t === last ? t.items :
+    t.items.filter(i => i.type !== 'assistant_message')), steps: turns.flatMap(t => t.steps ?? []) };
+}
+
 export function runner(job, kap, { persist, enabled, validate = validateCode, delay = pause, timeout = ms => AbortSignal.timeout(ms) }) {
   const { config } = job;
   const { remote } = kap;
@@ -90,28 +133,37 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
 
   async function observe(row, signal, recovery) {
     const page = await kap.turns(row);
-    const turn = page.turns?.find(t => matchesPrompt(t, row.prompt));
-    // These are fresh full sessions. Never attribute another turn to this run.
-    check(!page.turns?.some(t => t !== turn) && (!turn || turn.items.filter(i => i.type === 'user_message').length === 1 &&
-      turn.items.find(i => i.type === 'user_message').prompt_ids.length === 1), 'session');
+    const turn = participantTurn(page, row.prompt);
     if (!turn) {
       check(!recovery, 'unknown');
       return;
     }
-    row.usage = reviewerUsage(turn);
+    const usage = page.turns.map(reviewerUsage);
+    row.usage = usage.every(Boolean) ? usage.reduce((sum, u) => ({
+      input: sum.input + u.input, output: sum.output + u.output, total: sum.total + u.total,
+    })) : undefined;
     row.steps = turn.steps?.length;
     // Retain the execution timeline, never the raw tool input, output or reasoning.
     row.tools = turn.items.filter(item => item.type === 'tool_call').slice(-40).map(item => ({
       step: item.step_index, name: redactSecrets(String(item.name ?? '')).slice(0, 100),
       status: String(item.outcome ?? item.status ?? '').slice(0, 32),
     }));
-    row.ended = turn.status === 'ended';
-    const result = reviewAnswer(page, row.prompt);
+    const continuing = turn.status === 'ended' && turn.outcome === 'completed' && turn.continuation === 'turn';
+    // The last turn can settle before the session does. Keep the original
+    // request recoverable until its workspace and idle state also agree.
+    row.ended = false;
+    let result;
+    try { result = !continuing && reviewAnswer({ turns: [turn] }, row.prompt); }
+    catch (error) {
+      row.ended = turn.status === 'ended';
+      throw error;
+    }
     const current = await kap.session(row.session);
     check(equal(current.cwd, row.root), 'session');
     row.pending = current.pending_interaction !== 'none' && !!current.pending_interaction;
     signal.throwIfAborted();
     if (result && idle(current)) {
+      row.ended = true;
       row.answer = redactSecrets(result.text);
       if (remote && !reviewing(job, row)) row.validation = remote.validation(turn, config.test, config.command);
       return true;
@@ -251,9 +303,10 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
   }
 
   async function sections(rows) {
-    if (rows.reduce((n, row) => n + row.diff.length, 0) <= 48000) return;
-    const batches = rows.map(row => reviewSections(row.diff));
-    const required = batches.reduce((n, chunks) => n + chunks.length, 1);
+    const batches = reviewBatches(rows);
+    if (!batches.length) return;
+    const required = batches.reduce((n, chunks) => n + chunks.length, 1) +
+      Number(rows[0] !== job.final && config.merge === 'auto');
     check(job.used + required <= config.calls, 'budget');
     for (const [i, row] of rows.entries()) {
       row.notes = [];
@@ -355,7 +408,11 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
       job.verdict = decision(job.judge.answer, eligible(job));
       check(job.verdict.winner, 'no-winner');
       job.phase = 'choose';
-    } else check(false, 'interrupted');
+    } else if (eligible(job).length) {
+      // A receipt check must never dispatch a billable review. Offer it as
+      // the next explicit action, even after restarting the control host.
+      job.phase = 'awaiting-review';
+    } else check(false, 'no-winner');
   }
 
   return { cancel, guard, start, review, integrate, recover };

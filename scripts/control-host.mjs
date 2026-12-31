@@ -57,6 +57,7 @@ export async function startControlHost({
   const parallelEnabled = () => !closing && ['on', 'auto'].includes(preferences.settings.features['chat.parallel']);
   const parallel = createParallel(stateDir, {
     enabled: parallelEnabled,
+    historyIdentity: loadHistoryIdentity,
     connectRemote: (target, scope) => {
       const bridge = remote;
       return remoteParallel(target, scope, loadHistoryIdentity, (...args) => {

@@ -8,7 +8,8 @@ import { chmod, link, mkdir, mkdtemp, readFile, realpath, rm, truncate, writeFil
 import { setTimeout as delay } from 'node:timers/promises';
 import { featurePreset, normalizeFeatures, setFeatureMode } from '../src/feature-config.mjs';
 import { createParallel } from '../scripts/parallel.mjs';
-import { attempt, runner } from '../scripts/parallel-runner.mjs';
+import { attempt, participantTurn, reviewBatches, runner } from '../scripts/parallel-runner.mjs';
+import { isLegacyCopy } from '../src/parallel-panel.mjs';
 import { parallelIdentity, parallelKap } from '../scripts/parallel-kap.mjs';
 import { validateCode, configuration, decision } from '../scripts/parallel-review.mjs';
 import { discoverValidation, parseCommand, selectedChecks } from '../scripts/parallel-validation.mjs';
@@ -44,7 +45,7 @@ async function fixture(t, settings = {}) {
     await writeFile(join(root, 'answer.test.cjs'), "require('node:assert').equal(require('./answer.cjs'), 42);\n");
   }
   const parent = 'session_parent';
-  const identity = { parent, port: 3210, scope: 'account1' };
+  const identity = { parent, port: 3210, scope: JSON.stringify(['account1', null, null, parent]) };
   const run = randomUUID();
   const sends = [], stopped = [], sessions = new Map(), records = new Map();
   let enabled = true, owner = 'same', live = 0, peak = 0, implementationError;
@@ -97,11 +98,17 @@ async function fixture(t, settings = {}) {
     },
     async turns(row) {
       if (settings.hidden === row.label) return { turns: [] };
+      if (settings.notifications && records.has(row.session) && ['A', 'B'].includes(row.label)) {
+        if (settings.incomplete && records.size < 2) return { turns: [] };
+        const turns = withNotifications(records.get(row.session), row.label === 'A' ? 1 : 3);
+        return settings.incomplete ? { has_more: true, turns: turns.slice(-1) } : { turns };
+      }
       return { turns: [records.get(row.session)].filter(Boolean) };
     },
     async stop(row) { stopped.push(row.label); },
   };
   const service = () => createParallel(base, { enabled: () => enabled, connect: async () => kap,
+    historyIdentity: async () => ({ account: 'account1', space: settings.space }),
     scratch: join(folder, 'copies'), validate: settings.validate ?? fakeTest, timeout: settings.timeout,
     delay: (_, value, opts) => delay(2, value, opts) });
   let client = service();
@@ -414,6 +421,112 @@ test('P4 physical copies, different models, one-at-a-time and manual selection r
   assert.match(await readFile(join(f.root, 'answer.cjs'), 'utf8'), /= 0/);
 });
 
+function withNotifications(initial, count) {
+  const turns = [{ ...initial, ordinal: 0, steps: [{}], items: [...initial.items] }];
+  for (let i = 1; i <= count; i++) {
+    const task_id = 'task-' + i;
+    const previous = turns.at(-1);
+    previous.continuation = 'turn';
+    previous.items.push({ type: 'tool_call', task_id, name: 'Bash', outcome: 'completed' });
+    turns.push({ ordinal: i, status: 'ended', outcome: 'completed', continuation: 'none', usage: initial.usage, steps: [{}],
+      items: [{ type: 'notification', task_id, source: { id: task_id, kind: 'background_task' }, notification_type: 'task.killed' },
+        { type: 'assistant_message', text: 'Report complete ' + i }] });
+  }
+  return turns;
+}
+
+test('KAP continuation chains require complete history, tool provenance and exactly one original prompt', async () => {
+  const prompt = randomUUID();
+  const fresh = () => withNotifications({ status: 'ended', outcome: 'completed', items: [
+    { type: 'user_message', prompt_ids: [prompt] }, { type: 'assistant_message', text: 'progress' },
+  ] }, 3);
+  const calls = [];
+  const api = parallelKap(async path => {
+    calls.push(path);
+    return path.endsWith('=2') ? { turns: fresh().slice(-2), has_more: true } : { turns: fresh(), has_more: false };
+  });
+  const page = await api.turns({ session: 'session_fixture' });
+  const complete = participantTurn(page, prompt);
+  assert.equal(complete.items.at(-1).text, 'Report complete 3');
+  assert.deepEqual(calls.map(s => s.split('=').at(-1)), ['2', '32']);
+  assert.throws(() => participantTurn({ ...page, has_more: true }, prompt), /session/);
+  assert.throws(() => participantTurn(page, randomUUID()), /session/);
+  for (const alter of [
+    rows => { rows[0].continuation = 'none'; },
+    rows => { rows[1].ordinal = 7; },
+    rows => { rows[1].outcome = 'failed'; },
+    rows => { rows[2].items[0].source.kind = 'user'; },
+    rows => { rows[2].items[0].source.id = rows[2].items[0].task_id = 'unrelated'; },
+    rows => { rows[3].items.push({ type: 'user_message', prompt_ids: [prompt] }); },
+    rows => { rows[0].items[0].prompt_ids.push(randomUUID()); },
+  ]) {
+    const turns = fresh();
+    alter(turns);
+    assert.throws(() => participantTurn({ turns }, prompt), /session/);
+  }
+});
+
+test('background task follow-ups reach the judge exactly once and include the final answer and cumulative usage', async t => {
+  const f = await fixture(t, { notifications: true });
+  await f.start();
+  const job = await f.wait();
+  checkPhase(job, 'ready');
+  assert.deepEqual(job.candidates.map(c => [c.steps, c.usage.total, c.answer]),
+    [[2, 30, 'Report complete 1'], [4, 60, 'Report complete 3']]);
+  assert.deepEqual(f.sends.map(s => s.row.label).sort(), ['A', 'B', 'Final', 'Review']);
+  assert.match(f.sends.find(s => s.row.label === 'Review').prompt, /Report complete 3/);
+});
+
+test('existing uncertain reports reconcile without new prompts and complete static synthesis under the saved cap', async t => {
+  const settings = { notifications: true, incomplete: true, validate: validateCode,
+    setup: root => writeFile(join(root, 'report.md'), 'initial'),
+    implement: async ({ root, label }) => writeFile(join(root, 'report.md'),
+      label === 'B' ? 'Report B with examples and results.\n'.repeat(5894) : 'Report A with examples and results.\n'.repeat(2374)) };
+  const f = await fixture(t, settings);
+  // Simulate a restart after both original submissions, without asking a model to retry either one.
+  await f.start(automatic);
+  const initial = await f.wait();
+  assert.equal(initial.error, 'unknown');
+  assert.equal(initial.used, 2);
+  settings.incomplete = false;
+  await f.restart();
+  const before = f.sends.length;
+  await f.act('recover', initial);
+  const checked = await f.wait();
+  checkPhase(checked, 'awaiting-review');
+  assert.equal(f.sends.length, before);
+  assert.equal(checked.reviewParts, 4, JSON.stringify(checked.candidates.map(c => [c.state, c.error, c.diff?.length])));
+  assert.deepEqual(reviewBatches(checked.candidates).map(parts => parts.join('')), checked.candidates.map(row => row.diff));
+  await assert.rejects(f.request('review', { epoch: checked.epoch, confirm: true, calls: 17 }), /budget/);
+  await f.act('review', checked);
+  const ready = await f.wait();
+  checkPhase(ready, 'ready');
+  assert.ok(ready.used <= 12);
+  assert.ok(ready.final.validation.unverified);
+  assert.equal(f.sends.filter(s => s.row.label === 'A' || s.row.label === 'B').length, 2);
+  assert.equal(await read(f.root, 'report.md'), 'initial');
+});
+
+test('a run with an empty parent is discoverable by account and space after reload without submitting', async t => {
+  const settings = { lost: 'B', hidden: 'B' };
+  const f = await fixture(t, settings);
+  await f.start({ merge: 'best' });
+  const original = await f.wait();
+  await f.restart();
+  const recent = (space = null) => f.request('recent', { parent: undefined, scope: undefined,
+    profile: JSON.stringify(['account1', space, null, null]), hosts: [] });
+  const { runs } = await recent();
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].id, original.id);
+  assert.equal(runs[0].parent, 'session_parent');
+  assert.equal(runs[0].error, 'unknown');
+  assert.ok(!('config' in runs[0] || 'candidates' in runs[0]));
+  settings.space = 'other';
+  await assert.rejects(recent(), /account/);
+  assert.deepEqual((await recent('other')).runs, []);
+  assert.equal(f.sends.length, 2);
+});
+
 test('unknown receipt survives helper interruption and can only reconcile the original prompt', async t => {
   const settings = { lost: 'B', hidden: 'B' };
   const f = await fixture(t, settings);
@@ -431,8 +544,16 @@ test('unknown receipt survives helper interruption and can only reconcile the or
   const restored = (await f.request('status')).job;
   assert.equal(restored.phase, 'interrupted');
   delete settings.hidden;
+  const busy = f.sessions.get(restored.candidates[1].session);
+  busy.activity = 'running';
   await f.act('recover', restored);
+  const pending = await f.wait();
+  assert.equal(pending.candidates[1].state, 'unknown');
+  assert.equal(f.sends.length, 2);
+  busy.activity = 'idle';
+  await f.act('recover', pending);
   const checked = await f.wait();
+  assert.equal(checked.phase, 'awaiting-review');
   assert.equal(checked.candidates[1].state, 'passed');
   assert.equal(f.sends.length, 2);
   await f.act('review', checked);
@@ -529,6 +650,9 @@ test('native KAP contract binds root, model, prompt ID, exact abort and never us
   assert.equal((await api.parent('session_parent')).idle, true);
   await assert.rejects(api.session('xrc_remote'), /session/);
   const row = { native: true, label: 'A', model: 'm', session: 'session_candidate', prompt: randomUUID() };
+  await api.create({ id: randomUUID() }, { ...row, root, native: false });
+  assert.equal(requests.at(-1).body.hidden, true);
+  assert.equal(requests.at(-1).body.workspace_root, root);
   await api.create({ workspace: 'local', git: { branch: 'main' }, id: randomUUID() }, row);
   const created = requests.at(-1).body;
   assert.deepEqual(created.worktree, { source_branch: 'main', include_local_changes: true, use_remote: false });
@@ -539,6 +663,19 @@ test('native KAP contract binds root, model, prompt ID, exact abort and never us
   await api.stop(row);
   assert.ok(requests.at(-1).path.endsWith(row.prompt + ':abort'));
   assert.ok(requests.every(r => !r.path.includes(':fork')));
+});
+
+test('only old implicit scratch projects with a matching participant are suppressed', () => {
+  const id = randomUUID(), run = randomUUID();
+  const workspace = { id: 'local', kind: 'implicit', name: id, root: 'C:\\Home\\.kimi-xtools-parallel\\' + run + '\\' + id };
+  const sessions = [{ id: 'session_1', title: 'Parallel · A · ' + run.slice(0, 8) }];
+  assert.ok(isLegacyCopy({ workspace, sessions }));
+  assert.ok(!isLegacyCopy({ workspace, sessions: [...sessions, ...sessions] }));
+  for (const override of [{ kind: 'explicit' }, { name: 'renamed' }, { root: '/users/project/' + id },
+    { hostId: 'SSH' }, { sessionCount: 2 }, { additionalDirs: ['extra'] }]) {
+    assert.ok(!isLegacyCopy({ workspace: { ...workspace, ...override }, sessions }));
+  }
+  assert.ok(!isLegacyCopy({ workspace, sessions: [{ title: 'User session' }] }));
 });
 
 test('worktree setup never submits against the initial cwd, a stopped tree or a ready tree pointing back to the source', async t => {
