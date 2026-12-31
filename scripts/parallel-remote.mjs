@@ -39,6 +39,60 @@ function remoteValidation(turn, test, custom) {
   return { passed, command, kind: 'remote-tool', log: passed ? redactSecrets(output).slice(-4000) : '' };
 }
 
+// KAP's limit bounds the response, not the cost of a recursive walk. Prefer
+// small subtrees, never follow links and never interpret a partial scan as
+// the full project. This step reads directory metadata only.
+export async function discoverRemotePaths(task, readPage) {
+  const terms = [...new Set(task.toLowerCase().match(/[a-z0-9_]{2,}|[\p{L}]{2,}/gu) ?? [])].slice(0, 32);
+  const rank = path => terms.reduce((n, word) => n + Number(path.toLowerCase().includes(word)), 0);
+  const choices = new Map(), pending = [{ path: '.', weight: 0 }];
+  const until = Date.now() + 9000;
+  let partial = false, pages = 0, slow = false;
+  while (pending.length && pages < 6 && choices.size < 512 && Date.now() < until) {
+    pending.sort((a, b) => b.weight - a.weight);
+    const { path } = pending.shift();
+    const depth = slow ? 1 : 2;
+    let page;
+    try {
+      pages++;
+      page = await readPage({ path, depth, limit: 512, show_hidden: false, follow_gitignore: true,
+        allow_external_symlinks: false }, AbortSignal.timeout(Math.max(1, Math.min(4000, until - Date.now()))));
+    } catch (error) {
+      if (!['remote-timeout', 'remote-unreachable'].includes(error.parallel)) throw error;
+      if (path === '.' && depth === 2) {
+        pending.unshift({ path, weight: 0 });
+        slow = true;
+        continue;
+      }
+      if (!choices.size) check(false, 'remote-scan');
+      partial = true;
+      break;
+    }
+    check(Array.isArray(page?.items), 'remote-operation');
+    partial ||= !!page.truncated;
+    function collect(entries, parent, level) {
+      const prefix = parent === '.' ? '' : parent + '/';
+      for (const entry of entries) {
+        if (entry?.is_symlink_to || entry?.is_symlink || typeof entry?.path !== 'string') continue;
+        let name;
+        try { name = remoteName(entry.path); } catch { continue; }
+        const part = name.slice(prefix.length);
+        if (!name.startsWith(prefix) || part.startsWith('.') || part.includes('/')) continue;
+        if (entry.kind === 'file' && !(entry.size > 98304)) choices.set(name, rank(name));
+        if (entry.kind === 'directory') {
+          const children = page.children_by_path?.[name];
+          if (level < depth && Array.isArray(children)) collect(children, name, level + 1);
+          else if (name.split('/').length < 6) pending.push({ path: name, weight: rank(name) });
+          else partial = true;
+        }
+        if (choices.size >= 512) { partial = true; return; }
+      }
+    }
+    collect(page.items, path, 1);
+  }
+  return { paths: [...choices].sort((a, b) => b[1] - a[1]).map(([path]) => path), partial: partial || pending.length > 0 };
+}
+
 export function remoteParallel(device, scope, loadIdentity, dispatch) {
   const host = remoteHost(device.account, device.device);
   const space = JSON.parse(scope)[1];
@@ -46,11 +100,14 @@ export function remoteParallel(device, scope, loadIdentity, dispatch) {
   async function request(...args) {
     try { return await dispatch(...args); }
     catch (error) {
-      if (error.parallel || error.name === 'AbortError') throw error;
+      if (error.parallel) throw error;
+      if (error.name === 'TimeoutError' || args[3]?.reason?.name === 'TimeoutError') check(false, 'remote-timeout');
+      if (error.name === 'AbortError') throw error;
       if (['login-required', 'account-changed'].includes(error.kind)) check(false, 'account');
       if (error.kind === 'permission-denied') check(false, 'remote-permission');
       if (error.kind === 'parallel-unavailable') check(false, 'remote-operation');
-      check(false, 'remote-offline');
+      if (['device-offline', 'feature-disabled'].includes(error.kind)) check(false, 'remote-offline');
+      check(false, 'remote-unreachable');
     }
   }
   async function identity() {
@@ -73,9 +130,9 @@ export function remoteParallel(device, scope, loadIdentity, dispatch) {
     check(root && !/^(?:[A-Za-z]:)?[\\/]$/.test(root), 'unsafe-path');
     return root;
   } });
-  const fs = (id, op, params) => {
+  const fs = (id, op, params, signal) => {
     check(localId(id), 'session');
-    return call('/sessions/' + id + '/fs:' + op, params);
+    return call('/sessions/' + id + '/fs:' + op, params, 'POST', signal);
   };
 
   async function git(id) {
@@ -120,34 +177,24 @@ export function remoteParallel(device, scope, loadIdentity, dispatch) {
     return [...paths].sort();
   }
   async function discover(job) {
-    const page = await fs(job.parent, 'list', { path: '.', depth: 6, limit: 512, show_hidden: false,
-      allow_external_symlinks: false, follow_gitignore: true });
-    const terms = job.config.task.toLowerCase().match(/[\p{L}\d_-]{3,}/gu)?.slice(0, 32) ?? [];
-    const choices = [];
-    for (const item of [...page.items, ...Object.values(page.children_by_path ?? {}).flat()]) {
-      if (item.kind !== 'file' || item.is_symlink_to || item.size > 98304) continue;
-      let path;
-      try { path = remoteName(item.path); } catch { continue; }
-      if (path.split('/').some(part => part.startsWith('.'))) continue;
-      const weight = terms.filter(term => path.toLowerCase().includes(term)).length;
-      choices.push({ path, weight });
-    }
-    const paths = [];
+    const choices = await discoverRemotePaths(job.config.task, (params, signal) => fs(job.parent, 'list', params, signal));
+    const selected = new Map();
     let bytes = 0;
-    for (const { path } of choices.sort((a, b) => b.weight - a.weight).slice(0, 32)) {
-      if (paths.length >= 24) break;
+    for (const path of choices.paths.slice(0, 32)) {
+      if (selected.size >= 24) break;
       try {
         const text = (await files(job.parent, [path])).get(path);
         if (bytes + Buffer.byteLength(text) > 98304) continue;
         bytes += Buffer.byteLength(text);
-        paths.push(path);
+        selected.set(path, text);
       } catch (error) {
         if (!['sensitive', 'remote-files', 'limit'].includes(error.parallel)) throw error;
       }
     }
-    check(paths.length, 'remote-files');
-    job.partial = Boolean(page.truncated || choices.length > paths.length);
-    return paths;
+    check(selected.size, 'remote-files');
+    job.partial = choices.partial || choices.paths.length > selected.size;
+    job.config.paths = [...selected.keys()];
+    return selected;
   }
   async function baseline(job) {
     if (job.git) {
@@ -227,8 +274,8 @@ export function remoteParallel(device, scope, loadIdentity, dispatch) {
         job.git = await cleanGit(job.parent);
         job.baseline = hash(JSON.stringify(job.git));
       } else {
-        if (job.config.mode === 'auto' && !job.config.paths.length) job.config.paths = await discover(job);
-        const initial = await files(job.parent, job.config.paths);
+        const initial = job.config.mode === 'auto' && !job.config.paths.length
+          ? await discover(job) : await files(job.parent, job.config.paths);
         job.baseline = hash(JSON.stringify([...initial]));
       }
     },

@@ -1,4 +1,4 @@
-import { lineIcon } from './native-ui.mjs';
+import { lineIcon, nativeInstances } from './native-ui.mjs';
 import { remoteIdOrigin } from './remote-identity.mjs';
 
 const labels = {
@@ -8,6 +8,7 @@ const labels = {
   applying: ['应用中', 'Applying'], applied: ['已应用', 'Applied'], cleaning: ['清理中', 'Cleaning'],
   archived: ['未应用，已保留副本', 'Copies kept without applying'],
   recovering: ['核对任务中', 'Checking run'], waiting: ['等待中', 'Waiting'], creating: ['隔离工作区', 'Preparing workspace'],
+  'awaiting-review': ['待评审', 'Ready for review'],
   sending: ['核对回执', 'Checking receipt'], running: ['执行中', 'Running'], queued: ['已排队', 'Queued'],
   approval: ['请在候选会话处理交互', 'Action needed in session'], checking: ['验证中', 'Testing'],
   passed: ['通过', 'Passed'], failed: ['失败', 'Failed'], stopped: ['已停止', 'Stopped'],
@@ -20,6 +21,9 @@ const labels = {
   'remote-version': ['远端缺少文件查询或消息回执能力，请升级 Kimi Code', 'Update the remote Kimi Code for file queries and prompt receipts'],
   'remote-changed': ['远端客户端已重启，请重新核对任务', 'Remote Desktop restarted. Reconcile the original run.'],
   'remote-offline': ['设备已离线或远控已关闭，恢复后请核对原请求', 'Device offline or disconnected. Reconcile after reconnecting.'],
+  'remote-scan': ['远端目录扫描超时。可改为指定文件，跳过自动扫描。', 'Remote folder scan timed out. Select files to skip discovery.'],
+  'remote-timeout': ['远端请求超时，请检查连接和项目大小。', 'Remote request timed out. Check the connection and project size.'],
+  'remote-unreachable': ['远控通道暂时无法响应，请核对连接。', 'Remote Control did not respond. Check the connection.'],
   'remote-permission': ['没有远端设备或目录的访问权限', 'Access to the remote device or directory was denied'],
   'remote-operation': ['远端操作失败，请检查客户端版本与目录权限', 'Remote operation failed. Check the Desktop version and folder permissions.'],
   'remote-git': ['远端分支必须干净且可读取，可改用指定文件模式', 'A clean, readable remote branch is required. Try selected files.'],
@@ -56,7 +60,24 @@ const labels = {
   operation: ['操作未完成，请检查后台、会话和目录权限', 'Check the helper, session and file permissions'],
 };
 
-export function mountParallel(window, app, { scope, language, context, request, openSession, createParent, nativeUi, savePatch, handoff: transfer }) {
+// Older releases made visible implicit projects. Keep them accessible through
+// the task card and leave KAP history, explicit projects and renamed rows alone.
+export function isLegacyCopy(group) {
+  const { workspace: w, sessions } = group ?? {};
+  if (w?.kind !== 'implicit' || typeof w.root !== 'string' || w.additionalDirs?.length || w.additional_dirs?.length ||
+      w.sessionCount > 1 || w.session_count > 1 || sessions?.length !== 1 || typeof sessions[0]?.title !== 'string') return false;
+  const parts = w.root.replaceAll('\\', '/').split('/');
+  const id = parts.at(-1), run = parts.at(-2);
+  const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+  if (w.name !== id || !/^Parallel · (?:[ABCD]|Review|Final) · [a-f0-9]{8}$/.test(sessions[0]?.title)) return false;
+  if (w.hostId) return remoteIdOrigin(w.id)?.host === w.hostId &&
+    remoteIdOrigin(sessions[0].id)?.host === w.hostId && id?.startsWith('.kimi-xtools-parallel-') &&
+    uuid.test(id.slice('.kimi-xtools-parallel-'.length));
+  return !remoteIdOrigin(w.id) && !remoteIdOrigin(sessions[0].id) && parts.at(-3) === '.kimi-xtools-parallel' &&
+    uuid.test(run) && uuid.test(id) && sessions[0].title.endsWith(run.slice(0, 8));
+}
+
+export function mountParallel(window, app, { scope, language, context, request, openSession, createParent, nativeUi, savePatch, historyContext, handoff: transfer }) {
   const doc = window.document;
   const t = (zh, en) => language() === 'zh' ? zh : en;
   const tr = value => labels[value]?.[language() === 'zh' ? 0 : 1] ?? value;
@@ -84,32 +105,58 @@ export function mountParallel(window, app, { scope, language, context, request, 
     wrap.append(input, el('span', text));
     return { wrap, input };
   }
-  const entry = button('', show, 'xtools-parallel-trigger');
+  let parentChat;
+  const isChild = () => parentChat && parentChat.child === binding?.session && parentChat.host === binding.host &&
+    parentChat.profile === binding.defaults;
+  const entry = button('', () => {
+    if (isChild() && current(binding)) openSession(parentChat.id);
+    else void show();
+  }, 'xtools-parallel-trigger');
   const caption = el('span');
   entry.append(lineIcon(doc, 'parallel'), caption);
   entry.setAttribute('aria-haspopup', 'dialog');
   const card = el('details', null, 'xtools-parallel-card');
   const summary = el('summary');
-  const compact = el('div');
-  card.append(summary, compact);
+  const compact = el('div', null, 'xtools-parallel-compact');
+  const quick = el('div', null, 'xtools-parallel-quick');
+  card.append(summary, compact, quick);
   const dialog = scope.mount(doc.body, el('dialog', null, 'xtools-prompt-dialog xtools-parallel'));
   const heading = el('header'), title = el('h2'), pane = el('div'), notice = el('p');
-  heading.append(title, button('×', () => dialog.close(), 'xtools-icon-button'));
+  const close = button('', () => dialog.close(), 'xtools-icon-button');
+  close.append(lineIcon(doc, 'close'));
+  const footer = el('footer');
+  heading.append(lineIcon(doc, 'parallel'), title, close);
   notice.setAttribute('role', 'alert');
-  dialog.append(heading, notice, pane);
-  let binding, job, page, busy, pending, last, view, lost, handoff;
+  pane.className = 'xtools-parallel-body';
+  dialog.append(heading, notice, pane, footer);
+  let binding, job, page, busy, pending, last, view, lost, handoff, historyTicket, resume;
   function clear() {
     view?.dispose();
     view = undefined;
     pane.replaceChildren();
+    footer.replaceChildren();
+    heading.querySelector('.xtools-parallel-badge')?.remove();
     notice.textContent = '';
   }
   function primary(label, action) {
     const b = button(label, action, 'xtools-workspace-button xtools-parallel-primary');
-    pane.append(b);
+    footer.append(b);
     view = nativeUi?.replace(b, 'Button', api => api.vnode(api.Button, {
       type: 'button', size: 'md', variant: 'primary', onClick: b.onclick,
     }, { default: () => label }));
+  }
+  function projectLabel(root) {
+    const text = [binding.name || (binding.host ? t('远端', 'Remote') : t('本机', 'Local')), root].join(' · ');
+    const node = el('p', null, 'xtools-parallel-project');
+    node.append(lineIcon(doc, 'folder'), el('span', text));
+    node.title = text;
+    return node;
+  }
+  function groupHeading(text, note) {
+    const row = el('div', null, 'xtools-parallel-heading');
+    row.append(el('h3', text));
+    if (note) row.append(el('span', note));
+    return row;
   }
   function target() {
     const current = context();
@@ -131,7 +178,10 @@ export function mountParallel(window, app, { scope, language, context, request, 
       if (pending !== ticket || !current(captured)) return;
       if (value.job && value.job.host !== captured.host) throw new Error('stale');
       lost = false;
-      if (Object.hasOwn(value, 'job')) job = value.job;
+      if (Object.hasOwn(value, 'job')) {
+        if (!job && value.job && ['failed', 'awaiting-review', 'interrupted'].includes(value.job.phase)) card.open = true;
+        job = value.job;
+      }
       return value;
     } catch (error) {
       if (pending === ticket && current(captured)) {
@@ -143,20 +193,65 @@ export function mountParallel(window, app, { scope, language, context, request, 
   function setPage(value) {
     clear();
     page = value;
+    dialog.dataset.page = value;
+    pane.scrollTop = 0;
     title.textContent = name();
     dialog.setAttribute('aria-label', name());
     heading.lastElementChild.setAttribute('aria-label', t('关闭', 'Close'));
     if (!dialog.open) dialog.showModal();
     entry.setAttribute('aria-expanded', 'true');
   }
+  const historyTitle = () => t('并行任务', 'Parallel runs');
+  async function openHistory() {
+    if (busy || !historyContext) return;
+    setPage('history');
+    title.textContent = historyTitle();
+    dialog.setAttribute('aria-label', title.textContent);
+    const source = historyContext();
+    if (!source) { notice.textContent = tr('account'); return; }
+    const ticket = historyTicket = { profile: source.profile };
+    const valid = () => !scope.signal.aborted && historyTicket === ticket && page === 'history' && dialog.open &&
+      historyContext()?.profile === source.profile;
+    notice.textContent = t('读取任务…', 'Reading runs…');
+    try {
+      const { runs } = await request({ action: 'recent', profile: source.profile, hosts: source.hosts.map(h => h.id) }, scope.signal);
+      if (!valid()) return;
+      notice.textContent = '';
+      for (const row of runs) {
+        const device = row.host && historyContext().hosts.find(h => h.id === row.host);
+        if (row.host ? !device || remoteIdOrigin(row.parent)?.host !== row.host : !/^session_[\w-]+$/.test(row.parent)) continue;
+        const line = el('section', null, 'xtools-parallel-row');
+        const info = el('div', null, 'xtools-parallel-info');
+        const time = new Date(row.created).toLocaleString(language() === 'zh' ? 'zh-CN' : 'en-US',
+          { dateStyle: 'short', timeStyle: 'short' });
+        const location = device ? device.name || t('远端', 'Remote') : t('本机', 'Local');
+        info.append(el('strong', row.task), el('span', location + ' · ' + time));
+        const open = button(t('打开主会话', 'Open parent chat'), () => {
+          if (!valid()) return;
+          if (row.host && !historyContext().hosts.some(h => h.id === row.host && h.online)) {
+            notice.textContent = tr('remote-offline');
+            return;
+          }
+          resume = { id: row.id, parent: row.parent, profile: source.profile, expires: Date.now() + 15000 };
+          dialog.close();
+          openSession(row.parent);
+          if (binding?.session === row.parent) void sync();
+        });
+        line.append(info, badge(phaseLabel(row), row.error ?? row.phase), open);
+        pane.append(line);
+      }
+      if (!pane.childElementCount) pane.append(el('p', t('当前账号和已接入的主机没有并行任务。', 'No runs for this account and its connected hosts.')));
+    } catch (error) { if (valid()) notice.textContent = errorText(error); }
+  }
   async function show() {
     if (busy || !binding) return;
     if (binding.project) {
       const captured = binding;
       setPage('draft');
-      pane.append(el('p', [captured.name, captured.project.root].filter(Boolean).join(' · ')), el('p', t(
+      pane.append(projectLabel(captured.project.root), el('p', t(
         '在此项目创建一个空白主会话以存放任务卡。下一步配置任务，不会发送消息。',
         'Create an empty chat in this project for the task card. Configure the run next. No prompt will be sent.')));
+      if (historyContext) footer.append(button(historyTitle(), openHistory));
       primary(t('创建主会话并配置', 'Create chat and configure'), async () => {
         if (busy || !current(captured)) return;
         const token = busy = {};
@@ -180,7 +275,7 @@ export function mountParallel(window, app, { scope, language, context, request, 
     if (job) inspect();
     else await configure();
   }
-  async function configure(draft) {
+  async function configure(draft, retry) {
     setPage('loading');
     notice.textContent = binding.host ? t('读取远端模型…', 'Loading remote models…') : t('读取本机模型…', 'Loading local models…');
     const data = await invoke('catalog');
@@ -191,7 +286,11 @@ export function mountParallel(window, app, { scope, language, context, request, 
     function field(container, label, options, initial, type = 'number') {
       const wrap = el('label', label);
       const input = el(options ? 'select' : type === 'textarea' ? 'textarea' : 'input');
-      if (options) for (const [value, name] of options) input.add(new window.Option(name, value));
+      if (options) {
+        for (const [value, name] of options) input.add(new window.Option(name, value));
+        wrap.className = 'xtools-parallel-select';
+        wrap.append(lineIcon(doc, 'down'));
+      }
       else if (type === 'textarea') input.rows = 3;
       else { input.type = type; input.min = '0'; }
       if (initial != null) input.value = initial;
@@ -201,20 +300,23 @@ export function mountParallel(window, app, { scope, language, context, request, 
     }
     const remote = Boolean(binding.host);
     if (data.host !== binding.host) { notice.textContent = tr('stale'); return; }
-    pane.append(el('p', [binding.name, data.root].filter(Boolean).join(' · ')));
-    if (remote) pane.append(el('p', t(
-      '通过远控在此设备运行，无需远端安装 XTools。完成后下载补丁或交给同项目新会话，不自动写回。',
-      'Runs on this device via Remote Control. No remote XTools required. Download the patch or hand it off to a new chat in this project. No automatic write-back.')));
+    pane.append(projectLabel(data.root));
+    if (remote) pane.append(el('p', t('在远端运行。结果可下载或交给新会话，不自动写回。',
+      'Runs remotely. Download the patch or hand it off to a new chat. No automatic write-back.')));
     const composer = entry.closest('.composer');
-    const task = field(pane, t('同一完整任务', 'Full task for every candidate'), null,
+    const task = field(pane, t('任务', 'Task'), null,
       draft ?? composer?.querySelector('.ProseMirror')?.innerText?.trim() ?? '', 'textarea');
-    const saved = data.options ?? {};
+    task.placeholder = t('每位候选将独立完成这项任务…', 'Each candidate works on the entire task…');
+    task.className = 'xtools-parallel-task';
+    const saved = retry ?? data.options ?? {};
     const settings = grid(), extra = el('details', null, 'xtools-parallel-advanced');
     const agents = grid(), bottom = grid();
-    extra.append(el('summary', t('高级选项 · 模型、上下文与预算', 'Advanced · models, context and limits')));
-    pane.append(settings);
-    const count = field(settings, t('并行数量', 'Candidates'), [2, 3, 4].map(n => [n, '×' + n]), saved.candidates?.length);
-    const merge = field(settings, t('选择方式', 'Selection'), [
+    extra.append(el('summary', t('高级选项 · 验收、上下文与预算', 'Advanced · criteria, context and limits')));
+    const team = groupHeading(t('候选方案', 'Candidates'));
+    const count = field(team, t('并行数量', 'Count'), [2, 3, 4].map(n => [n, '×' + n]), saved.candidates?.length);
+    const review = grid();
+    pane.append(team, agents, groupHeading(t('评审与整合', 'Review and integration')), review, settings);
+    const merge = field(review, t('评审后', 'After review'), [
       ['auto', t('自动综合', 'Synthesize')], ['best', t('采用最佳候选', 'Best candidate')], ['manual', t('手动指定', 'Manual choice')],
     ], saved.merge);
     const mode = field(settings, t('工作区隔离', 'Isolation'), [
@@ -237,24 +339,31 @@ export function mountParallel(window, app, { scope, language, context, request, 
     const command = field(pane, t('命令与参数（不经 Shell 拼接）', 'Command and arguments (no shell chaining)'), null, saved.command, 'text');
     const cwd = field(pane, t('运行目录（项目相对路径，可留空）', 'Working directory (optional project-relative path)'), null, saved.cwd, 'text');
     const paths = field(pane, remote ? tr('remote-files') + t('，每行一个相对路径', '. One relative path per line.') :
-      t('相对路径，每行一个。留空按需复制', 'Relative paths, one per line. Leave blank for on-demand copies'), null, '', 'textarea');
+      t('相对路径，每行一个。留空按需复制', 'Relative paths, one per line. Leave blank for on-demand copies'), null, retry?.paths ?? '', 'textarea');
     const hint = el('p', null, 'xtools-parallel-plan');
     hint.setAttribute('role', 'status');
     pane.append(hint, extra);
-    const acceptance = field(extra, t('验收条件（可选）', 'Acceptance criteria (optional)'), null, '', 'textarea');
-    const context = field(extra, t('共享上下文（不自动附带历史）', 'Shared context (history excluded)'), null, '', 'textarea');
+    const acceptance = field(extra, t('验收条件（可选）', 'Acceptance criteria (optional)'), null, retry ? job.acceptance : '', 'textarea');
+    const context = field(extra, t('共享上下文（不自动附带历史）', 'Shared context (history excluded)'), null, retry?.context ?? '', 'textarea');
     const models = data.models.map(m => [m.id, m.label + ' · ' + m.provider]);
     const initial = id => [id, binding.model].find(key => data.models.some(m => m.id === key)) ?? data.models[0].id;
-    const judge = field(extra, t('独立评审与整合模型', 'Review and integration model'), models, initial(saved.judge));
-    extra.append(agents, bottom);
+    const judge = field(review, t('评审模型', 'Reviewer'), models, initial(saved.judge));
+    review.prepend(judge.parentNode);
+    extra.append(bottom);
+    agents.className = 'xtools-parallel-agents';
     const choices = Array.from('ABCD', (label, i) => {
       const previous = saved.candidates?.[i];
-      const model = field(agents, t('候选 ', 'Candidate ') + label, models, initial(previous?.model));
-      const strategy = field(agents, label + t(' 的策略', ' strategy'), [
+      const line = el('div', null, 'xtools-parallel-agent');
+      line.append(el('strong', label, 'xtools-parallel-letter'));
+      agents.append(line);
+      const model = field(line, '', models, initial(previous?.model));
+      model.setAttribute('aria-label', t('候选模型 ', 'Candidate model ') + label);
+      const strategy = field(line, '', [
         ['same', t('独立尝试', 'Independent')], ['small', t('最小改动', 'Minimal changes')],
         ['design', t('架构优化', 'Design')], ['speed', t('性能优先', 'Performance')],
       ], previous?.strategy);
-      return { model, strategy };
+      strategy.setAttribute('aria-label', label + t(' 的策略', ' strategy'));
+      return { model, strategy, line };
     });
     const concurrency = field(bottom, t('同时执行上限', 'Concurrency'), null, saved.concurrency ?? 2);
     const minutes = field(bottom, t('每次超时（分钟）', 'Minutes per attempt'), null, saved.minutes ?? 30);
@@ -269,7 +378,7 @@ export function mountParallel(window, app, { scope, language, context, request, 
       'I trust this device and project. Create remote chats and folders, run the selected checks and send the task, selected files, diffs and check summaries to the models. Uses remote quota. Copies are not OS sandboxes.') :
       t('我信任此项目，允许读取项目文本、在副本执行所选验证，并向模型提供任务、相关文件、差异和验证摘要。会消耗额度，副本不提供系统级沙箱。', 'I trust this project. Read project text, run the selected checks on copies and share the task, relevant files, diffs and check summaries with the models. Uses quota. Copies are not OS sandboxes.'));
     function update() {
-      choices.forEach(({ model, strategy }, i) => { model.parentNode.hidden = strategy.parentNode.hidden = i >= +count.value; });
+      choices.forEach(({ line }, i) => { line.hidden = i >= +count.value; });
       concurrency.max = count.value;
       if (+concurrency.value > +count.value) concurrency.value = count.value;
       branches.wrap.hidden = mode.value !== 'git';
@@ -291,13 +400,16 @@ export function mountParallel(window, app, { scope, language, context, request, 
         t('每份实现和最终版分别验证。缺少工具会标记未验证，执行失败会淘汰方案。', 'Checks run on each candidate and the final. Missing tools leave results unverified. Failed checks disqualify a solution.'));
       hint.textContent = tips.join('\n');
     }
-    for (const node of [settings, extra, command, script, paths, cwd]) node.oninput = () => {
+    for (const node of [task, count, review, agents, settings, extra, command, script, paths, cwd]) node.oninput = () => {
       consent.input.checked = false;
       update();
     };
     count.onchange = mode.onchange = test.onchange = update;
     update();
     pane.append(branches.wrap, consent.wrap);
+    consent.wrap.classList.add('xtools-parallel-consent');
+    if (retry || job) footer.append(button(t('返回任务', 'Back to run'), inspect));
+    else footer.append(el('span', t('确认后消耗额外额度', 'Uses additional quota')));
     primary(t('开始并行实现', 'Start Parallel'), () => {
       if (mode.value === 'git' && !branches.input.checked) { notice.textContent = tr('branches'); return; }
       if (remote && !paths.parentNode.hidden && !paths.value.trim()) { notice.textContent = tr('remote-files'); return; }
@@ -317,7 +429,8 @@ export function mountParallel(window, app, { scope, language, context, request, 
         confirm: true, zh: language() === 'zh',
       } });
     });
-    task.focus();
+    if (retry && !paths.parentNode.hidden) paths.focus();
+    else task.focus();
   }
   async function act(action, args = {}) {
     if (busy || !binding) return;
@@ -338,7 +451,7 @@ export function mountParallel(window, app, { scope, language, context, request, 
     busy = undefined;
     if (result) {
       if (action === 'start') card.open = true;
-      if (dialog.open) inspect();
+      if (dialog.open && page !== 'detail') inspect();
       refresh();
     } else if (!dialog.open && lost) { page = 'error'; dialog.showModal(); }
   }
@@ -364,7 +477,9 @@ export function mountParallel(window, app, { scope, language, context, request, 
   function confirm(action, row, text) {
     setPage('confirm');
     const git = job.mode === 'git' && ['review', 'retry', 'choose'].includes(action);
-    pane.append(el('h3', text), el('p', [binding.name, job.root].filter(Boolean).join(' · ')));
+    title.textContent = text;
+    pane.append(projectLabel(job.root), el('h3', job.task));
+    let limit;
     if (['apply', 'handoff'].includes(action)) {
       if (job.final.validation?.unverified) pane.append(el('strong', tr('unverified') + ' · ' + tr(job.final.validation.reason ?? 'static'), 'xtools-parallel-error'));
       if (job.kind === 'p4') pane.append(el('p', tr('readonly')));
@@ -376,18 +491,65 @@ export function mountParallel(window, app, { scope, language, context, request, 
       'Recheck the source and final diff, then attach the patch to a draft in a new chat in this remote project. Review and send it yourself.')));
     else if (action === 'archive') pane.append(el('p', t('结束本次选择，不写回原项目。保留任务记录和工作副本。', 'Finish without applying changes. Keep the run record and working copies.')));
     else if (action === 'clean') pane.append(el('p', t('仅清理已验证且内容未变的普通副本。保留快照、未确认改动和原生工作树。', 'Remove only unchanged verified copies. Keep snapshots, uncertain work and native worktrees.')));
-    else pane.append(el('p', t('重试或重新评审将消耗额外额度。恢复仅核对原请求并复验。', 'Retries and new reviews use quota. Recovery checks the original request and reruns validation only.')));
+    else if (action === 'recover') pane.append(el('p', t(
+      '核对原请求和后台续轮，复验已有副本。不会重发候选，也不会自动发起付费评审。',
+      'Check the original prompts and their background continuations, then validate the existing copies. No resubmission or paid review.')));
+    else {
+      pane.append(el('p', t('此操作会消耗额外额度。', 'This action uses additional quota.')));
+      if (action === 'review') {
+        const parts = job.reviewParts ?? 0;
+        const min = parts + 1 + Number(job.merge === 'auto');
+        pane.append(el('p', t(
+          '已用 ' + job.used + ' / ' + job.calls + ' 次。分段评审 ' + parts + ' 次，含择优和所选整合方式至少还需 ' + min + ' 次。最终复验可能需要额外额度。',
+          job.used + ' of ' + job.calls + ' prompts used. ' + parts + ' section reviews, at least ' + min + ' more prompts including selection and integration. Final checks may use additional quota.')));
+        const wrap = el('label', t('本次任务提交上限（最多 16 次）', 'Prompt cap for this run (up to 16)'));
+        limit = el('input');
+        Object.assign(limit, { type: 'number', min: String(job.calls), max: '16', value: String(job.calls), required: true });
+        wrap.append(limit);
+        pane.append(wrap);
+      }
+    }
     if (git) pane.append(el('p', t('此次操作允许创建新的原生 Git 分支和工作树。', 'This allows new native Git branches and worktrees.')));
-    pane.append(button(t('返回', 'Back'), inspect));
-    primary(t('确认', 'Confirm') + ' · ' + text, () => act(action, { confirm: true, id: row?.id, branches: git, digest: job.final?.digest }));
+    footer.append(button(t('返回', 'Back'), inspect));
+    primary(t('确认', 'Confirm') + ' · ' + text, () => {
+      if (limit && (!limit.reportValidity() || +limit.value < job.used + (job.reviewParts ?? 0) + 1 + Number(job.merge === 'auto'))) {
+        notice.textContent = tr('budget');
+        return;
+      }
+      void act(action, { confirm: true, id: row?.id, branches: git, digest: job.final?.digest,
+        ...(limit && { calls: +limit.value }) });
+    });
   }
 
-  function phaseLabel() {
-    return job.host && job.phase === 'ready' ? t('远端补丁待查看', 'Remote patch ready') : tr(job.phase);
+  function phaseLabel(run = job) {
+    if (run.error === 'unknown') return t('待核对', 'Check receipts');
+    if (!run.used && run.phase === 'failed') return t('未启动', 'Not started');
+    return run.host && run.phase === 'ready' ? t('远端补丁待查看', 'Remote patch ready') : tr(run.phase);
   }
   function inspect() {
     setPage('detail');
     render(pane, true);
+  }
+  const number = n => Number.isFinite(n) ? n.toLocaleString(language() === 'zh' ? 'zh-CN' : 'en-US') : '—';
+  function badge(label, state) {
+    const tag = el('span', label, 'xtools-parallel-badge');
+    tag.dataset.state = state;
+    return tag;
+  }
+  function progress(container) {
+    const steps = [t('实现', 'Build'), t('评审', 'Review'), t('整合', 'Merge'),
+      job.host ? t('交接', 'Handoff') : t('应用', 'Apply')];
+    const stage = ['ready', 'applied', 'applying', 'cleaning', 'archived'].includes(job.phase) ? 3 :
+      job.final || job.phase === 'integrating' ? 2 :
+        job.judge || job.sections?.length || ['reviewing', 'awaiting-review'].includes(job.phase) ? 1 : 0;
+    const strip = el('ol', null, 'xtools-parallel-stages');
+    steps.forEach((label, i) => {
+      const step = el('li', label);
+      if (i < stage || job.phase === 'applied') step.dataset.done = '';
+      else if (i === stage) step.setAttribute('aria-current', 'step');
+      strip.append(step);
+    });
+    container.append(strip);
   }
   function render(container, full) {
     const passed = job.candidates.filter(r => ['passed', 'unverified'].includes(r.state));
@@ -395,93 +557,188 @@ export function mountParallel(window, app, { scope, language, context, request, 
     const uncertain = currentRows.some(row => row.state === 'unknown');
     const choice = (action, row, label) => button(label, () => confirm(action, row, label));
     if (full) {
-      container.append(el('h3', job.task), el('p', job.acceptance), el('p', [binding.name, job.root].filter(Boolean).join(' · ')),
-        el('p', [phaseLabel(), job.used + '/' + job.calls + t(' 次提交', ' prompts'), job.total + (job.tokens ? '/' + job.tokens : '') + ' tokens'].join(' · ')));
-      if (job.verdict) {
-        container.append(el('strong', t('评审推荐 ', 'Review recommendation ') + (job.verdict.winner || '—') + ' · ' + job.verdict.reason));
-        if (job.selected) container.append(el('p', (job.merge === 'manual' ? t('手动选择 ', 'Manual choice ') :
-          t('整合基线 ', 'Integration base ')) + job.selected));
-        container.append(el('p', job.verdict.borrow), el('p', t('评分顺序为正确性、覆盖、回归安全、可维护性、性能、范围', 'Scores cover correctness, coverage, regression safety, maintainability, performance and scope')));
+      heading.querySelector('.xtools-parallel-badge')?.remove();
+      close.before(badge(phaseLabel(), job.error ?? job.phase));
+      container.append(projectLabel(job.root), el('h3', job.task, 'xtools-parallel-brief'));
+      if (job.acceptance) {
+        const details = el('details');
+        details.dataset.id = 'acceptance';
+        details.append(el('summary', t('验收条件', 'Acceptance criteria')), el('p', job.acceptance));
+        container.append(details);
       }
+      progress(container);
+      if (job.partial) container.append(el('p', job.host ?
+        t('本次仅选取了部分远端文件。', 'Only a subset of remote files was selected.') :
+        t('大项目按需读取文件。', 'Files are loaded on demand for this project.')));
+      if (job.verdict) {
+        const verdict = el('div', null, 'xtools-parallel-verdict');
+        verdict.append(groupHeading(t('评审推荐 ', 'Recommended ') + (job.verdict.winner || '—'),
+          job.selected && t('采用 ', 'Selected ') + job.selected), el('p', job.verdict.reason));
+        if (job.verdict.borrow) verdict.append(el('p', job.verdict.borrow));
+        container.append(verdict);
+      }
+      container.append(groupHeading(t('候选与结果', 'Candidates and results'),
+        number(job.used) + '/' + number(job.calls) + t(' 次提交', ' prompts') + ' · ' +
+        number(job.total) + (job.tokens ? '/' + number(job.tokens) : '') + ' tokens'));
     }
-    if (job.error) container.append(el('p', tr(job.error), 'xtools-parallel-error'));
-    const rows = full ? currentRows.concat(job.history) : currentRows;
+    if (job.error) container.append(el('p', job.error === 'remote-offline' && !job.used ?
+      t('尚未发送任务。请先检查连接，设备在线时可以改用指定文件。', 'No tasks sent. Check connectivity or select files if the device is online.') :
+      tr(job.error), 'xtools-parallel-error'));
+    const rows = full ? currentRows.concat(job.history) :
+      [...job.candidates, job.finalCheck ?? job.final ?? job.judge ?? job.sections?.at(-1)].filter(Boolean);
+    let reviews, previous;
     for (const row of rows) {
-      const line = el('section');
-      const elapsed = row.started ? Math.max(0, Math.round(((row.finished ?? Date.now()) - row.started) / 1000)) + 's' : '';
+      if (!full && row.state === 'waiting' && !job.active && !job.used) continue;
+      const line = el('section', null, 'xtools-parallel-row');
+      const seconds = row.started && Math.max(0, Math.round(((row.finished ?? Date.now()) - row.started) / 1000));
+      const elapsed = row.started ? seconds >= 60 ? Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's' : seconds + 's' : '';
       const historical = job.history.includes(row);
       const label = job.sections?.includes(row) ? t('分段评审 ', 'Review part ') + (job.sections.indexOf(row) + 1) :
         row === job.finalCheck ? t('最终静态评审', 'Final static review') : (historical ? t('上次 ', 'Previous ') : '') + tr(row.label);
-      const state = row.state === 'passed' && row.validation?.kind === 'diff' ? t('已核对 Diff，未测试', 'Diff checked, untested') :
+      const state = row.state === 'unknown' ? t('待核对', 'Unconfirmed') :
+        row.state === 'waiting' && !job.active && !job.used ? t('未启动', 'Not started') :
+        row.state === 'passed' && row.validation?.kind === 'diff' ? t('已核对 Diff，未测试', 'Diff checked, untested') :
         row.state === 'passed' && row.validation?.kind === 'remote-tool' ? t('已核对远端测试记录', 'Remote test record checked') : tr(row.state);
-      const title = el('strong', label + ' · ' + state);
       line.dataset.state = row.state;
-      line.append(title, el('span', [row.model, row.steps != null && (row.steps + t(' 步', ' steps')),
-        elapsed, (row.usage?.total ?? '—') + ' tokens'].filter(Boolean).join(' · ')));
-      if (row.session) line.append(button(t('打开会话', 'Open chat'), () => { dialog.close(); openSession(row.session); }));
+      const info = el('div', null, 'xtools-parallel-info');
+      const model = el('strong', row.model);
+      model.title = row.model;
+      info.append(model);
+      const metrics = [row.steps != null && (row.steps + t(' 步', ' steps')), elapsed,
+        row.usage && number(row.usage.total) + ' tokens'].filter(Boolean).join(' · ');
+      if (metrics) info.append(el('span', metrics));
+      line.append(el('strong', label, 'xtools-parallel-letter'), info, badge(state, row.state));
+      if (row.session) line.append(button(t('打开会话', 'Open chat'), () => {
+        if (!current(binding)) return;
+        parentChat = { id: binding.session, child: row.session, host: binding.host, profile: binding.defaults };
+        dialog.close();
+        openSession(row.session);
+      }));
       if (job.candidates.includes(row)) {
         if (job.active && !['failed', 'passed', 'unverified', 'unknown', 'stopped'].includes(row.state)) {
           line.append(button(t('取消', 'Cancel'), () => act('cancel', { id: row.id })));
-        } else if (full && !job.active && !uncertain && ['ready', 'failed', 'choose'].includes(job.phase)) {
-          if (['failed', 'stopped'].includes(row.state)) line.append(choice('retry', row, t('重试 ', 'Retry ') + label));
+        } else if (full && !job.active && !uncertain && ['ready', 'failed', 'choose', 'awaiting-review'].includes(job.phase)) {
+          if (job.used && ['failed', 'stopped'].includes(row.state)) line.append(choice('retry', row, t('重试 ', 'Retry ') + label));
           if (passed.includes(row) && job.verdict?.winner) line.append(choice('choose', row, t('采用 ', 'Use ') + label));
         }
       }
-      if (row.error) line.append(el('p', tr(row.error), 'xtools-parallel-error'));
+      if (row.error && row.error !== job.error) line.append(el('p', tr(row.error), 'xtools-parallel-error'));
       if (full && (row.root || row.answer || row.diff || row.validation)) {
         const detail = el('details');
         detail.dataset.id = row.id;
         detail.append(el('summary', row === job.final ? t('最终 Diff 与复验', 'Final diff and checks') : t('说明、Diff 与验证', 'Notes, diff and checks')));
-        const scores = !historical && job.verdict?.scores[row.label];
-        if (scores) detail.append(el('strong', scores.join(' / ')));
+        const scores = !historical && job.verdict?.scores?.[row.label];
+        if (scores) detail.append(el('p', scores.map((score, i) =>
+          (language() === 'zh' ? ['正确性', '覆盖', '回归安全', '可维护性', '性能', '范围'] :
+            ['Correctness', 'Coverage', 'Safety', 'Maintenance', 'Performance', 'Scope'])[i] + ' ' + score).join(' · ')));
         if (row.root) detail.append(el('p', row.root));
-        if (row.tools?.length) detail.append(el('pre', row.tools.map(item =>
-          [item.step ?? '–', item.name, item.status].join(' · ')).join('\n')));
         if (row.answer) detail.append(el('p', row.answer));
         if (row.diff) detail.append(diffView(row));
         if (row.validation) {
           const checks = row.validation.checks ?? [row.validation];
           detail.append(el('pre', checks.map(c => [c.command, tr(c.reason ?? (c.passed ? 'passed' : c.unverified ? 'unverified' : 'failed')),
-            c.ms != null && c.ms + 'ms'].filter(Boolean).join(' · ')).join('\n') + '\n' + row.validation.log));
+            c.ms != null && c.ms + 'ms'].filter(Boolean).join(' · ')).join('\n') + '\n' + (row.validation.log ?? '')));
         }
+        if (row.tools?.length) detail.append(el('pre', row.tools.map(item =>
+          [item.step ?? '–', item.name, item.status].join(' · ')).join('\n')));
         line.append(detail);
       }
-      container.append(line);
+      if (full && (historical || job.sections?.includes(row))) {
+        let group = historical ? previous : reviews;
+        if (!group) {
+          group = el('details', null, 'xtools-parallel-history');
+          if (historical) previous = group;
+          else reviews = group;
+          group.dataset.id = historical ? 'history' : 'parts';
+          group.append(el('summary', historical ? t('历史尝试', 'Previous attempts') :
+            t('分段评审', 'Section reviews') + ' · ' + job.sections.length));
+          container.append(group);
+        }
+        group.append(line);
+      } else container.append(line);
     }
-    if (!full) container.append(button(t('查看详情', 'Details'), show));
-    if (job.phase === 'implementing' && passed.length) container.append(button(t('停止其余并评审', 'Stop others and review'), () => act('finish')));
+    const actions = full ? footer : quick;
+    if (!full) actions.append(button(t('查看详情', 'Details'), show));
+    if (job.phase === 'implementing' && passed.length) actions.append(button(t('停止其余并评审', 'Stop others and review'), () => act('finish')));
+    if (!job.active) {
+      const next = (text, action) => full ? primary(text, action) : actions.append(button(text, action, 'xtools-workspace-button xtools-parallel-primary'));
+      if (job.phase === 'interrupted' || uncertain) {
+        const label = t('核对原请求', 'Check original requests');
+        next(label, () => confirm('recover', null, label));
+      } else if (['failed', 'awaiting-review'].includes(job.phase) && passed.length) {
+        const label = job.judge ? t('重新评审', 'Review again') : t('继续评审', 'Continue to review');
+        next(label, () => confirm('review', null, label));
+      } else if (job.retryOptions) {
+        const pick = job.host && job.mode === 'auto' && ['remote-files', 'remote-scan', 'remote-offline', 'remote-timeout', 'remote-unreachable'].includes(job.error);
+        next(pick ? t('指定文件', 'Select files') : t('调整设置', 'Edit setup'), () =>
+          configure(job.task, { ...job.retryOptions, ...(pick && { mode: 'patch' }) }));
+      }
+    }
     if (full && !job.active) {
       if (job.phase === 'ready' && job.host) {
-        container.append(button(t('下载补丁', 'Download patch'), () => savePatch(job)));
+        footer.append(button(t('下载补丁', 'Download patch'), () => savePatch(job)));
         primary(t('交给远端新会话', 'Hand off to remote chat'), () => confirm('handoff', null, t('在远端创建交接草稿', 'Create remote draft')));
       } else if (job.phase === 'ready') primary(t('查看并应用最终 Diff', 'Review and apply final diff'), () => confirm('apply', null, t('应用到原项目', 'Apply to source')));
-      if (job.phase === 'interrupted' || uncertain) container.append(choice('recover', null, t('核对原请求', 'Check original requests')));
-      else if (job.phase === 'failed' && passed.length) container.append(choice('review', null, t('重新评审', 'Review again')));
-      if (job.phase === 'applied' && !job.cleaned) container.append(choice('clean', null, t('清理副本', 'Clean copies')));
-      if (['choose', 'ready'].includes(job.phase)) container.append(choice('archive', null, t('保留副本并结束', 'Finish without applying')));
-      if (!uncertain && ['failed', 'applied', 'archived'].includes(job.phase)) container.append(button(t('新任务', 'New run'), () => configure()));
+      if (job.phase === 'applied' && !job.cleaned) footer.append(choice('clean', null, t('清理副本', 'Clean copies')));
+      if (['choose', 'ready', 'awaiting-review'].includes(job.phase)) footer.prepend(choice('archive', null, t('保留副本并结束', 'Finish without applying')));
+      if (!uncertain && ['failed', 'applied', 'archived'].includes(job.phase)) footer.prepend(button(t('新任务', 'New run'), () => configure()));
     }
   }
   function refresh() {
     if (!job) { card.remove(); return; }
-    summary.textContent = [name(), binding.name, phaseLabel(), job.task.slice(0, 90)].filter(Boolean).join(' · ');
+    const text = el('span', job.task, 'xtools-parallel-summary');
+    text.title = job.task;
+    summary.replaceChildren(lineIcon(doc, 'parallel'), el('strong', name()), text,
+      badge(phaseLabel(), job.error ?? job.phase), lineIcon(doc, 'down'));
+    const compactFocus = [...card.querySelectorAll('button')].indexOf(doc.activeElement);
+    const offset = compact.scrollTop;
     compact.replaceChildren();
+    quick.replaceChildren();
     render(compact, false);
+    compact.scrollTop = offset;
+    if (compactFocus >= 0) card.querySelectorAll('button')[compactFocus]?.focus({ preventScroll: true });
     if (page === 'detail' && dialog.open && !busy) {
       const open = [...pane.querySelectorAll('details[open]')].map(d => d.dataset.id);
-      const focus = [...pane.querySelectorAll('button')].indexOf(doc.activeElement);
-      const scroll = dialog.scrollTop;
+      const focus = [...dialog.querySelectorAll('button,summary')].indexOf(doc.activeElement);
+      const scroll = pane.scrollTop;
       inspect();
       for (const d of pane.querySelectorAll('details')) d.open = open.includes(d.dataset.id);
-      if (focus >= 0) pane.querySelectorAll('button')[focus]?.focus({ preventScroll: true });
-      dialog.scrollTop = scroll;
+      if (focus >= 0) dialog.querySelectorAll('button,summary')[focus]?.focus({ preventScroll: true });
+      pane.scrollTop = scroll;
     }
     paint();
   }
   async function sync() {
-    if (binding?.session && !busy && !pending && await invoke('status')) refresh();
+    if (binding?.session && !isChild() && !busy && !pending && await invoke('status')) {
+      refresh();
+      if (resume && resume.parent === binding?.session && resume.profile === binding.defaults) {
+        const expected = resume;
+        resume = undefined;
+        if (expected.id === job?.id && expected.expires > Date.now() && !dialog.open) {
+          card.open = true;
+          inspect();
+        }
+      }
+    }
+  }
+  const hidden = new Set();
+  function hideLegacyCopies() {
+    const panel = app.querySelector('.session-list-panel');
+    const present = new Set();
+    for (const group of panel ? nativeInstances(app, 'WorkspaceGroup', panel) : []) {
+      if (!isLegacyCopy(group.props.group)) continue;
+      const row = group.subTree?.el?.closest?.('[data-ws-id]') ?? group.subTree?.el;
+      if (!row?.dataset || !panel.contains(row)) continue;
+      if (!row.hasAttribute('data-xtools-parallel-copy')) row.setAttribute('data-xtools-parallel-copy', '');
+      present.add(row);
+    }
+    for (const row of hidden) if (!present.has(row)) row.removeAttribute('data-xtools-parallel-copy');
+    hidden.clear();
+    for (const row of present) hidden.add(row);
   }
   function paint() {
+    if (page === 'history' && historyTicket && historyContext()?.profile !== historyTicket.profile) dialog.close();
+    hideLegacyCopies();
     const next = target();
     if (next?.key !== binding?.key) {
       binding = next;
@@ -502,10 +759,10 @@ export function mountParallel(window, app, { scope, language, context, request, 
     }
     const composer = toolbar.closest('.composer');
     const compactMode = composer.clientWidth < 700;
-    const label = t('并行', 'Parallel') + ' ×' + (job?.candidates.length ?? 2);
+    const label = isChild() ? t('返回并行任务', 'Back to run') : t('并行', 'Parallel') + ' ×' + (job?.candidates.length ?? 2);
     entry.title = label;
     entry.setAttribute('aria-label', label);
-    const value = compactMode ? '×' + (job?.candidates.length ?? 2) : label;
+    const value = compactMode ? isChild() ? t('返回', 'Back') : '×' + (job?.candidates.length ?? 2) : label;
     if (caption.textContent !== value) caption.textContent = value;
     if (job && card.parentNode !== composer) composer.prepend(card);
     if (last !== language()) { last = language(); if (job) refresh(); }
@@ -513,6 +770,7 @@ export function mountParallel(window, app, { scope, language, context, request, 
   scope.listen(dialog, 'keydown', e => e.stopPropagation());
   scope.listen(dialog, 'close', () => {
     if (dialog.open) return;
+    historyTicket = undefined;
     entry.setAttribute('aria-expanded', 'false');
     page = undefined;
     clear();
@@ -524,6 +782,9 @@ export function mountParallel(window, app, { scope, language, context, request, 
     scope.own(() => observer.disconnect());
   }
   scope.interval(window, () => { if (job?.active || lost) return sync(); }, 2000);
-  scope.own(() => { clear(); entry.remove(); card.remove(); });
-  return { paint, open: show };
+  scope.own(() => {
+    clear(); entry.remove(); card.remove();
+    for (const row of hidden) row.removeAttribute('data-xtools-parallel-copy');
+  });
+  return { paint, open: show, openHistory };
 }

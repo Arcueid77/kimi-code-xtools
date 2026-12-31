@@ -75,7 +75,7 @@ export function parallelKap(call, identity, { equal = same, verifyRoot = checked
     async create(job, row) {
       const target = row.native ? { workspace_id: job.workspace, worktree: {
         source_branch: job.git.branch, include_local_changes: !job.host, use_remote: false,
-      } } : { workspace_root: row.root, environment_id: 'local' };
+      } } : { workspace_root: row.root, environment_id: 'local', hidden: true };
       const created = await call('/sessions', { ...target, title: 'Parallel · ' + row.label + ' · ' + job.id.slice(0, 8),
         agent_config: { model: row.model, permission_mode: 'manual', plan_mode: false } });
       check(localId(created.id) && local(created) && created.id !== job.parent, 'session');
@@ -86,7 +86,13 @@ export function parallelKap(call, identity, { equal = same, verifyRoot = checked
         content: [{ type: 'text', text }], delivery: 'queue', model: row.model,
       }, 'PUT', signal);
     },
-    turns: row => call(path(row.session) + '/agents/main/turns?page_size=2'),
+    async turns(row) {
+      // Most participants have one turn. A background task can append several
+      // notification turns and push the submitted prompt off the first page.
+      const url = path(row.session) + '/agents/main/turns?page_size=';
+      const recent = await call(url + '2');
+      return recent.has_more || recent.turns?.[0]?.ordinal > 0 ? call(url + '32') : recent;
+    },
     async stop(row) {
       if (!row.session) return;
       if (row.setup) {

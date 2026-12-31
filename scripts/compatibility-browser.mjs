@@ -552,8 +552,13 @@ async function exercise(manifest, boot) {
       const current = () => document.documentElement.lang;
       const parallel = mountParallel(window, app, {
         scope: parallelScope, context: () => target, language: current, nativeUi: runtime.nativeUi,
+        historyContext: () => ({ profile: 'fixture', hosts: [{ id: hostId, online: true, name: 'Office' }] }),
         createParent() { sends++; },
         request: async ({ action, host, parent }) => {
+          if (action === 'recent') return { runs: [
+            { parent: 'session_parent', created: 1, task: 'Local report', phase: 'failed', used: 2, error: 'unknown' },
+            { parent: remoteId(hostId, 'session_parent'), host: hostId, created: 1, task: 'Remote report', phase: 'failed', used: 0 },
+          ] };
           if (host !== target.host || parent !== target.session) throw new Error('Wrong Parallel device');
           if (action === 'status') return { job };
           if (action === 'catalog') return { idle: true, host, git: false, root: host ? '/srv/sample' : 'C:/sample',
@@ -564,6 +569,22 @@ async function exercise(manifest, boot) {
       });
       const editor = composer.querySelector('.ProseMirror');
       editor.textContent = 'Task draft';
+      for (const lang of ['zh', 'en']) {
+        document.documentElement.lang = lang;
+        target = undefined;
+        parallel.paint();
+        await parallel.openHistory();
+        await tick();
+        const history = document.querySelector('dialog.xtools-parallel[open]');
+        history.style.width = '330px';
+        const rows = history.querySelectorAll('.xtools-parallel-row');
+        if (rows.length !== 2 || !rows[0].textContent.includes(lang === 'zh' ? '待核对' : 'Check receipts') ||
+            !rows[1].textContent.includes('Office') || history.scrollWidth > history.clientWidth + 1 || sends) {
+          throw new Error('Missing Parallel history outside a session');
+        }
+        history.close();
+        await tick();
+      }
       for (const project of [{ id: local.id, root: local.root }, { host: hostId, id: remote.id, root: remote.root }]) {
         target = { project, host: project.host, key: 'draft/' + project.id };
         parallel.paint();
@@ -651,6 +672,31 @@ async function exercise(manifest, boot) {
             labels.some(label => /查看并应用|Review and apply/.test(label)) || sends) throw new Error('Remote write-back controls leaked');
         panel.close();
         await tick();
+        for (const ready of [false, true]) {
+          const call = ready ? (lang === 'zh' ? '继续评审' : 'Continue to review') :
+            (lang === 'zh' ? '核对原请求' : 'Check original requests');
+          job = { phase: ready ? 'awaiting-review' : 'failed', error: ready ? undefined : 'unknown',
+            task: 'Compare two reports', used: 2, calls: 12, total: 34, history: [], root: 'C:/sample',
+            candidates: ['A', 'B'].map(label => ({ label, state: ready ? 'unverified' : 'unknown',
+              model: 'A very long model name '.repeat(8), error: ready ? undefined : 'unknown', session: 'session_' + label })) };
+          target = { session: 'session_recover', key: lang + '/' + ready };
+          parallel.paint();
+          await tick();
+          const card = composer.querySelector('.xtools-parallel-card');
+          if (!card?.open || !card.querySelector('.xtools-parallel-quick')?.textContent.includes(call) ||
+              card.querySelectorAll('.xtools-parallel-error').length !== Number(!ready)) {
+            throw new Error('Missing Parallel recovery action or duplicate error');
+          }
+          await parallel.open();
+          panel.style.width = '330px';
+          await tick();
+          const body = panel.querySelector('.xtools-parallel-body');
+          if (body.scrollWidth > body.clientWidth + 1 || !panel.querySelector('footer').textContent.includes(call) ||
+              panel.querySelectorAll('.xtools-parallel-row').length !== 2 || sends) throw new Error('Parallel recovery layout or dispatch');
+          panel.close();
+          await tick();
+        }
+        job = remoteJob;
       }
       await parallelScope.dispose();
       if (document.querySelector('dialog.xtools-parallel') || editor.textContent !== 'Task draft') throw new Error('Parallel leaked UI or changed draft');

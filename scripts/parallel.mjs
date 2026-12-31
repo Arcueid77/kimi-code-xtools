@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { readJson, writeJson } from './update-state.mjs';
@@ -8,8 +8,9 @@ import { connectDesktop, localId } from './parallel-kap.mjs';
 import { configuration } from './parallel-review.mjs';
 import { projectKind } from './parallel-source.mjs';
 import { discoverValidation, selectedChecks } from './parallel-validation.mjs';
-import { attempt, available, participants, runner, usage } from './parallel-runner.mjs';
+import { attempt, available, participants, reviewBatches, runner, usage } from './parallel-runner.mjs';
 import { remoteHostOrigin, remoteId, remoteIdOrigin } from '../src/remote-identity.mjs';
+import { redactSecrets } from '../src/secret-redaction.mjs';
 
 const uuid = v => typeof v === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v);
 const moving = ['preparing', 'implementing', 'reviewing', 'integrating', 'recovering', 'applying', 'cleaning'];
@@ -21,6 +22,7 @@ const remembered = config => ({
 function present(job, active) {
   if (!job) return null;
   const phase = !active && moving.includes(job.phase) ? 'interrupted' : job.phase;
+  const reviewable = !active && ['failed', 'awaiting-review'].includes(phase) && job.candidates.filter(available);
   const show = row => row && {
     id: row.id, label: row.label, model: row.model, state: row.state, started: row.started, finished: row.finished,
     session: job.host && row.session ? remoteId(job.host, row.session) : row.session,
@@ -32,6 +34,10 @@ function present(job, active) {
     ...(job.host && { host: job.host, workspace: remoteId(job.host, job.workspace) }),
     task: job.config.task, acceptance: job.config.acceptance, mode: job.config.mode, merge: job.config.merge,
     kind: job.kind, partial: job.partial, finalCheck: show(job.finalCheck), sections: job.sections?.map(show),
+    ...(reviewable?.length && { reviewParts: reviewBatches(reviewable).flat().length }),
+    ...(!active && phase === 'failed' && !job.used && { retryOptions: {
+      ...remembered(job.config), context: job.config.context, paths: job.config.paths.join('\n'),
+    } }),
     calls: job.config.calls, used: job.used, tokens: job.config.tokens, total: usage(job),
     candidates: job.candidates.map(show), judge: show(job.judge), final: show(job.final),
     selected: job.selected, verdict: job.verdict, cleaned: job.cleaned, history: job.previous.map(show),
@@ -40,7 +46,7 @@ function present(job, active) {
 
 // One control-host owns this queue (control.pid). No renderer race may reserve
 // two runs, two retries or two applies for the same revision.
-export function createParallel(base, { enabled, connect = connectDesktop, connectRemote, validate, delay, timeout,
+export function createParallel(base, { enabled, connect = connectDesktop, connectRemote, historyIdentity, validate, delay, timeout,
   scratch = join(homedir(), '.kimi-xtools-parallel') }) {
   const directory = join(base, 'parallel');
   let active, queue = Promise.resolve();
@@ -55,6 +61,35 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
     check(job && job.key === key && job.id === index.id && same(job.home, join(directory, job.id)) &&
       same(job.work, join(scratch, job.id)), 'interrupted');
     return job;
+  }
+  // Only an indexed run can be reopened. The parent may be empty, renamed
+  // or absent from the current sidebar page. Never look it up by title.
+  async function recent({ profile, hosts }) {
+    check(typeof historyIdentity === 'function' && Array.isArray(hosts), 'account');
+    const identity = await historyIdentity().catch(() => null);
+    const account = identity?.account ?? 'local', space = identity?.space;
+    check(profile === JSON.stringify([account, space, null, null]), 'account');
+    const selected = new Set(hosts.filter(host => identity?.account && remoteHostOrigin(host)?.account === account));
+    const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    const runs = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/.test(entry.name)) continue;
+      const key = entry.name.slice(0, 64);
+      const job = await read(key).catch(() => null);
+      if (!job || !localId(job.parent) || (job.host && !selected.has(job.host)) ||
+          !Number.isSafeInteger(job.created) || typeof job.config?.task !== 'string') continue;
+      const parent = job.host ? remoteId(job.host, job.parent) : job.parent;
+      const scope = JSON.stringify([account, space, job.host, parent]);
+      if (hash(JSON.stringify([scope, job.parent])) !== key) continue;
+      const phase = active?.job !== job && moving.includes(job.phase) ? 'interrupted' : job.phase;
+      runs.push({ id: job.id, parent, host: job.host, created: job.created, phase, error: job.error, used: job.used,
+        task: redactSecrets(job.config.task).slice(0, 160) });
+    }
+    check(await allowed(), 'disabled');
+    return { runs: runs.sort((a, b) => b.created - a.created) };
   }
   function launch(job, kap, work) {
     let writes = Promise.resolve();
@@ -82,6 +117,7 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
   async function execute(input) {
     check(await allowed(), 'disabled');
     const { action, port, scope, run, epoch, id } = input;
+    if (action === 'recent') return recent(input);
     const origin = remoteIdOrigin(input.parent);
     const host = origin?.host;
     const parent = origin ? origin.id : input.parent;
@@ -185,7 +221,7 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
     }
     check(!host || !['apply', 'clean'].includes(action), 'remote-write');
     if (action === 'archive') {
-      check(['ready', 'choose'].includes(phase), 'stale');
+      check(['ready', 'choose', 'awaiting-review'].includes(phase), 'stale');
       job.phase = 'archived';
       job.epoch++;
       await writeJson(state(run), job);
@@ -224,12 +260,16 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
         job.phase = 'applied';
       });
     }
-    check(['failed', 'choose', 'ready'].includes(phase) && target.idle, 'stale');
+    check(['failed', 'choose', 'ready', 'awaiting-review'].includes(phase) && target.idle, 'stale');
     if (job.git) check(input.branches === true, 'branches');
     if (action === 'choose') {
       check(passed.includes(row) && job.verdict?.winner, 'verdict');
       job.config.merge = 'manual';
       return begin('integrating', engine => engine.integrate(row.label));
+    }
+    if (action === 'review' && passed.length && input.calls != null) {
+      check(Number.isSafeInteger(input.calls) && input.calls >= job.config.calls && input.calls <= 16, 'budget');
+      job.config.calls = input.calls;
     }
     check(job.used < job.config.calls, 'budget');
     if (action === 'retry') {

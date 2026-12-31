@@ -175,6 +175,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   let attentionEvents = false;
   const nativeCompletions = new Map();
   let advisors;
+  let parallelPanel;
   const metricsFeed = { observe(data) {
     meter?.observe(data); requestCapture?.observe(data); attention?.observe(data); advisors?.observe(data);
   } };
@@ -546,6 +547,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     features: {
       active: (id) => manager.active(id),
       openAdvisor: () => advisors?.open(),
+      openParallelHistory: () => parallelPanel?.openHistory(),
       snapshot: () => ({ settings, states: manager.describe(), stored, boot, hookConflicts: patches.conflicts() }),
       mode: (id, mode) => save(setFeatureMode(settings, id, mode)),
       preset: (profile) => save(profile === 'custom' ? { ...settings, profile }
@@ -1183,8 +1185,16 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         return storeProbe('kimi.sessions', [], 'local-parallel');
       },
       start({ scope }) {
-        draw(scope, 'parallel', mountParallel(window, app, {
-          scope, language, nativeUi, request: control.parallel, openSession: remote.openSession,
+        const panel = mountParallel(window, app, {
+          scope, language, nativeUi, request: control.parallel,
+          openSession(id) { workspacePage.close(); remote.openSession(id); },
+          historyContext() {
+            const profile = advisorTarget()?.defaults;
+            if (!profile) return;
+            const devices = manager.active('remote.sessions') ? remote.describe().devices : [];
+            return { profile, hosts: devices.filter(d => d.selected && d.hostId)
+              .map(d => ({ id: d.hostId, name: d.name, online: d.status === 'online' })) };
+          },
           context() {
             const current = advisorContext();
             if (!current || current.session) return current;
@@ -1222,7 +1232,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
             });
             if (result.status === 'fallback') download([job.final.diff], 'text/x-diff;charset=utf-8', 'parallel-' + job.id + '.patch');
           },
-        }).paint, ['kimi.sessions', 'kimi.workspaces', 'kimi.auth']);
+        });
+        parallelPanel = panel;
+        scope.own(() => { parallelPanel = undefined; });
+        draw(scope, 'parallel', panel.paint, ['kimi.sessions', 'kimi.workspaces', 'kimi.auth']);
       },
     },
     'chat.advisor': {
