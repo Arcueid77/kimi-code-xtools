@@ -1,4 +1,4 @@
-import { setImportOptions } from './cli-import-page.mjs';
+import { importDeliveryNotice, setImportOptions } from './cli-import-page.mjs';
 import { icon, nativeInstances } from './native-ui.mjs';
 import { remoteIdOrigin } from './remote-identity.mjs';
 import { redactSecrets } from './secret-redaction.mjs';
@@ -14,8 +14,7 @@ const words = {
     noContent: '这段对话还没有可复制的文本。',
     tooLarge: '对话超过 512 KiB，无法整段复制。', unavailable: '目标项目已不可用，请重新选择。',
     failed: '未发送对话。请检查源会话和目标项目是否可用。',
-    manual: '未自动发送。请在新会话中核对正文和附件后手动发送。',
-    fallback: '新会话已创建，交接内容未发送。请复制交接文本后手动发送。',
+    fallback: '新会话已创建，未能确认交接内容已完整填入。请先检查草稿，缺失时可复制交接文本。',
     copy: '复制交接文本', copied: '交接文本已复制。', copyFailed: '无法复制交接文本。',
     masked: '已遮盖可识别的凭据。',
   },
@@ -27,8 +26,7 @@ const words = {
     noContent: 'This conversation has no text to copy.',
     tooLarge: 'This transcript exceeds the 512 KiB copy limit.', unavailable: 'The destination is unavailable. Choose another project.',
     failed: 'The conversation was not sent. Check that the source and destination are available.',
-    manual: 'Check the text and attachments in the new conversation before sending manually.',
-    fallback: 'The new conversation is open. Copy the handoff text to send it manually.',
+    fallback: 'The new chat is open. Check the draft first. Copy the handoff only if it is missing.',
     copy: 'Copy handoff text', copied: 'Handoff text copied.', copyFailed: 'Could not copy the handoff text.',
     masked: 'Detected credentials were masked.',
   },
@@ -200,12 +198,14 @@ export function installProjectHandoff(window, app, { scope, nativeUi, language, 
       if (scope.signal.aborted) return;
       if (dialog.open) close(false);
       if (result.status === 'fallback') notice(labels.fallback, handoff);
-      else if (result.status === 'draft-needs-send' || result.status === 'draft') notice(labels.manual);
+      else if (result.status !== 'submitted') notice(importDeliveryNotice(
+        result.status === 'draft' ? 'drafted' : result.status, language()));
       else if (handoff.redacted) notice(labels.masked);
     } catch (error) {
       if (scope.signal.aborted) return;
       const message = ({
         'session-export-empty': labels.noContent, 'session-export-too-large': labels.tooLarge,
+        'handoff-in-progress': importDeliveryNotice('handoff-in-progress', language()),
         'import-project-unavailable': labels.unavailable, 'remote-import-project': labels.unavailable,
       })[error.message] ?? labels.failed;
       if (dialog.open) status.textContent = message;

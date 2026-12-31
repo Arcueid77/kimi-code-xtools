@@ -123,7 +123,7 @@ export function syncStandaloneNames(workspaces, groupName, aliases, originalName
   return standalone;
 }
 
-export async function openStandaloneSession(window, workspaces, { signal, nativeFetch = window.fetch.bind(window) } = {}) {
+export async function openStandaloneSession(window, workspaces, { signal, nativeFetch = window.fetch.bind(window), onCreated } = {}) {
   const kap = (path, body) => localKap(window, nativeFetch, path, { body, signal });
   const home = workspaces.fsHome || (await kap('/fs:home'))?.home;
   const root = standaloneRoot(home);
@@ -172,6 +172,7 @@ export async function openStandaloneSession(window, workspaces, { signal, native
   const page = new URL(window.location.href);
   signal?.throwIfAborted();
   prepared.add(key);
+  onCreated?.(session);
   page.pathname = `/sessions/${encodeURIComponent(session.id)}`;
   page.hash = '';
   window.history.pushState(null, '', page);

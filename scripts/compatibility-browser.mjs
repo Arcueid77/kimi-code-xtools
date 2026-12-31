@@ -20,9 +20,10 @@ async function exercise(manifest, boot) {
     const native = await import('/assets/' + manifest.MenuItem.file);
     const app = document.querySelector('#app');
     // Use the pinned client's actual ProseMirror schema and DOM serializer.
-    // Synthetic draft storage only, without a KAP session or a send button.
+    // Storage, pane transitions and KAP are synthetic. No live client requests.
     if (native.testSchema) {
-      const { matchesHandoffDraft } = await import('/src/cli-import-session.mjs');
+      const { matchesHandoffDraft, importCliSession } = await import('/src/cli-import-session.mjs');
+      const { createPatchManager } = await import('/src/patch-manager.mjs');
       const root = document.createElement('section');
       const composer = document.createElement('div');
       composer.className = 'composer';
@@ -43,6 +44,65 @@ async function exercise(manifest, boot) {
       stored.attachments[0].fileId = 'substitution';
       if (valid(text)) throw new Error('Accepted a different file with the same name');
       editor.destroy();
+
+      let view, snapshot, writes = 0, requests = 0, clicks = 0;
+      const transport = Object.assign(new EventTarget(), {
+        Blob, FormData, console,
+        location: { href: 'app://renderer/?kimi_origin=http://127.0.0.1:8123', pathname: '/' },
+        localStorage: { getItem: key => key === 'kimi-web.draft-snapshot.fixture' ? JSON.stringify(snapshot) : null },
+        async fetch() {
+          requests++;
+          return Response.json({ code: 0, data: { prompt_id: 'copy', submitted: true, accepted_as: 'turn' } });
+        },
+      });
+      function mount(value) {
+        view?.destroy();
+        const box = document.createElement('div');
+        box.className = 'composer';
+        root.replaceChildren(box);
+        const content = value ? [{ type: 'text', text: value }, { type: 'attachment', attrs: file }, { type: 'text', text: ' ' }] : [];
+        const doc = native.testSchema.nodeFromJSON({ type: 'doc', content: [{ type: 'paragraph', content }] });
+        view = new native.testEditorView(box, { state: native.testEditorState.create({ doc }) });
+        root._vnode = { component: { type: { __name: 'ConversationPane' }, props: { sessionId: 'fixture' },
+          subTree: { el: root }, exposed: {
+            isComposerEmpty: () => !value,
+            loadComposerForEdit(text, files) {
+              if (files[0]?.fileId !== file.fileId) return false;
+              writes++;
+              mount(text);
+              return true;
+            },
+          } } };
+        if (!value) return;
+        const send = document.createElement('button');
+        send.className = 'send';
+        send.disabled = true;
+        send.onclick = () => {
+          clicks++;
+          void transport.fetch('http://127.0.0.1:8123/api/v1/sessions/fixture/prompts/copy', {
+            method: 'PUT', body: JSON.stringify({ metadata: { kimi_code_composer: snapshot },
+              content: [{ type: 'text', text: value }, { type: 'file', file_id: file.fileId }] }),
+          });
+        };
+        box.append(send);
+        setTimeout(() => { snapshot = { ...stored, doc: doc.toJSON(), attachments: [file] }; }, 25);
+        setTimeout(() => { send.disabled = false; }, 80);
+      }
+      mount();
+      const destination = { id: 'fixture', workspaceId: 'to', cwd: '/fixture' };
+      const outcome = await importCliSession(transport, root, {
+        prepared: { text, mode: 'attachment' }, sourceId: 'from', workspace: 'to', directory: destination.cwd,
+        workspaces: { workspaces: [{ id: 'to', root: destination.cwd }] }, sessions: { sessions: [destination] },
+        language: 'zh', sendImmediately: true, patches: createPatchManager(transport),
+        activeSession: () => destination.id, showChat() {}, openSession(id) { transport.location.pathname = '/sessions/' + id; },
+        nativeFetch: async url => Response.json({ code: 0, data: url.pathname.endsWith('/files')
+          ? { id: file.fileId, name: file.name } : url.pathname.endsWith('/sessions')
+            ? { id: destination.id, workspace_id: 'to', cwd: destination.cwd } : { path: destination.cwd } }),
+      });
+      if (outcome.status !== 'submitted' || writes !== 1 || clicks !== 1 || requests !== 1) {
+        throw new Error('Remounted handoff mismatch ' + [outcome.status, writes, clicks, requests].join('/'));
+      }
+      view.destroy();
       root.remove();
     }
     const ws = native.testWorkspaces();

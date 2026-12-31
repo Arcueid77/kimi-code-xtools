@@ -41,9 +41,12 @@ const labels = {
     missing: '该会话已移走或不再可读。请重新搜索。', noContent: '该会话没有可交接的对话内容。',
     invalidDirectory: '目标目录不存在或不可读取。请选择本机目录或不关联项目。',
     createFailed: 'Kimi 本地服务未能确认会话创建。请先检查会话列表，再重试。',
-    fallback: '新会话已创建，当前客户端未能填入完整交接。可复制文本或下载 Markdown 后手动添加。',
-    drafted: '已填入新会话草稿。', needsSend: '未自动发送。请核对正文和附件后手动发送。',
-    submitted: '已触发原生发送。', truncated: '仅包含可读取的最近内容。', omissions: { source: '部分源记录未读取', turns: '已略去较早轮次', message: '单条消息已截短', parts: '单轮部分消息已省略', size: '已达交接长度上限', tools: '摘要已截短' },
+    fallback: '新会话已创建，未能确认交接已完整填入。请先检查草稿，缺失时可复制文本或下载 Markdown。',
+    drafted: '已填入新会话草稿。',
+    'draft-needs-send': '未自动发送。请在新会话的输入框核对正文和附件，确认后直接发送。',
+    'send-unknown': '未能确认发送结果。请先查看新会话的消息和队列，避免重复发送。',
+    'handoff-in-progress': '正在发送另一份交接，请等它结束。',
+    submitted: '客户端已接受发送请求。', truncated: '仅包含可读取的最近内容。', omissions: { source: '部分源记录未读取', turns: '已略去较早轮次', message: '单条消息已截短', parts: '单轮部分消息已省略', size: '已达交接长度上限', tools: '摘要已截短' },
     count: (number, estimated) => (estimated ? '约 ' : '') + number + ' 轮',
     stats: (data, mode) => data.chars.toLocaleString() + ' 字符 · ' + data.bytes.toLocaleString() + ' 字节 · ' + mode,
   },
@@ -84,13 +87,20 @@ const labels = {
     missing: 'This session was moved or is no longer readable. Search again.', noContent: 'This session has no conversation content to import.',
     invalidDirectory: 'Choose a readable local directory or select No project.',
     createFailed: 'The local Kimi service could not confirm creation. Check the session list before retrying.',
-    fallback: 'The new session was created. Copy the handoff or download it as Markdown to add it manually.',
-    drafted: 'Handoff saved as a draft.', needsSend: 'Not sent. Check the text and attachments before sending manually.',
-    submitted: 'The native composer started sending.', truncated: 'Only the latest readable content is included.', omissions: { source: 'Partial source history', turns: 'Older turns omitted', message: 'Long message shortened', parts: 'Messages omitted within a turn', size: 'Handoff size limit reached', tools: 'Summary shortened' },
+    fallback: 'The new chat is open. Check the draft first. If the handoff is missing, copy it or download it as Markdown.',
+    drafted: 'Handoff saved as a draft.',
+    'draft-needs-send': 'Not sent automatically. Check the text and attachments in the new chat, then send from the composer.',
+    'send-unknown': 'Delivery could not be confirmed. Check the new chat and its queue before sending again.',
+    'handoff-in-progress': 'Another handoff is in progress. Wait for it to finish.',
+    submitted: 'The client accepted the handoff.', truncated: 'Only the latest readable content is included.', omissions: { source: 'Partial source history', turns: 'Older turns omitted', message: 'Long message shortened', parts: 'Messages omitted within a turn', size: 'Handoff size limit reached', tools: 'Summary shortened' },
     count: (number, estimated) => (estimated ? 'About ' : '') + number + ' turns',
     stats: (data, mode) => data.chars.toLocaleString() + ' characters · ' + data.bytes.toLocaleString() + ' bytes · ' + mode,
   },
 };
+
+export function importDeliveryNotice(status, language) {
+  return (labels[language] ?? labels.en)[status];
+}
 
 export function setImportOptions(control, options, value) {
   control.replaceChildren(...options.map(({ id, name, disabled }) => {
@@ -258,6 +268,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
       if (scopeSignal === owner && !owner.aborted && !operation.signal.aborted) {
         status = {
           'cli-session-not-found': 'missing', 'empty-cli-session': 'noContent',
+          'handoff-in-progress': 'handoff-in-progress',
           'project-changed': 'changed', 'import-project-unavailable': 'changed',
           'invalid-import-directory': 'invalidDirectory', 'import-session-create-failed': 'createFailed',
           'remote-import-unavailable': 'remoteUnavailable', 'remote-import-project': 'remoteProject',
@@ -343,7 +354,7 @@ export function createCliImportPage(window, { language, nativeUi, control, creat
         directory, standalone, sendImmediately, signal, host, workspace: project });
       signal.throwIfAborted();
       created = result.id;
-      status = result.status === 'draft' ? 'drafted' : result.status === 'draft-needs-send' ? 'needsSend' : result.status;
+      status = result.status === 'draft' ? 'drafted' : result.status;
     });
   }
 

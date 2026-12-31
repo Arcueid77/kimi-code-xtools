@@ -27,7 +27,7 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'tps-strip.mjs', 'style
   'remote-identity.mjs', 'remote-adapter.mjs', 'remote-sidebar.mjs', 'remote-project.mjs', 'remote-project-dialog.mjs',
   'cross-device-search.mjs', 'remote-terminal.mjs',
   'desktop-update.mjs', 'remote-session-url.mjs', 'project-groups.mjs', 'native-workspace-hosts.mjs',
-  'remote-workspace-order.mjs', 'workspace-page.mjs', 'cli-import-page.mjs', 'cli-import-session.mjs', 'project-handoff.mjs',
+  'remote-workspace-order.mjs', 'workspace-page.mjs', 'cli-import-page.mjs', 'cli-import-session.mjs', 'handoff-delivery.mjs', 'project-handoff.mjs',
   'feature-config.mjs', 'feature-manager.mjs', 'patch-manager.mjs', 'local-control.mjs', 'feature-runtime.mjs', 'render-scheduler.mjs', 'feature-page.mjs', 'native-ui.mjs',
   'attention.mjs', 'tray-attention.mjs', 'session-markdown.mjs', 'request-events.mjs', 'request-page.mjs', 'quota-card.mjs', 'quota-continue.mjs', 'session-tools.mjs', 'bookmarks.mjs',
   'project-files.mjs', 'project-file-panel.mjs', 'project-references.mjs',

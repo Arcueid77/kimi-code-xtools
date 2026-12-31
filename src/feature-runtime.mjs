@@ -11,7 +11,7 @@ import { sessionIdAtPath } from './remote-session-url.mjs';
 import { clearProjectGroups, groupRemoteProjects } from './project-groups.mjs';
 import { installNativeWorkspaceHosts } from './native-workspace-hosts.mjs';
 import { installRemoteWorkspaceOrder } from './remote-workspace-order.mjs';
-import { createCliImportPage } from './cli-import-page.mjs';
+import { createCliImportPage, importDeliveryNotice } from './cli-import-page.mjs';
 import { createLocalSession, createRemoteSession, importCliSession } from './cli-import-session.mjs';
 import { installProjectHandoff, projectCopyTargets } from './project-handoff.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
@@ -450,7 +450,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   let projectHandoff;
   function createHandoffSession({ beforeOpen, ...options }) {
     return importCliSession(window, app, {
-      ...options, language: language(), workspaces: store('kimi.workspaces'), nativeFetch: patches.fetch, activeSession,
+      ...options, language: language(), workspaces: store('kimi.workspaces'), sessions: store('kimi.sessions'),
+      patches, nativeFetch: patches.fetch, activeSession,
       openSession: remote.openSession, remoteRequest: remote.requestImport,
       showChat() { beforeOpen?.(); workspacePage.close(); },
     });
@@ -464,9 +465,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       const result = await createHandoffSession(options);
       if (options.signal.aborted) return result;
       if (result.status === 'fallback') workspacePage.show('cli-import');
-      if (result.status === 'draft-needs-send') {
-        const notice = button('xtools-standalone-opening', language() === 'zh'
-          ? '草稿已填入，请在原生输入框中确认后发送。' : 'Draft ready. Confirm in the native composer to send.', () => notice.remove());
+      if (result.status === 'draft-needs-send' || result.status === 'send-unknown') {
+        const notice = button('xtools-standalone-opening', importDeliveryNotice(result.status, language()), () => notice.remove());
         app.append(notice);
         const end = window.setTimeout(() => notice.remove(), 8_000);
         lifecycle.own(() => { window.clearTimeout(end); notice.remove(); });
