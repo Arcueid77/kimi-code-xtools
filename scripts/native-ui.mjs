@@ -34,6 +34,13 @@ function workspaceAccessor(source) {
   return exported(source, match?.[2]);
 }
 
+// The tray reads the shared, visibility-filtered session projection, not the
+// Pinia catalog. Never call the factory: that would create a second set of watchers.
+function sessionAccessor(source) {
+  const match = /return\{(?:sessions:[\w$]+,)?sessionsForView:[\w$]+,[^{}]{0,750}\bpendingBySession:[^{}]{0,320}\bisMainTurnActive:[^{}]{0,320}\}\}let ([\w$]+);function ([\w$]+)\(\)\{return \1\?\?=[\w$]+\(\),\1\}/.exec(source);
+  return exported(source, match?.[2]);
+}
+
 export function nativeControls(main, load) {
   const bindings = nativeImports(main);
   const mount = /([\w$]+)\.mount\("#app"\)/.exec(main);
@@ -50,6 +57,10 @@ export function nativeControls(main, load) {
     const accessor = workspaceAccessor(source);
     if (accessor && bindings.some((item) => item.file === file && item.symbol === accessor)) {
       controls.workspaceViews = { file, symbol: accessor };
+    }
+    const sessions = sessionAccessor(source);
+    if (sessions && bindings.some((item) => item.file === file && item.symbol === sessions)) {
+      controls.sessionViews = { file, symbol: sessions };
     }
     // The workspace loader is private in 1.7. The native device API it calls
     // is shared with the main bundle and already maps the wire representation.

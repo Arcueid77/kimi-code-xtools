@@ -11,7 +11,7 @@ import { sessionIdAtPath } from './remote-session-url.mjs';
 import { clearProjectGroups, groupRemoteProjects } from './project-groups.mjs';
 import { installNativeWorkspaceHosts } from './native-workspace-hosts.mjs';
 import { installRemoteWorkspaceOrder } from './remote-workspace-order.mjs';
-import { createCliImportPage } from './cli-import-page.mjs';
+import { createCliImportPage, importDeliveryNotice } from './cli-import-page.mjs';
 import { createLocalSession, createRemoteSession, importCliSession } from './cli-import-session.mjs';
 import { installProjectHandoff, projectCopyTargets } from './project-handoff.mjs';
 import { createWorkspacePage } from './workspace-page.mjs';
@@ -22,7 +22,8 @@ import { exportSettings, featureDefinitions, featurePreset, featureStorageKey, i
   portableBookmarkAnchors, setFeatureMode, workflowOptions } from './feature-config.mjs';
 import { kapOrigin, localKap, readSafetyMarker, xtoolsDirectory } from './local-control.mjs';
 import { createNativeUi, icon } from './native-ui.mjs';
-import { createAttention, liveOutboundRows, projectActivity, trayCounts } from './attention.mjs';
+import { createAttention, liveOutboundRows, projectActivity } from './attention.mjs';
+import { syncTray, trayInput } from './tray-attention.mjs';
 import { exportConversationBatch, exportSessionMarkdown } from './session-markdown.mjs';
 import { createRequestObserver, observePromptDelivery } from './request-events.mjs';
 import { createRequestPage } from './request-page.mjs';
@@ -125,7 +126,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     if (!languageModes.includes(mode) || mode === languageMode) return;
     languageMode = mode;
     try { window.localStorage.setItem(languageKey, mode); } catch {}
-    schedule();
+    scheduleActivity();
   }
 
   function language() {
@@ -172,6 +173,12 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   let updateWaiting = false;
   let localMetrics;
   let attention;
+  let trayChanged;
+  let trayHasRemote = false;
+  function scheduleActivity() {
+    trayChanged?.();
+    schedule();
+  }
   let attentionEvents = false;
   const nativeCompletions = new Map();
   let advisors;
@@ -188,7 +195,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   // The native app can connect before the helper's settings request resolves.
   if (['metrics.generation', 'metrics.requests'].some((id) => initial.features[id] !== 'off')) observeLocalMetrics();
   lifecycle.own(() => localMetrics?.());
-  const remote = createRemoteAdapter(window, { patches, language, observeFrame: metricsFeed.observe, onChange: schedule, portable: boot.portable, canary: boot.canary,
+  const remote = createRemoteAdapter(window, { patches, language, observeFrame: metricsFeed.observe, onChange: scheduleActivity, portable: boot.portable, canary: boot.canary,
     onCapability: () => { void manager?.inspect(); },
     onStatus: () => { void manager?.inspect(); },
     onSessionsClosed: clearNativeRemoteState,
@@ -322,7 +329,7 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       '/sessions/' + encodeURIComponent(target.session) + '/context/summary', { signal, timeout: 4_000 }),
   });
   const quotaCard = createQuotaCard(window, { nativeUi, read: remote.readQuota, identity: requestIdentity, language, capture: diagnostics.capture });
-  attention = createAttention(window, { language, onChange: schedule, openSession: remote.openSession,
+  attention = createAttention(window, { language, onChange: scheduleActivity, openSession: remote.openSession,
     identity: requestIdentity, verify: (id, signal) => remote.readTurnPage(id, undefined, signal),
     hostOf: (id) => remoteIdOrigin(id)?.host,
     watching: (row) => row.id === activeSession() && !document.hidden && document.hasFocus() && !workspacePage.isOpen,
@@ -443,7 +450,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
   let projectHandoff;
   function createHandoffSession({ beforeOpen, ...options }) {
     return importCliSession(window, app, {
-      ...options, language: language(), workspaces: store('kimi.workspaces'), nativeFetch: patches.fetch, activeSession,
+      ...options, language: language(), workspaces: store('kimi.workspaces'), sessions: store('kimi.sessions'),
+      patches, nativeFetch: patches.fetch, activeSession,
       openSession: remote.openSession, remoteRequest: remote.requestImport,
       showChat() { beforeOpen?.(); workspacePage.close(); },
     });
@@ -457,9 +465,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       const result = await createHandoffSession(options);
       if (options.signal.aborted) return result;
       if (result.status === 'fallback') workspacePage.show('cli-import');
-      if (result.status === 'draft-needs-send') {
-        const notice = button('xtools-standalone-opening', language() === 'zh'
-          ? '草稿已填入，请在原生输入框中确认后发送。' : 'Draft ready. Confirm in the native composer to send.', () => notice.remove());
+      if (result.status === 'draft-needs-send' || result.status === 'send-unknown') {
+        const notice = button('xtools-standalone-opening', importDeliveryNotice(result.status, language()), () => notice.remove());
         app.append(notice);
         const end = window.setTimeout(() => notice.remove(), 8_000);
         lifecycle.own(() => { window.clearTimeout(end); notice.remove(); });
@@ -1498,20 +1505,30 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         ? { state: 'supported', reason: 'capabilities-available', evidence: 'native-tray-attention' }
         : { state: 'unsupported', reason: 'missing-native-badge' },
       start({ scope }) {
-        const native = () => trayCounts(store('kimi.sessions')?.sessions ?? [], store('kimi.sessionViews')?.unreadBySession,
-          store('kimi.approvals'));
-        const publish = (value) => window.kimiDesktop.setTrayAttention(value);
-        let previous;
         scope.own(attention.subscribe('tray-badge'));
-        scope.own(() => { if (previous) publish(native()); });
-        draw(scope, 'tray-badge', () => {
-          const baseline = native();
-          const data = trayCounts(store('kimi.sessions')?.sessions ?? [], store('kimi.sessionViews')?.unreadBySession,
-            store('kimi.approvals'), attention.describe().groups);
-          const next = JSON.stringify(data);
-          if (next === JSON.stringify(baseline) && !previous) return;
-          if (next !== previous) { previous = next; publish(data); }
-        }, ['kimi.sessions', 'kimi.approvals', 'kimi.sessionViews']);
+        trayChanged = syncTray(window, scope, {
+          store, input: () => trayInput(store, nativeUi.sessionViews, workspaceView().items),
+          groups() {
+            const account = requestIdentity()?.account;
+            if (!account || store('kimi.auth')?.switchingWorkspaceKey) return [];
+            const current = !document.hidden && document.hasFocus() && !workspacePage.isOpen ? activeSession() : null;
+            return attention.trayGroups(current).filter(group => remoteHostOrigin(group.hostId)?.account === account);
+          },
+          options: () => ({ language: language(), standalone: text().standaloneGroup }),
+          onPublish(includesRemote) { trayHasRemote = includesRemote; },
+          // Desktop owns navigation. Close our overlay, never dispatch a second selection.
+          onSelect() { startupSession = undefined; workspacePage.close(); },
+        });
+        scope.own(() => { trayChanged = undefined; trayHasRemote = false; });
+        void nativeUi.load().then(scope.guard(() => {
+          const views = nativeUi.sessionViews;
+          const vm = app._vnode?.component?.proxy;
+          if (views && vm?.$watch) {
+            scope.own(vm.$watch(() => [views.sessions?.value, views.sessionsForView?.value, views.pendingBySession?.value],
+              trayChanged, { flush: 'post' }));
+          }
+          trayChanged();
+        }));
       },
     },
     'attention.webhook': {
@@ -1588,6 +1605,8 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         bundleHash: boot.bundleHash, features: manager.describe(), hookConflicts: patches.conflicts() };
       const advisor = diagnostics.features['chat.advisor'];
       if (advisors && advisor?.state === 'running') advisor.evidence = advisors.pickerEvidence;
+      const tray = diagnostics.features['attention.badge'];
+      if (trayHasRemote && tray?.state === 'running') tray.evidence = 'remote-tray-published';
       const parallel = diagnostics.features['chat.parallel'];
       if (parallel?.state === 'running') {
         const entry = app.querySelector('.composer .xtools-parallel-trigger');
@@ -1678,13 +1697,13 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         void manager.inspect();
       }
       routeMutations(records, scheduler, { localeText, hostElements, sidebarContent });
-      if (language() !== renderedLanguage) schedule();
+      if (language() !== renderedLanguage) scheduleActivity();
     });
-    lifecycle.observe(window.MutationObserver, document.documentElement, { attributes: true, attributeFilter: ['lang'] }, schedule);
+    lifecycle.observe(window.MutationObserver, document.documentElement, { attributes: true, attributeFilter: ['lang'] }, scheduleActivity);
     lifecycle.listen(window, 'storage', (event) => {
       if (event.key !== languageKey && event.key !== null) return;
       languageMode = readLanguageMode();
-      schedule();
+      scheduleActivity();
     });
     lifecycle.listen(window, 'popstate', () => {
       workspacePage.close();

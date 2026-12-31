@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importCliSession } from '../src/cli-import-session.mjs';
-import { orphanTargets } from '../src/cli-import-page.mjs';
-import { remoteHost, remoteId } from '../src/remote-identity.mjs';
+import { importDeliveryNotice, orphanTargets } from '../src/cli-import-page.mjs';
+import { remoteHost, remoteId, remoteIdOrigin } from '../src/remote-identity.mjs';
+import { createPatchManager } from '../src/patch-manager.mjs';
 
 function desktop({ supported = true, disabledSend = false, occupied = false, rejectDirectory = false,
-  returnedWorkspace, returnedId = 'new-session', rejectUpload = false } = {}) {
+  returnedWorkspace, returnedId = 'new-session', rejectUpload = false, afterWrite, reply, changeBody,
+  legacy = false, noRequest = false } = {}) {
   const directory = 'C:/fixture/project';
   const calls = [];
   const attachments = [];
@@ -13,14 +15,27 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
   let clicks = 0;
   let focused = false;
   let shown = false;
-  const send = { getClientRects: () => [{}], click() { clicks++; } };
+  const logs = [], requests = [];
+  const sessions = { sessions: [] };
+  let writes = 0;
+  const send = { getClientRects: () => [{}], click() {
+    clicks++;
+    if (noRequest) return;
+    const remote = remoteIdOrigin(id);
+    const path = remote ? '/hosts/' + remote.host + '/proxy/api/v1/sessions/' + remote.id : '/sessions/' + id;
+    const content = [{ type: 'text', text: editor.textContent }, ...entries().map(item => ({ type: 'file', file_id: item.fileId }))];
+    const body = legacy ? { content, prompt_id: 'prompt-1' } : { content, metadata: { kimi_code_composer: snapshot() } };
+    changeBody?.(body);
+    void window.fetch('http://127.0.0.1:8123/api/v1' + path + (legacy ? '/prompts' : '/prompts/prompt-1'),
+      { method: legacy ? 'POST' : 'PUT', body: JSON.stringify(body) }).catch(() => {});
+  } };
   const composer = {
     querySelector(selector) {
       assert.equal(selector, 'button.send:not(:disabled)');
       return (typeof disabledSend === 'function' ? disabledSend() : disabledSend) ? null : send;
     },
   };
-  const editor = {
+  let editor = {
     textContent: occupied ? 'User draft' : '',
     getClientRects: () => [{}],
     closest: () => composer,
@@ -30,6 +45,7 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
     type: 'paragraph', content: [{ type: 'text', text }, ...(i ? [] : entries().map(attrs => ({ type: 'attachment', attrs })))],
   })) });
   editor.pmViewDesc = { node: { toJSON: doc } };
+  const snapshot = () => ({ version: 1, doc: doc(), attachments: entries(), attachmentOrder: entries().map(e => e.attId) });
   const pane = {
     props: {},
     type: { __name: 'ConversationPane' },
@@ -38,6 +54,8 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
       loadComposerForEdit(text, files) {
         editor.textContent = text;
         attachments.push(...files);
+        writes++;
+        afterWrite?.();
         return true;
       },
       focusComposer() { focused = true; },
@@ -46,14 +64,20 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
       querySelectorAll: (selector) => selector.includes('ProseMirror') ? [editor] : entries().map(({ name, attId }) => ({ textContent: name, dataset: { attachmentId: attId } })),
     } },
   };
-  const app = { _vnode: { component: pane } };
-  const window = {
+  const app = Object.assign(new EventTarget(), { _vnode: { component: pane } });
+  const transport = async (url, options) => {
+    requests.push({ url, ...options });
+    return reply ? reply() : Response.json({ code: 0, data: { prompt_id: 'prompt-1', submitted: true, accepted_as: 'turn' } });
+  };
+  const window = Object.assign(new EventTarget(), {
+    fetch: transport, console: { warn: (...args) => logs.push(args) },
     location: { href: 'app://renderer/?kimi_origin=http://127.0.0.1:8123', pathname: '/' },
     localStorage: { getItem: key => key === 'kimi-web.draft-snapshot.' + id
-      ? JSON.stringify({ version: 1, doc: doc(), attachments: entries(), attachmentOrder: entries().map(e => e.attId) })
+      ? JSON.stringify(snapshot())
       : JSON.stringify({ version: 1, expiresAt: Date.now() + 60_000, credential: 'fixture' }) },
     Blob, FormData,
-  };
+  });
+  const patches = createPatchManager(window);
   const nativeFetch = async (url, options) => {
     assert.equal(url.origin, 'http://127.0.0.1:8123');
     assert.equal(options.headers.authorization, 'Bearer fixture');
@@ -74,22 +98,48 @@ function desktop({ supported = true, disabledSend = false, occupied = false, rej
     }
   };
   return {
-    directory, calls, attachments, editor,
+    directory, calls, attachments, logs, requests, sessions, window, app, send, transport,
+    get editor() { return editor; },
+    writes: () => writes,
+    remount() {
+      app._vnode.component.isUnmounted = true;
+      editor.isConnected = false;
+      editor = { ...editor, isConnected: true };
+      app._vnode.component = { ...pane, isUnmounted: false, exposed: { ...pane.exposed } };
+    },
     clicks: () => clicks, focused: () => focused,
     import(extra = {}) {
       return importCliSession(window, app, {
         prepared: { title: 'Fixture', text: 'Fixture transcript', mode: 'draft' }, directory,
         workspaces: { workspaces: [{ id: 'remote', root: directory, hostId: 'remote-host' }, { id: 'native-project', root: directory }] },
-        language: 'en', nativeFetch, activeSession: () => id, showChat() { shown = true; },
+        language: 'en', nativeFetch, sessions, patches, activeSession: () => id, showChat() { shown = true; },
         openSession(selected) {
           assert.equal(shown, true);
           id = pane.props.sessionId = selected;
+          sessions.sessions = [{ id, hostId: extra.host, workspaceId: returnedWorkspace ?? extra.workspace ?? 'native-project',
+            cwd: extra.standalone ? '/home/fixture/.kimi-code-xtools-standalone' : extra.host ? extra.directory : directory }];
           window.location.pathname = '/sessions/' + selected;
         },
         ...extra,
       });
     },
   };
+}
+
+const attachment = { title: 'Fixture', text: 'Fixture transcript', mode: 'attachment' };
+const sendCopy = { sourceId: 'original', workspace: 'native-project', prepared: attachment, sendImmediately: true };
+
+async function withClock(t, run) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  try {
+    let done = false;
+    const task = run().finally(() => { done = true; });
+    for (let i = 0; i < 22 && !done; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(500);
+    }
+    return await task;
+  } finally { t.mock.timers.reset(); }
 }
 
 test('orphan handoff targets only the current or matching registered local project and leaves a draft', async () => {
@@ -171,12 +221,13 @@ test('binds the uploaded Markdown by file ID and sends only on explicit opt-in',
   }
 });
 
-test('preserves an existing draft, handles native send gating, and rejects an invalid destination before creating', async () => {
+test('preserves an existing draft, handles native send gating, and rejects an invalid destination before creating', async t => {
   const occupied = desktop({ occupied: true });
   assert.deepEqual(await occupied.import(), { id: 'new-session', status: 'fallback' });
   assert.equal(occupied.editor.textContent, 'User draft');
   const gated = desktop({ disabledSend: true });
-  assert.equal((await gated.import({ sendImmediately: true })).status, 'draft-needs-send');
+  assert.equal((await withClock(t, () => gated.import({ sendImmediately: true }))).status, 'draft-needs-send');
+  assert.equal(gated.logs[0][1].reason, 'send-disabled');
   assert.equal(gated.clicks(), 0);
   const invalid = desktop({ rejectDirectory: true });
   await assert.rejects(invalid.import(), { message: 'invalid-import-directory' });
@@ -298,7 +349,7 @@ test('a missing line or extra text cannot pass complete draft verification', asy
   assert.equal(fixture.clicks(), 0);
 });
 
-test('handoff rechecks the exact upload before dispatch and never retries after drift', async () => {
+test('handoff rechecks the exact upload before dispatch and never retries after drift', async t => {
   for (const mutate of [
     f => f.attachments.pop(),
     f => { f.attachments[0].comment = 'a manual annotation'; },
@@ -308,9 +359,164 @@ test('handoff rechecks the exact upload before dispatch and never retries after 
     f => { f.editor.pmViewDesc = null; },
   ]) {
     const fixture = desktop({ returnedWorkspace: 'native-project', disabledSend() { mutate(fixture); return true; } });
-    const result = await fixture.import({ sourceId: 'original', workspace: 'native-project', sendImmediately: true,
-      prepared: { title: 'Fixture', text: 'Fixture transcript', mode: 'attachment' } });
+    const result = await withClock(t, () => fixture.import(sendCopy));
     assert.equal(result.status, 'draft-needs-send');
     assert.equal(fixture.clicks(), 0);
   }
+});
+
+test('project copy and CLI import survive a replacement pane, delayed snapshot, and later send availability', async () => {
+  for (const cross of [true, false]) {
+    let checks = 0;
+    const fixture = desktop({ returnedWorkspace: 'native-project',
+      afterWrite() {
+        fixture.remount();
+        fixture.attachments[0].uploading = true;
+        setTimeout(() => { fixture.attachments[0].uploading = false; }, 24);
+      },
+      disabledSend() {
+        assert.equal(fixture.attachments[0].uploading, false);
+        if (++checks === 1) {
+          fixture.remount();
+          const file = fixture.attachments.pop();
+          setTimeout(() => fixture.attachments.push(file), 65);
+        }
+        return checks < 3;
+      },
+    });
+    const result = await fixture.import(cross ? sendCopy : { prepared: attachment, sendImmediately: true });
+    assert.equal(result.status, 'submitted');
+    assert.deepEqual([fixture.writes(), fixture.clicks(), fixture.requests.length], [1, 1, 1]);
+    assert.equal(fixture.calls.filter(call => call.path.endsWith('/files')).length, 1);
+    assert.equal(fixture.window.fetch, fixture.transport);
+    assert.deepEqual(fixture.logs, []);
+  }
+});
+
+test('a remounted draft remains a draft without explicit send consent', async () => {
+  const f = desktop({ afterWrite: () => f.remount() });
+  const result = await f.import({ prepared: attachment });
+  assert.equal(result.status, 'draft');
+  assert.deepEqual([f.writes(), f.clicks(), f.requests.length], [1, 0, 0]);
+});
+
+test('a destination change, edited draft or substituted upload after remount stops the handoff permanently', async () => {
+  for (const [reason, change] of [
+    ['session-changed', f => {
+      f.window.location.pathname = '/sessions/other';
+      f.window.dispatchEvent(new Event('popstate'));
+      f.window.location.pathname = '/sessions/new-session';
+    }],
+    ['project-changed', f => { f.sessions.sessions[0].workspaceId = 'other'; }],
+    ['host-changed', f => { f.sessions.sessions[0].hostId = 'other'; }],
+    ['directory-changed', f => { f.sessions.sessions[0].cwd = 'C:/elsewhere'; }],
+    ['text-mismatch', f => { f.editor.textContent = ' ' + f.editor.textContent; }],
+    ['file-mismatch', f => { f.attachments[0].fileId = 'other-file'; }],
+    ['order-mismatch', f => {
+      const get = f.window.localStorage.getItem;
+      f.window.localStorage.getItem = key => JSON.stringify({ ...JSON.parse(get(key)), attachmentOrder: ['2'] });
+    }],
+    ['user-interaction', f => {
+      f.app.closest = selector => selector === '.composer';
+      f.app.dispatchEvent(new Event('beforeinput'));
+    }],
+  ]) {
+    const f = desktop({ returnedWorkspace: 'native-project', disabledSend() { f.remount(); change(f); return true; } });
+    assert.equal((await f.import(sendCopy)).status, 'draft-needs-send', reason);
+    assert.equal(f.logs.at(-1)[1].reason, reason);
+    assert.deepEqual([f.writes(), f.clicks(), f.requests.length], [1, 0, 0]);
+  }
+});
+
+test('only a matching positive receipt proves submission, including queued and legacy prompts', async () => {
+  for (const [legacy, data, status, reason] of [
+    [true, { prompt_id: 'prompt-1', status: 'running' }, 'submitted'],
+    [false, { prompt_id: 'prompt-1', submitted: true, accepted_as: 'queue' }, 'submitted'],
+    [false, { prompt_id: 'prompt-1', status: 'queued', aborted: true }, 'draft-needs-send', 'rejected'],
+    [false, { prompt_id: 'other', status: 'running' }, 'send-unknown', 'receipt-mismatch'],
+    [false, { session_id: 'other', prompt_id: 'prompt-1', status: 'running' }, 'send-unknown', 'receipt-mismatch'],
+    [false, { prompt_id: 'prompt-1' }, 'send-unknown', 'receipt-mismatch'],
+  ]) {
+    const f = desktop({ legacy, reply: () => Response.json({ code: 0, data }) });
+    const result = await f.import({ sendImmediately: true });
+    assert.equal(result.status, status);
+    assert.equal(f.logs.at(-1)?.[1].reason, reason);
+    assert.equal(f.window.fetch, f.transport);
+    assert.equal(f.clicks(), 1);
+  }
+});
+
+test('a click alone does not count, uncertain delivery never requests a second click or logs private data', async t => {
+  for (const [options, expected, reason] of [
+    [{ noRequest: true }, 'draft-needs-send', 'no-request'],
+    [{ reply: () => new Promise(() => {}) }, 'send-unknown', 'receipt-timeout'],
+    [{ reply: () => { throw new Error('Fixture transcript or secret'); } }, 'send-unknown', 'response-unavailable'],
+    [{ reply: () => Response.json({ code: 50301, msg: 'private' }, { status: 503 }) }, 'send-unknown', 'request-error'],
+    [{ changeBody: body => { body.content[1].file_id = 'wrong'; } }, 'send-unknown', 'request-mismatch'],
+  ]) {
+    const f = desktop({ ...options, returnedWorkspace: 'native-project' });
+    const result = await withClock(t, () => f.import(sendCopy));
+    assert.equal(result.status, expected);
+    assert.equal(f.clicks(), 1);
+    assert.deepEqual(f.logs, [['[XTools] handoff', { feature: 'chat.project-handoff', status: expected, reason }]]);
+    assert.equal(f.window.fetch, f.transport);
+  }
+  for (const lang of ['zh', 'en']) {
+    assert.doesNotMatch(importDeliveryNotice('draft-needs-send', lang), /复制|copy/i);
+    assert.match(importDeliveryNotice('send-unknown', lang), /队列|queue/);
+  }
+});
+
+test('an unrelated session, host or KAP origin cannot acknowledge the click', async t => {
+  const f = desktop({ noRequest: true });
+  const origin = 'http://127.0.0.1:8123/api/v1';
+  f.send.click = () => {
+    for (const url of [origin + '/sessions/other', origin + '/hosts/other/proxy/api/v1/sessions/new-session',
+      'http://127.0.0.1:8124/api/v1/sessions/new-session']) {
+      void f.window.fetch(url + '/prompts/prompt-1', { method: 'PUT',
+        body: JSON.stringify({ content: [{ type: 'text', text: f.editor.textContent }] }) });
+    }
+  };
+  const result = await withClock(t, () => f.import({ sendImmediately: true }));
+  assert.equal(result.status, 'draft-needs-send');
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.logs.at(-1)[1].reason, 'no-request');
+});
+
+test('a foreign fetch replacement leaves the verified draft untouched and prevents automatic dispatch', async () => {
+  const f = desktop();
+  const foreign = f.window.fetch = () => assert.fail('foreign fetch');
+  const result = await f.import({ sendImmediately: true });
+  assert.equal(result.status, 'draft-needs-send');
+  assert.equal(f.logs.at(-1)[1].reason, 'observer-unavailable');
+  assert.equal(f.window.fetch, foreign);
+  assert.deepEqual([f.writes(), f.clicks()], [1, 0]);
+});
+
+test('a manual send during button restoration stops the pending automatic click', async () => {
+  const f = desktop({ disabledSend() {
+    f.app.closest = selector => selector === '.composer' || selector === 'button.send';
+    f.app.dispatchEvent(new Event('click'));
+    return true;
+  } });
+  const result = await f.import({ sendImmediately: true });
+  assert.equal(result.status, 'send-unknown');
+  assert.equal(f.logs.at(-1)[1].reason, 'manual-send');
+  assert.equal(f.clicks(), 0);
+});
+
+test('one in-flight send per window, no retry on cancellation', async () => {
+  const controller = new AbortController();
+  const pending = Promise.withResolvers();
+  const clicked = Promise.withResolvers();
+  const f = desktop({ reply: () => { clicked.resolve(); return pending.promise; } });
+  const first = f.import({ sendImmediately: true, signal: controller.signal });
+  await clicked.promise;
+  await assert.rejects(f.import({ sendImmediately: true }), /handoff-in-progress/);
+  assert.equal(f.calls.filter(c => c.path.endsWith('/sessions')).length, 1);
+  controller.abort();
+  assert.equal((await first).status, 'send-unknown');
+  pending.resolve(Response.json({ code: 0, data: { prompt_id: 'prompt-1', status: 'queued' } }));
+  assert.equal(f.window.fetch, f.transport);
+  assert.deepEqual([f.writes(), f.clicks(), f.requests.length], [1, 1, 1]);
 });

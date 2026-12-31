@@ -9,7 +9,7 @@ export function attentionRows(groups, now = Date.now()) {
   for (const group of groups) {
     if (group.status !== 'ready') continue;
     for (const session of group.sessions) {
-      if (!session?.id || session.archived || session.parent_session_id) continue;
+      if (!session?.id || session.archived || session.hidden || session.parent_session_id) continue;
       const at = Date.parse(session.updated_at) || 0;
       const waiting = ['approval', 'question'].includes(session.pending_interaction) ? session.pending_interaction : undefined;
       const activity = session.activity === 'turn' ? 'running' : session.activity === 'background' ? 'background' : undefined;
@@ -79,7 +79,7 @@ export function attentionCompletions(previous, groups) {
     if (!prior) continue;
     const running = new Map(prior.sessions.filter((session) => session.activity === 'turn').map((session) => [session.id, session]));
     for (const session of group.sessions) {
-      if (session.archived || session.parent_session_id || session.activity !== 'idle' || session.last_turn_outcome !== 'completed') continue;
+      if (session.archived || session.hidden || session.parent_session_id || session.activity !== 'idle' || session.last_turn_outcome !== 'completed') continue;
       const before = running.get(session.id);
       const at = Date.parse(session.updated_at);
       if (before && at > Date.parse(before.updated_at)) completed.push({ id: session.id, hostId: group.hostId,
@@ -115,6 +115,7 @@ export function createAttention(window, { load, devices, identity, verify, looku
   let account;
   const last = new Map();
   const completed = new Map();
+  const trayRead = new WeakSet();
   const openNotifications = new Set();
   const queuedNotifications = new Set();
   try { notify = window.localStorage.getItem(notificationKey) === 'true' && window.Notification?.permission === 'granted'; } catch {}
@@ -212,7 +213,9 @@ export function createAttention(window, { load, devices, identity, verify, looku
 
   async function reconcile(data, signal, key) {
     if (!enabled) return;
-    if (!verify) {
+    // The tray needs metadata only. A list refresh must not download
+    // conversation history just because the Desktop window is hidden.
+    if (!verify || (!visible && !completion && background.size === 1 && background.has('tray-badge'))) {
       for (const row of attentionCompletions(groups, data)) recordCompletion(row);
       return;
     }
@@ -224,7 +227,7 @@ export function createAttention(window, { load, devices, identity, verify, looku
       const byId = new Map(prior.group.sessions.map((session) => [session.id, session]));
       const watermark = Math.max(0, ...prior.group.sessions.map((session) => Date.parse(session.updated_at) || 0));
       for (const session of group.sessions) {
-        if (session.archived || session.parent_session_id ||
+        if (session.archived || session.hidden || session.parent_session_id ||
             !['idle', 'background'].includes(session.activity) || session.last_turn_outcome !== 'completed') continue;
         const lowerBound = byId.has(session.id) ? Date.parse(byId.get(session.id).updated_at) : watermark;
         if (!(lowerBound > 0) || Date.parse(session.updated_at) <= lowerBound) continue;
@@ -315,7 +318,7 @@ export function createAttention(window, { load, devices, identity, verify, looku
     onChange();
   }
 
-  function visibleGroups() {
+  function visibleGroups(tray = false) {
     rekey();
     const local = groups.find((group) => group.hostId === null) ?? { hostId: null, status: error ? 'failed' : 'loading' };
     const current = devices ? [local, ...devices().filter((device) => device.selected).map(({ hostId, name, status }) => {
@@ -326,10 +329,30 @@ export function createAttention(window, { load, devices, identity, verify, looku
     return current.map(({ hostId, name, status, partial }) => {
       const known = last.get(hostId);
       const stale = status !== 'ready' || (known && Date.now() - known.at >= freshFor);
+      if (tray && hostId && (!known || stale)) return { hostId, name, status, stale: true, rows: [] };
       const live = (stale ? known?.rows ?? [] : rows.filter((row) => row.hostId === hostId)).map((row) =>
         ({ ...row, stale: Boolean(stale), observedAt: known?.at }));
-      const recent = enabled ? [...completed.values()].filter((row) => row.hostId === hostId && Date.now() - row.observedAt < day)
+      const recent = enabled ? [...completed.values()].filter((row) => row.hostId === hostId &&
+        (!tray || !trayRead.has(row)) && Date.now() - row.observedAt < day)
         .map((row) => ({ ...row, stale: Boolean(stale) })) : [];
+      if (tray && hostId) {
+        const seen = new Set(live.map(row => row.id));
+        const { projects, sessions } = known.group;
+        const excluded = new Set();
+        for (const session of sessions) {
+          if (!session.id) continue;
+          if (session.archived || session.hidden || session.parent_session_id) {
+            excluded.add(session.id);
+            continue;
+          }
+          if (seen.has(session.id)) continue;
+          const project = projects.get(session.workspace_id)?.name ||
+            session.workspace_root?.split(/[\\/]/).filter(Boolean).at(-1);
+          live.push({ id: session.id, title: session.title, project, at: Date.parse(session.updated_at) || 0,
+            kind: ['interrupted', 'cancelled'].includes(session.last_turn_outcome) ? 'stopped' : 'idle' });
+        }
+        return { hostId, name, status, excluded, rows: [...live, ...recent] };
+      }
       return { hostId, name, status, partial: Boolean(partial), rows: [...live, ...recent].sort((a, b) =>
         (a.stale ? 4 : order[a.kind] ?? 1.5) - (b.stale ? 4 : order[b.kind] ?? 1.5) || b.at - a.at) };
     });
@@ -365,6 +388,13 @@ export function createAttention(window, { load, devices, identity, verify, looku
       return () => { background.delete(name); demand(); };
     },
     identityChanged() { rekey(); if (observing()) void refresh(); },
+    trayGroups(current) {
+      rekey();
+      if (current) {
+        for (const row of completed.values()) if (row.hostId && row.id === current) trayRead.add(row);
+      }
+      return visibleGroups(true).filter(group => group.hostId);
+    },
     observe(message) {
       if (!scope || !enabled || typeof message !== 'string' || !message.includes('"turn.ended"')) return;
       let frame;
@@ -386,35 +416,7 @@ export function createAttention(window, { load, devices, identity, verify, looku
   };
 }
 
-export function trayCounts(sessions, unread, pending, groups = []) {
-  const items = new Map();
-  for (const session of sessions) {
-    if (!session?.id || session.archived) continue;
-    const item = { sessionId: session.id, title: String(session.title ?? '').slice(0, 160), unread: unread?.[session.id] === true,
-      approvals: pending?.approvalsBySession?.[session.id]?.length ?? Number(session.pendingInteraction === 'approval'),
-      questions: pending?.questionsBySession?.[session.id]?.length ?? Number(session.pendingInteraction === 'question') };
-    if (item.unread || item.approvals || item.questions) items.set(session.id, item);
-  }
-  for (const group of groups) {
-    if (!group.hostId || group.status !== 'ready') continue;
-    for (const row of group.rows ?? []) {
-      if (!row.id || row.stale || !['approval', 'question', 'completed'].includes(row.kind)) continue;
-      const entry = items.get(row.id) ?? { sessionId: row.id, title: String(row.title ?? '').slice(0, 160),
-        unread: false, approvals: 0, questions: 0 };
-      if (row.kind === 'approval') entry.approvals = Math.max(entry.approvals, 1);
-      if (row.kind === 'question') entry.questions = Math.max(entry.questions, 1);
-      if (row.kind === 'completed') entry.unread = true;
-      items.set(row.id, entry);
-    }
-  }
-  return [...items.values()].reduce((totals, item) => {
-    totals.items.push(item);
-    totals.unread += Number(item.unread);
-    totals.approvals += item.approvals;
-    totals.questions += item.questions;
-    return totals;
-  }, { items: [], unread: 0, approvals: 0, questions: 0 });
-}
+export { trayCounts } from './tray-attention.mjs';
 
 export function liveOutboundRows(groups, since) {
   return groups.flatMap(group => group.status === 'ready' ? (group.rows ?? []).flatMap(row => {
