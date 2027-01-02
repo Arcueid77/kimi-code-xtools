@@ -4,10 +4,21 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { downloadInstaller, inspectInstaller, pinnedInstaller } from '../scripts/compatibility-check.mjs';
+import { desktopEdge, downloadInstaller, inspectInstaller, pinnedInstaller } from '../scripts/compatibility-check.mjs';
 
 const path = 'binaries/1.7.0/KimiCode-1.7.0-win-x64.exe';
 const partial = (data, range) => new Response(data, { status: 206, headers: { 'Content-Range': range } });
+
+test('cache warmup cannot point at local or reserved addresses or change the HTTPS origin', async () => {
+  for (const address of ['localhost', '127.0.0.1', '::1', '10.0.0.1', '169.254.169.254', '172.16.3.4',
+    '192.168.0.1', '100.64.0.1', '192.0.2.55', '198.51.100.4', '203.0.113.2', '224.0.0.1', '8.8.8.8:443']) {
+    assert.throws(() => desktopEdge(address), /public CDN/);
+  }
+  const request = desktopEdge('8.8.8.8');
+  for (const url of ['http://cdn.kimi.com/', 'https://cdn.kimi.com:444/', 'https://example.com/']) {
+    await assert.rejects(request(url, {}), { name: 'AssertionError' });
+  }
+});
 
 test('an intact installer only needs one request and still requires a matching digest', async () => {
   let calls = 0;

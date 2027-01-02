@@ -10,42 +10,6 @@ permissions:
   contents: read
 
 jobs:
-  # Warm the shared cache from a second network while Windows runs the unit
-  # tests. Only Windows validates the renderer, including every cached input.
-  installer-cache:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: macos-15
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-      - id: pins
-        run: echo "id=$(git rev-parse HEAD:scripts/desktop-builds.json)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        id: installers
-        with:
-          path: .xtools-installers
-          key: desktop-installers-v2-${{ steps.pins.outputs.id }}
-          enableCrossOsArchive: true
-          lookup-only: true
-      - name: Prefetch official installers and check their pinned SHA-512
-        if: steps.installers.outputs.cache-hit != 'true'
-        run: |
-          npm ci --ignore-scripts
-          node scripts/compatibility-check.mjs --prefetch
-        env:
-          XTOOLS_INSTALLER_CACHE: .xtools-installers
-      - uses: actions/cache/save@v4
-        if: steps.installers.outputs.cache-hit != 'true' && hashFiles('.xtools-installers/*.exe') != ''
-        with:
-          path: .xtools-installers
-          key: desktop-prefetch-v2-${{ steps.pins.outputs.id }}-${{ github.run_id }}-${{ github.run_attempt }}
-          enableCrossOsArchive: true
-
   test:
     runs-on: windows-latest
     steps:

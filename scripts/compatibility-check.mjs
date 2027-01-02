@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { get } from 'node:https';
+import { isIPv4 } from 'node:net';
+import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import { canaryBuild, desktopPolicy, desktopSupport, isDesktopCanary } from '../src/compatibility.mjs';
 import { promptRoute } from './remote-bridge.mjs';
 import { inspectResources } from './desktop-contract.mjs';
@@ -189,22 +191,35 @@ function installerPath(version) {
   return `binaries/${version}/${file}`;
 }
 
-// Optional second network for cold CI caches. A miss still has to download
-// and pass the full inspection on the Windows runner.
+// A maintainer can supply a different public DNS answer for one cache job.
+// Keep the HTTPS authority, certificate check and installer digest fixed.
+export function desktopEdge(edge) {
+  const [a, b, c] = edge.split('.').map(Number);
+  if (!isIPv4(edge) || a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b < 32) || (a === 192 && [0, 88, 168].includes(b)) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113)) throw new Error('Expected public CDN IPv4');
+  return (url, { headers, signal }) => new Promise((resolve, reject) => {
+    assert.equal(new URL(url).origin, new URL(cdn).origin);
+    get(url, {
+      headers, signal, family: 4, agent: false,
+      lookup: (_host, _options, done) => done(null, edge, 4),
+    }, res => resolve({
+      ok: res.statusCode === 200 || res.statusCode === 206,
+      status: res.statusCode, headers: new Headers(res.headers), body: Readable.toWeb(res),
+    })).on('error', reject);
+  });
+}
+
 async function prefetchInstallers(rows) {
   const cache = process.env.XTOOLS_INSTALLER_CACHE;
   assert.ok(cache, 'Expected a CI installer cache directory');
-  const load = async (path, size) => (await promisify(execFile)('curl', [
-    '--proto', '=https', '--fail', '--silent', '--show-error', '--max-time', '45',
-    '--max-filesize', String(size), '--retry', '1', '--retry-all-errors', cdn + path,
-  ], { encoding: 'buffer', maxBuffer: size, windowsHide: true })).stdout;
+  const edge = process.env.XTOOLS_CDN_EDGE;
+  const fetcher = edge ? desktopEdge(edge) : fetch;
   for (const row of rows) {
-    try {
-      await pinnedInstaller(installerPath(row.version), row, cache, load);
-      console.log('Cached verified installer', row.version);
-    } catch (error) {
-      console.warn('Cache miss', row.version, error.message.split('\n')[0]);
-    }
+    await pinnedInstaller(installerPath(row.version), row, cache, (path, size) => downloadInstaller(path, size, fetcher));
+    console.log('Cached verified installer', row.version);
   }
 }
 
