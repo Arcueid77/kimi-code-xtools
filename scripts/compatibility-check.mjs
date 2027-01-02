@@ -164,7 +164,7 @@ export async function inspectInstaller(bytes, file, browser = false) {
 
 async function installerBytes(path, size) {
   return process.env.XTOOLS_DESKTOP_FIXTURES ? readFile(join(process.env.XTOOLS_DESKTOP_FIXTURES, path.split('/').pop())) :
-    download(path, size);
+    downloadInstaller(path, size);
 }
 
 async function verifyInstallers(rows) {
@@ -180,19 +180,66 @@ async function verifyInstallers(rows) {
   }
 }
 
-async function download(path, max) {
+async function readDownload(response, max) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('Desktop CDN ' + response.status);
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > max) throw new Error('Desktop CDN response exceeded size limit');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+// Some CDN edges stall repeatedly on the same full installer. Only request
+// ranges for pinned-size binaries. inspectInstaller still checks the whole SHA-512.
+export async function downloadInstaller(path, size, fetcher = fetch) {
+  assert.ok(Number.isSafeInteger(size) && size > 0 && size <= 500_000_000, 'Invalid Desktop installer size');
+  try {
+    const response = await fetcher(cdn + path, { redirect: 'error', signal: AbortSignal.timeout(45_000) });
+    const bytes = await readDownload(response, size);
+    if (bytes.length !== size) throw new Error('Truncated Desktop installer');
+    return bytes;
+  } catch (error) {
+    console.warn(`Desktop CDN ${path}: ${error.message}. Retrying in ranges.`);
+  }
+  const block = 8 * 1024 * 1024;
+  const bytes = Buffer.alloc(size);
+  async function part(start) {
+    const end = Math.min(start + block, size) - 1;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await fetcher(cdn + path + '?part=' + start + '&attempt=' + attempt, {
+          headers: { Range: `bytes=${start}-${end}` }, redirect: 'error', signal: AbortSignal.timeout(45_000),
+        });
+        if (response.status !== 206 || response.headers.get('content-range') !== `bytes ${start}-${end}/${size}`) {
+          await response.body?.cancel();
+          throw new Error('Invalid Desktop CDN range response ' + response.status);
+        }
+        const data = await readDownload(response, end - start + 1);
+        if (data.length !== end - start + 1) throw new Error('Truncated Desktop CDN range');
+        data.copy(bytes, start);
+        return;
+      } catch (error) {
+        if (attempt >= 3) throw new Error(`Desktop CDN ${path} bytes ${start}-${end}: ${error.message}`, { cause: error });
+      }
+    }
+  }
+  for (let start = 0; start < size; start += 3 * block) {
+    await Promise.all([start, start + block, start + 2 * block].filter(at => at < size).map(part));
+  }
+  return bytes;
+}
+
+async function downloadFeed(name) {
   for (let attempt = 1; ; attempt++) {
     try {
-      const response = await fetch(cdn + path, { redirect: 'error', signal: AbortSignal.timeout(max > 65536 ? 240_000 : 20_000) });
-      if (!response.ok) throw new Error('Desktop CDN ' + response.status);
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of response.body) {
-        size += chunk.length;
-        if (size > max) throw new Error('Desktop CDN response exceeded size limit');
-        chunks.push(chunk);
-      }
-      return Buffer.concat(chunks);
+      const response = await fetch(cdn + name + '.yml', { redirect: 'error', signal: AbortSignal.timeout(20_000) });
+      return await readDownload(response, 65536);
     } catch (error) { if (attempt >= 3) throw error; }
   }
 }
@@ -220,7 +267,7 @@ async function monitor(rows) {
   await mkdir(cache, { recursive: true });
   const names = monitorFeeds(canaryBuild);
   const feeds = await Promise.allSettled(names.map(async name =>
-    parseFeed(name, (await download(name + '.yml', 65536)).toString('utf8'))));
+    parseFeed(name, (await downloadFeed(name)).toString('utf8'))));
   const report = [];
   let failed = false;
   const signature = createHash('sha256');
