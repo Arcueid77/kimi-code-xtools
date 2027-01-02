@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { canaryBuild, desktopPolicy, desktopSupport, isDesktopCanary } from '../src/compatibility.mjs';
 import { promptRoute } from './remote-bridge.mjs';
 import { inspectResources } from './desktop-contract.mjs';
@@ -183,12 +184,34 @@ export async function pinnedInstaller(path, record, cache, load = installerBytes
   return downloaded;
 }
 
+function installerPath(version) {
+  const file = `KimiCode${version.includes('canary') ? 'Canary' : ''}-${version}-win-x64.exe`;
+  return `binaries/${version}/${file}`;
+}
+
+// Optional second network for cold CI caches. A miss still has to download
+// and pass the full inspection on the Windows runner.
+async function prefetchInstallers(rows) {
+  const cache = process.env.XTOOLS_INSTALLER_CACHE;
+  assert.ok(cache, 'Expected a CI installer cache directory');
+  const load = async (path, size) => (await promisify(execFile)('curl', [
+    '--proto', '=https', '--fail', '--silent', '--show-error', '--max-time', '45',
+    '--max-filesize', String(size), '--retry', '1', '--retry-all-errors', cdn + path,
+  ], { encoding: 'buffer', maxBuffer: size, windowsHide: true })).stdout;
+  for (const row of rows) {
+    try {
+      await pinnedInstaller(installerPath(row.version), row, cache, load);
+      console.log('Cached verified installer', row.version);
+    } catch (error) {
+      console.warn('Cache miss', row.version, error.message.split('\n')[0]);
+    }
+  }
+}
+
 async function verifyInstallers(rows) {
   for (const record of rows) {
     const { version, size, digest, ...expected } = record;
-    const canary = version.includes('canary');
-    const file = `KimiCode${canary ? 'Canary' : ''}-${version}-win-x64.exe`;
-    const relative = `binaries/${version}/${file}`;
+    const relative = installerPath(version);
     const input = await pinnedInstaller(relative, record, process.env.XTOOLS_INSTALLER_CACHE);
     const observed = await inspectInstaller(input, record, true);
     assert.deepEqual(observed, { version, ...expected });
@@ -361,6 +384,7 @@ async function main(action) {
   if (action === '--inspect') return summary(JSON.stringify(inspectResources(process.argv[3])));
   const pinned = verifyMatrix(rows);
   const content = generate(rows);
+  if (action === '--prefetch') return prefetchInstallers(pinned);
   if (action === '--verify') await verifyInstallers(pinned);
   else if (action === '--write') await writeFile(matrix, content);
   else if (action === '--check') assert.equal((await readFile(matrix, 'utf8')).replaceAll('\r\n', '\n'), content, 'Regenerate docs/compatibility.md');
