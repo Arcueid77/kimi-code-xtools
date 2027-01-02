@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { downloadInstaller, inspectInstaller } from '../scripts/compatibility-check.mjs';
+import { downloadInstaller, inspectInstaller, pinnedInstaller } from '../scripts/compatibility-check.mjs';
 
 const path = 'binaries/1.7.0/KimiCode-1.7.0-win-x64.exe';
 const partial = (data, range) => new Response(data, { status: 206, headers: { 'Content-Range': range } });
@@ -28,13 +32,33 @@ test('a stalled Desktop download retries only failed ranges and restores bytes i
     const [start, end] = options.headers.Range.slice(6).split('-').map(Number);
     seen.push(start);
     const range = 'bytes ' + start + '-' + end + '/' + size;
-    if (start === block && seen.filter(i => i === block).length === 1) return partial('short', range);
-    return partial(Buffer.alloc(end - start + 1, start / block), range);
+    if (start === block && seen.filter(i => i === block).length <= 2) return partial('short', range);
+    return partial(Buffer.alloc(end - start + 1, Math.floor(start / block)), range);
   });
-  assert.deepEqual(seen.sort((a, b) => a - b), [0, block, block, block * 2]);
+  const pieces = Array.from({ length: 8 }, (_, i) => block + i * 1024 * 1024);
+  assert.deepEqual(seen.sort((a, b) => a - b), [0, block, block, ...pieces, block * 2]);
   assert.equal(data.length, size);
   assert.deepEqual([data[block - 1], data[block], data.at(-1)], [0, 1, 2]);
   await assert.rejects(inspectInstaller(data, { size, digest: 'incorrect' }), /integrity mismatch/);
+});
+
+test('only verified installer bytes enter the CI cache and every hit is rechecked', async t => {
+  const cache = await mkdtemp(join(tmpdir(), 'xtools-pinned-'));
+  t.after(() => rm(cache, { recursive: true, force: true }));
+  const file = join(cache, path.split('/').pop());
+  const record = { size: 3, digest: createHash('sha512').update('abc').digest('base64') };
+  let requests = 0;
+  const load = async () => { requests++; return Buffer.from('abc'); };
+  await assert.rejects(pinnedInstaller(path, record, cache, async () => Buffer.from('xyz')), /integrity mismatch/);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+  await pinnedInstaller(path, record, cache, load);
+  const cached = await pinnedInstaller(path, record, cache, load);
+  assert.equal(cached.toString(), 'abc');
+  assert.equal(requests, 1);
+  await writeFile(file, 'xyz');
+  await pinnedInstaller(path, record, cache, load);
+  assert.equal(requests, 2);
+  assert.equal(await readFile(file, 'utf8'), 'abc');
 });
 
 test('partial downloads reject ignored ranges, mismatched offsets and short or oversized bodies', async () => {

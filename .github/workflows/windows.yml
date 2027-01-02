@@ -26,9 +26,17 @@ jobs:
       - run: npm test -- --test-concurrency=1
       - name: Check the Desktop compatibility matrix
         run: npm run compat:check
+      - name: Cache pinned Desktop installers, never probe results
+        if: github.event_name == 'push'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xtools-installers
+          key: desktop-installers-v1-${{ hashFiles('scripts/desktop-builds.json', 'scripts/canary-builds.json', 'src/compatibility.mjs') }}
       - name: Check pinned Desktop builds in an isolated browser
         if: github.event_name == 'push'
         timeout-minutes: 20
+        env:
+          XTOOLS_INSTALLER_CACHE: ${{ runner.temp }}/xtools-installers
         run: node scripts/compatibility-check.mjs --verify
       - name: Build and verify the Windows portable launcher
         shell: pwsh

@@ -167,13 +167,29 @@ async function installerBytes(path, size) {
     downloadInstaller(path, size);
 }
 
+export async function pinnedInstaller(path, record, cache, load = installerBytes) {
+  if (!cache) return load(path, record.size);
+  const target = join(cache, path.split('/').pop());
+  const bytes = await readFile(target).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (bytes?.length === record.size && sha(bytes) === record.digest) return bytes;
+  const downloaded = await load(path, record.size);
+  if (downloaded.length !== record.size || sha(downloaded) !== record.digest) {
+    throw new Error('Official installer integrity mismatch');
+  }
+  await mkdir(cache, { recursive: true });
+  await writeFile(target, downloaded);
+  return downloaded;
+}
+
 async function verifyInstallers(rows) {
   for (const record of rows) {
     const { version, size, digest, ...expected } = record;
     const canary = version.includes('canary');
     const file = `KimiCode${canary ? 'Canary' : ''}-${version}-win-x64.exe`;
     const relative = `binaries/${version}/${file}`;
-    const input = await installerBytes(relative, size);
+    const input = await pinnedInstaller(relative, record, process.env.XTOOLS_INSTALLER_CACHE);
     const observed = await inspectInstaller(input, record, true);
     assert.deepEqual(observed, { version, ...expected });
     await summary(`✓ ${version} · official package, feature probes, native stores, drop, undo, reconnect, bilingual selection and remount`);
@@ -209,12 +225,12 @@ export async function downloadInstaller(path, size, fetcher = fetch) {
   }
   const block = 8 * 1024 * 1024;
   const bytes = Buffer.alloc(size);
-  async function part(start) {
-    const end = Math.min(start + block, size) - 1;
+  async function part(start, end) {
     for (let attempt = 1; ; attempt++) {
       try {
-        const response = await fetcher(cdn + path + '?part=' + start + '&attempt=' + attempt, {
-          headers: { Range: `bytes=${start}-${end}` }, redirect: 'error', signal: AbortSignal.timeout(45_000),
+        const suffix = attempt === 1 ? '' : '?part=' + start + '&attempt=' + attempt;
+        const response = await fetcher(cdn + path + suffix, {
+          headers: { Range: `bytes=${start}-${end}` }, redirect: 'error', signal: AbortSignal.timeout(25_000),
         });
         if (response.status !== 206 || response.headers.get('content-range') !== `bytes ${start}-${end}/${size}`) {
           await response.body?.cancel();
@@ -225,12 +241,19 @@ export async function downloadInstaller(path, size, fetcher = fetch) {
         data.copy(bytes, start);
         return;
       } catch (error) {
+        // Retry a stalled block in smaller pieces, without multiplying concurrency.
+        const piece = 1024 * 1024;
+        if (end - start + 1 > piece) {
+          for (let at = start; at <= end; at += piece) await part(at, Math.min(at + piece - 1, end));
+          return;
+        }
         if (attempt >= 3) throw new Error(`Desktop CDN ${path} bytes ${start}-${end}: ${error.message}`, { cause: error });
       }
     }
   }
   for (let start = 0; start < size; start += 3 * block) {
-    await Promise.all([start, start + block, start + 2 * block].filter(at => at < size).map(part));
+    await Promise.all([start, start + block, start + 2 * block].filter(at => at < size)
+      .map(at => part(at, Math.min(at + block, size) - 1)));
   }
   return bytes;
 }
