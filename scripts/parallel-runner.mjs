@@ -320,7 +320,7 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
     }
   }
 
-  async function integrate(label) {
+  async function integrate(label, guidance) {
     const winner = eligible(job).find(row => row.label === label);
     check(winner && !uncertain(job), 'verdict');
     job.selected = label;
@@ -340,7 +340,7 @@ export function runner(job, kap, { persist, enabled, validate = validateCode, de
       return;
     }
     job.final = attempt('Final', config.judge);
-    await perform(job.final, config.merge === 'auto' ? synthesis(job, winner, eligible(job)) : null, winner);
+    await perform(job.final, config.merge === 'auto' ? synthesis(job, winner, eligible(job), guidance) : null, winner);
     check(available(job.final), job.final.error ?? 'failed');
     if (job.final.validation.unverified && config.merge === 'auto') {
       await sections([job.final]);

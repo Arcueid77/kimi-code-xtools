@@ -3,6 +3,20 @@ import { icon } from './native-ui.mjs';
 const lists = new Map();
 const sourceClass = 'xtools-rc-project-source';
 
+export function projectOptions(list, workspaces, pathLabel) {
+  const visible = new Map();
+  for (const workspace of workspaces) {
+    const key = JSON.stringify([workspace.name, pathLabel?.(workspace) ?? workspace.shortPath]);
+    // Ambiguous native rows keep their original actions and placement.
+    visible.set(key, visible.has(key) ? undefined : workspace.id);
+  }
+  return [...list.querySelectorAll(':scope > .ws-row')].map((row) => {
+    const key = JSON.stringify([row.querySelector('.ws-name')?.textContent,
+      row.querySelector('.ui-menu-item__description')?.textContent ?? '']);
+    return { row, id: row.dataset.xtoolsWorkspace ?? visible.get(key) };
+  });
+}
+
 export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel, nativeUi) {
   const list = menu.querySelector('.ws-list');
   if (!list) return;
@@ -10,16 +24,8 @@ export function groupRemoteProjects(menu, workspaces, hosts, blocked, pathLabel,
   const byId = new Map(hosts.map((host) => [host.id, host]));
   const owners = new Map(workspaces.map((workspace) => [workspace.id, workspace.hostId]));
   const definitions = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
-  const visible = new Map();
-  for (const workspace of workspaces) {
-    const key = JSON.stringify([workspace.name, pathLabel?.(workspace) ?? workspace.shortPath]);
-    // Ambiguous native rows keep their original actions and placement.
-    visible.set(key, visible.has(key) ? undefined : workspace.id);
-  }
-  const projects = [...list.querySelectorAll(':scope > .ws-row')].flatMap((row) => {
-    const key = JSON.stringify([row.querySelector('.ws-name')?.textContent,
-      row.querySelector('.ui-menu-item__description')?.textContent ?? '']);
-    const id = row.dataset.xtoolsWorkspace ?? visible.get(key);
+  const projects = projectOptions(list, workspaces, pathLabel).flatMap(({ row, id }) => {
+    if (row.dataset.xtoolsParallelCopy !== undefined) return [];
     const host = byId.get(owners.get(id));
     return host ? [{ host, row, path: definitions.get(id)?.root, disabled: blocked(host.id) }] : [];
   });

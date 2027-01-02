@@ -6,11 +6,53 @@ import { tmpdir } from 'node:os';
 import { startRemoteBridge } from '../scripts/remote-bridge.mjs';
 import { accessProjectFiles, previewLimit, projectFilePath } from '../src/project-files.mjs';
 import { draftProject, projectReader } from '../src/project-file-panel.mjs';
+import { listParallelFiles, selectedPaths } from '../src/parallel-file-picker.mjs';
 import { remoteHost, remoteId } from '../src/remote-identity.mjs';
 
 const file = { path: 'note.md', name: 'note.md', kind: 'file', size: 5, etag: '1' };
 const signal = AbortSignal.timeout(60_000);
 const draft = { id: 'a', root: 'C:/Test' };
+
+test('parallel selection lists names only, uses the verified Windows project and normalizes pasted paths', async () => {
+  const project = { ...draft, session: 'session_local' };
+  const requests = [];
+  const options = { context: () => project, kap: async (route, { body }) => {
+    requests.push(route);
+    assert.equal(body.workspace, 'C:\\Test');
+    assert.equal(body.allow_external_symlinks, false);
+    return { items: [file, { kind: 'symlink', name: 'link', path: 'link' }] };
+  } };
+  const list = await listParallelFiles(options, { ...project, root: 'c:\\test' }, '', signal);
+  assert.deepEqual(list.items, [file]);
+  await assert.rejects(listParallelFiles(options, project, '../other', signal));
+  assert.deepEqual(requests, ['/workspace/fs:list']);
+  assert.deepEqual(selectedPaths(' src\\a.ts \r\nsrc/a.ts\n\nREADME.md '), ['src/a.ts', 'README.md']);
+});
+
+test('parallel browsing stays on the session host and discards a late page after a session change', async () => {
+  const host = remoteHost('a', 'studio');
+  const project = { host, id: remoteId(host, 'ws'), session: remoteId(host, 'session_one'), root: '/srv/app' };
+  let current = project, calls = 0;
+  const options = { context: () => current, kap: assert.fail, remote: { projectBrowser(id) {
+    assert.equal(id, host);
+    return { async files(ws, root, input) {
+      calls++;
+      assert.equal(ws, project.id);
+      assert.equal(root, project.root);
+      assert.deepEqual(input, { action: 'list', path: 'src' });
+      if (calls === 2) current = { ...project, session: remoteId(host, 'session_two') };
+      return { items: [] };
+    } };
+  } } };
+  const browse = target => listParallelFiles(options, target, 'src', signal);
+  for (const mismatch of [{ host: undefined }, { id: 'ws' }, { root: '/srv/App' }, { session: 'session_one' }]) {
+    await assert.rejects(browse({ ...project, ...mismatch }), /project-changed/);
+  }
+  assert.equal(calls, 0);
+  assert.deepEqual(await browse(project), { items: [] });
+  await assert.rejects(browse(project), /project-changed/);
+  assert.equal(calls, 2);
+});
 
 test('draft selection needs no active session and rejects stale, SSH and mixed-host IDs', () => {
   const view = { activeId: draft.id, items: [draft] };

@@ -46,6 +46,52 @@ export function orderedSessions(sessions, order, details) {
   return ids.map((id) => byId.get(id));
 }
 
+export function workspacePageLimit({ group, visibleLimit } = {}) {
+  const count = typeof visibleLimit === 'function' ? visibleLimit(group.workspace.id) : undefined;
+  const limit = count ?? group?.initialCount;
+  const loaded = group?.hasMore || group?.loadingMore ? group.sessions.length : Infinity;
+  return Number.isSafeInteger(limit) && limit >= 0 ? Math.min(limit, loaded) : loaded;
+}
+
+// Empty parallel parents have no SessionRow until Kimi loads them. Sort the
+// combined list once, but only move our own buttons. Vue owns all native rows.
+export function orderWithParents(sessions, parents, order, details, props) {
+  const nativeIds = new Set(sessions.map(row => row.id));
+  const extra = new Map();
+  for (const node of parents) {
+    const id = node.dataset.sessionId;
+    if (nativeIds.has(id) || extra.has(id)) continue;
+    extra.set(id, node);
+  }
+  const rows = [...extra].map(([id, node]) => {
+    const created = timestamp(details?.get(id)?.createdAt);
+    return { id, createdAt: Number.isFinite(created) ? created : Number(node.dataset.xtoolsParentCreated) };
+  });
+  const ordered = orderedSessions(sessions.concat(rows), order, details);
+  if (rows.length) {
+    const list = parents[0].parentElement;
+    const visible = new Map([...list.querySelectorAll(':scope > [data-session-id]')].map(n => [n.dataset.sessionId, n]));
+    let before = list.querySelector(':scope > .xtools-run-more, :scope > .show-more-row, :scope > .group-empty');
+    // Kimi slices WorkspaceGroup before our empty parents exist. Apply the
+    // same limit to the merged order, preserving its extra active native row.
+    const limit = workspacePageLimit(props);
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const { id } = ordered[i];
+      const node = extra.get(id);
+      const element = node ?? visible.get(id);
+      if (props && element) element.toggleAttribute('data-xtools-page-overflow', i >= limit && (!!node || id !== props.activeId));
+      if (node && node.nextElementSibling !== before) {
+        const focused = node.ownerDocument.activeElement === node;
+        list.insertBefore(node, before);
+        if (focused) node.focus({ preventScroll: true });
+      }
+      before = element ?? before;
+    }
+  }
+  const native = ordered.filter(row => nativeIds.has(row.id));
+  return { ordered, native: native.every((row, i) => row === sessions[i]) ? sessions : native };
+}
+
 export function moveSession(sessions, from, to, after) {
   const ids = sessions.map(({ id }) => id);
   move(ids, from, to, after);
@@ -116,7 +162,7 @@ export function installSessionOrder(window, app, { scope, nativeUi, language, ch
   }
 
   function reorder(group, from, to, after) {
-    const list = group.instance.props.group.sessions;
+    const list = group.ordered;
     if (moveSession(list, from, to, after).every((id, index) => id === list[index].id)) return;
     save(group.key, [from, to, after]);
   }
@@ -155,7 +201,7 @@ export function installSessionOrder(window, app, { scope, nativeUi, language, ch
     const source = findRow(event.target);
     if (!source) return;
     const down = event.key === 'ArrowDown';
-    const sessions = source.group.instance.props.group.sessions;
+    const sessions = source.group.ordered;
     const adjacent = sessions[sessions.findIndex((item) => item.id === source.id) + (down ? 1 : -1)];
     if (!adjacent) return;
     event.preventDefault();
@@ -203,12 +249,17 @@ export function installSessionOrder(window, app, { scope, nativeUi, language, ch
       const replaced = instance.props.group !== group.applied;
       if (replaced) group.base = instance.props.group;
       const order = saved.get(key);
-      if (replaced || group.order !== order || group.sessions !== group.base.sessions || sessionsChanged) {
+      const parents = root.querySelectorAll?.(':scope > .group-sessions > [data-xtools-parent-created]');
+      if (replaced || group.order !== order || group.sessions !== group.base.sessions || sessionsChanged ||
+          parents?.length || group.hasParents) {
+        group.hasParents = Boolean(parents?.length);
         group.order = order;
         group.sessions = group.base.sessions;
         if (!details && Array.isArray(sessions)) details = new Map(sessions.map((session) => [session.id, session]));
         // Supply a view of the native group. The keyed SessionRows and pagination stay with Vue.
-        const sorted = orderedSessions(group.sessions, order, details);
+        const layout = group.hasParents && orderWithParents(group.sessions, parents, order, details, instance.props);
+        const sorted = layout ? layout.native : orderedSessions(group.sessions, order, details);
+        group.ordered = layout ? layout.ordered : sorted;
         if (sorted === group.sessions) group.applied = group.base;
         else if (replaced || sorted.length !== group.applied.sessions.length ||
             sorted.some((row, index) => row !== group.applied.sessions[index])) {

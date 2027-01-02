@@ -1,4 +1,8 @@
-import { lineIcon, nativeInstances } from './native-ui.mjs';
+import { mountParallelSidebar } from './parallel-sidebar.mjs';
+import { parallelFilePicker, selectedPaths } from './parallel-file-picker.mjs';
+import { toolSidebar } from './advisor-sidebar.mjs';
+export { isLegacyCopy } from './parallel-sidebar.mjs';
+import { lineIcon } from './native-ui.mjs';
 import { remoteIdOrigin } from './remote-identity.mjs';
 
 const labels = {
@@ -10,7 +14,7 @@ const labels = {
   recovering: ['核对任务中', 'Checking run'], waiting: ['等待中', 'Waiting'], creating: ['隔离工作区', 'Preparing workspace'],
   'awaiting-review': ['待评审', 'Ready for review'],
   sending: ['核对回执', 'Checking receipt'], running: ['执行中', 'Running'], queued: ['已排队', 'Queued'],
-  approval: ['请在候选会话处理交互', 'Action needed in session'], checking: ['验证中', 'Testing'],
+  approval: ['等待审批或回答', 'Awaiting your input'], checking: ['验证中', 'Testing'],
   passed: ['通过', 'Passed'], failed: ['失败', 'Failed'], stopped: ['已停止', 'Stopped'],
   Review: ['评审', 'Review'], Final: ['最终版', 'Final'],
   interrupted: ['执行中断，先检查副本和会话', 'Interrupted. Inspect copies and sessions first'],
@@ -21,7 +25,7 @@ const labels = {
   'remote-version': ['远端缺少文件查询或消息回执能力，请升级 Kimi Code', 'Update the remote Kimi Code for file queries and prompt receipts'],
   'remote-changed': ['远端客户端已重启，请重新核对任务', 'Remote Desktop restarted. Reconcile the original run.'],
   'remote-offline': ['设备已离线或远控已关闭，恢复后请核对原请求', 'Device offline or disconnected. Reconcile after reconnecting.'],
-  'remote-scan': ['远端目录扫描超时。可改为指定文件，跳过自动扫描。', 'Remote folder scan timed out. Select files to skip discovery.'],
+  'remote-scan': ['远端目录扫描超时。可手动选文件，跳过自动扫描。', 'Remote folder scan timed out. Choose files to skip discovery.'],
   'remote-timeout': ['远端请求超时，请检查连接和项目大小。', 'Remote request timed out. Check the connection and project size.'],
   'remote-unreachable': ['远控通道暂时无法响应，请核对连接。', 'Remote Control did not respond. Check the connection.'],
   'remote-permission': ['没有远端设备或目录的访问权限', 'Access to the remote device or directory was denied'],
@@ -60,24 +64,7 @@ const labels = {
   operation: ['操作未完成，请检查后台、会话和目录权限', 'Check the helper, session and file permissions'],
 };
 
-// Older releases made visible implicit projects. Keep them accessible through
-// the task card and leave KAP history, explicit projects and renamed rows alone.
-export function isLegacyCopy(group) {
-  const { workspace: w, sessions } = group ?? {};
-  if (w?.kind !== 'implicit' || typeof w.root !== 'string' || w.additionalDirs?.length || w.additional_dirs?.length ||
-      w.sessionCount > 1 || w.session_count > 1 || sessions?.length !== 1 || typeof sessions[0]?.title !== 'string') return false;
-  const parts = w.root.replaceAll('\\', '/').split('/');
-  const id = parts.at(-1), run = parts.at(-2);
-  const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-  if (w.name !== id || !/^Parallel · (?:[ABCD]|Review|Final) · [a-f0-9]{8}$/.test(sessions[0]?.title)) return false;
-  if (w.hostId) return remoteIdOrigin(w.id)?.host === w.hostId &&
-    remoteIdOrigin(sessions[0].id)?.host === w.hostId && id?.startsWith('.kimi-xtools-parallel-') &&
-    uuid.test(id.slice('.kimi-xtools-parallel-'.length));
-  return !remoteIdOrigin(w.id) && !remoteIdOrigin(sessions[0].id) && parts.at(-3) === '.kimi-xtools-parallel' &&
-    uuid.test(run) && uuid.test(id) && sessions[0].title.endsWith(run.slice(0, 8));
-}
-
-export function mountParallel(window, app, { scope, language, context, request, openSession, createParent, nativeUi, savePatch, historyContext, handoff: transfer }) {
+export function mountParallel(window, app, { scope, language, context, request, openSession, createParent, nativeUi, savePatch, historyContext, sidebarContext, listFiles, changed, handoff: transfer }) {
   const doc = window.document;
   const t = (zh, en) => language() === 'zh' ? zh : en;
   const tr = value => labels[value]?.[language() === 'zh' ? 0 : 1] ?? value;
@@ -106,21 +93,48 @@ export function mountParallel(window, app, { scope, language, context, request, 
     return { wrap, input };
   }
   let parentChat;
-  const isChild = () => parentChat && parentChat.child === binding?.session && parentChat.host === binding.host &&
-    parentChat.profile === binding.defaults;
+  const isChild = () => sidebar?.parentOf(binding?.session) ||
+    (parentChat && parentChat.child === binding?.session && parentChat.host === binding.host &&
+      parentChat.profile === binding.defaults && parentChat.id);
   const entry = button('', () => {
-    if (isChild() && current(binding)) openSession(parentChat.id);
+    if (isChild() && current(binding)) openSession(isChild());
+    else if (job) dock.active ? closeRun() : openRun();
     else void show();
   }, 'xtools-parallel-trigger');
   const caption = el('span');
   entry.append(lineIcon(doc, 'parallel'), caption);
   entry.setAttribute('aria-haspopup', 'dialog');
-  const card = el('details', null, 'xtools-parallel-card');
-  const summary = el('summary');
+  const dock = toolSidebar(window, app, scope, {
+    tool: 'parallel', open: openRun, close: closeRun, schedule: changed ?? paint,
+  });
+  const bar = el('header');
+  const dockTitle = el('h2');
+  dockTitle.id = 'xtools-parallel-title';
+  const dismiss = button('', closeRun, 'xtools-icon-button');
+  dismiss.dataset.action = 'close';
+  dismiss.append(lineIcon(doc, 'close'));
+  bar.append(lineIcon(doc, 'parallel'), dockTitle, dismiss);
   const compact = el('div', null, 'xtools-parallel-compact');
-  const quick = el('div', null, 'xtools-parallel-quick');
-  card.append(summary, compact, quick);
+  const quick = el('footer', null, 'xtools-parallel-quick');
+  dock.pane.append(bar, compact, quick);
   const dialog = scope.mount(doc.body, el('dialog', null, 'xtools-prompt-dialog xtools-parallel'));
+  dialog.id = 'xtools-parallel-dialog';
+  dialog.setAttribute('closedby', 'any');
+  if (!('closedBy' in dialog)) {
+    // Older renderers retarget backdrop clicks to the dialog itself. Avoid
+    // closing on padding, scrollbar clicks or text selections dragged outside.
+    const outside = e => {
+      const box = dialog.getBoundingClientRect();
+      return e.target === dialog && (e.clientX < box.left || e.clientX >= box.right ||
+        e.clientY < box.top || e.clientY >= box.bottom);
+    };
+    let backdrop;
+    scope.listen(dialog, 'pointerdown', e => { backdrop = e.button === 0 && outside(e); });
+    scope.listen(dialog, 'click', e => {
+      if (backdrop && e.detail && outside(e)) dialog.close();
+      backdrop = false;
+    });
+  }
   const heading = el('header'), title = el('h2'), pane = el('div'), notice = el('p');
   const close = button('', () => dialog.close(), 'xtools-icon-button');
   close.append(lineIcon(doc, 'close'));
@@ -129,13 +143,44 @@ export function mountParallel(window, app, { scope, language, context, request, 
   notice.setAttribute('role', 'alert');
   pane.className = 'xtools-parallel-body';
   dialog.append(heading, notice, pane, footer);
-  let binding, job, page, busy, pending, last, view, lost, handoff, historyTicket, resume;
+  let binding, job, page, busy, pending, last, view, lost, handoff, historyTicket, resume, autoOpen, picker;
+  const sidebar = sidebarContext && mountParallelSidebar(window, app, {
+    scope, context: sidebarContext, historyContext, request, changed, el, button, t,
+    open(id) {
+      if (binding?.session === id && job) openRun();
+      else openSession(id);
+    },
+  });
+  function closeRun() {
+    const focused = dock.pane.contains(doc.activeElement);
+    autoOpen = false;
+    dock.release();
+    compact.replaceChildren();
+    quick.replaceChildren();
+    entry.setAttribute('aria-expanded', String(dialog.open));
+    if (focused && entry.isConnected) entry.focus({ preventScroll: true });
+  }
+  function openRun(automatic = false) {
+    if (!job || !current(binding) || isChild()) return;
+    autoOpen = false;
+    dock.sync(true, name());
+    if (!dock.reveal(automatic)) {
+      // Older clients, mobile layouts and native browser views have no safe slot.
+      if (!automatic) inspect();
+      return;
+    }
+    entry.setAttribute('aria-expanded', 'true');
+    renderDock();
+  }
   function clear() {
+    picker?.close();
+    picker = undefined;
     view?.dispose();
     view = undefined;
     pane.replaceChildren();
     footer.replaceChildren();
     heading.querySelector('.xtools-parallel-badge')?.remove();
+    heading.querySelector('.xtools-parallel-project')?.remove();
     notice.textContent = '';
   }
   function primary(label, action) {
@@ -145,11 +190,13 @@ export function mountParallel(window, app, { scope, language, context, request, 
       type: 'button', size: 'md', variant: 'primary', onClick: b.onclick,
     }, { default: () => label }));
   }
-  function projectLabel(root) {
-    const text = [binding.name || (binding.host ? t('远端', 'Remote') : t('本机', 'Local')), root].join(' · ');
+  function projectLabel(root, compact = false) {
+    const host = binding.name || (binding.host ? t('远端', 'Remote') : t('本机', 'Local'));
+    const leaf = compact ? root?.split(/[\\/]/).filter(Boolean).at(-1) : root;
+    const name = leaf === '.kimi-code-xtools-standalone' ? t('无项目会话', 'No project') : leaf;
     const node = el('p', null, 'xtools-parallel-project');
-    node.append(lineIcon(doc, 'folder'), el('span', text));
-    node.title = text;
+    node.append(lineIcon(doc, 'folder'), el('span', [host, name].filter(Boolean).join(' · ')));
+    node.title = [host, root].filter(Boolean).join(' · ');
     return node;
   }
   function groupHeading(text, note) {
@@ -177,9 +224,11 @@ export function mountParallel(window, app, { scope, language, context, request, 
       const value = await request({ action, parent: captured.session, host: captured.host, scope: captured.key, ...args }, scope.signal);
       if (pending !== ticket || !current(captured)) return;
       if (value.job && value.job.host !== captured.host) throw new Error('stale');
+      if (value.sidebar?.parent === captured.session && value.sidebar?.host === captured.host &&
+          value.job && value.sidebar.id === value.job.id) sidebar?.update(value.sidebar);
       lost = false;
       if (Object.hasOwn(value, 'job')) {
-        if (!job && value.job && ['failed', 'awaiting-review', 'interrupted'].includes(value.job.phase)) card.open = true;
+        if (value.job && (!job || value.job.id !== job.id)) autoOpen = !dialog.open;
         job = value.job;
       }
       return value;
@@ -249,8 +298,8 @@ export function mountParallel(window, app, { scope, language, context, request, 
       const captured = binding;
       setPage('draft');
       pane.append(projectLabel(captured.project.root), el('p', t(
-        '在此项目创建一个空白主会话以存放任务卡。下一步配置任务，不会发送消息。',
-        'Create an empty chat in this project for the task card. Configure the run next. No prompt will be sent.')));
+        '在此项目创建一个主会话。下一步配置并行任务，不会发送消息。',
+        'Create a parent chat in this project. Configure the run next. No prompt will be sent.')));
       if (historyContext) footer.append(button(historyTitle(), openHistory));
       primary(t('创建主会话并配置', 'Create chat and configure'), async () => {
         if (busy || !current(captured)) return;
@@ -271,63 +320,97 @@ export function mountParallel(window, app, { scope, language, context, request, 
     }
     setPage('loading');
     notice.textContent = t('读取任务…', 'Reading run…');
-    if (!await invoke('status') || page !== 'loading') return;
-    if (job) inspect();
+    if (!await invoke('status') || page !== 'loading' || !dialog.open) return;
+    if (job) { inspect(); paint(); }
     else await configure();
+  }
+  function field(container, label, options, initial, type = 'number') {
+    const wrap = el('label', label);
+    const input = el(options ? 'select' : type === 'textarea' ? 'textarea' : 'input');
+    if (options) {
+      for (const [value, name] of options) input.add(new window.Option(name, value));
+      wrap.className = 'xtools-parallel-select';
+      wrap.append(lineIcon(doc, 'down'));
+    }
+    else if (type === 'textarea') input.rows = 3;
+    else { input.type = type; input.min = '0'; }
+    if (initial != null) input.value = initial;
+    wrap.append(input);
+    container.append(wrap);
+    return input;
   }
   async function configure(draft, retry) {
     setPage('loading');
     notice.textContent = binding.host ? t('读取远端模型…', 'Loading remote models…') : t('读取本机模型…', 'Loading local models…');
     const data = await invoke('catalog');
-    if (!data || page !== 'loading') return;
+    if (!data || page !== 'loading' || !dialog.open) return;
     setPage('config');
     if (!data.idle || !data.models.length) { notice.textContent = tr(!data.idle ? 'session' : 'model'); return; }
     const grid = () => el('div', null, 'xtools-parallel-grid');
-    function field(container, label, options, initial, type = 'number') {
-      const wrap = el('label', label);
-      const input = el(options ? 'select' : type === 'textarea' ? 'textarea' : 'input');
-      if (options) {
-        for (const [value, name] of options) input.add(new window.Option(name, value));
-        wrap.className = 'xtools-parallel-select';
-        wrap.append(lineIcon(doc, 'down'));
-      }
-      else if (type === 'textarea') input.rows = 3;
-      else { input.type = type; input.min = '0'; }
-      if (initial != null) input.value = initial;
-      wrap.append(input);
-      container.append(wrap);
-      return input;
-    }
     const remote = Boolean(binding.host);
     if (data.host !== binding.host) { notice.textContent = tr('stale'); return; }
-    pane.append(projectLabel(data.root));
-    if (remote) pane.append(el('p', t('在远端运行。结果可下载或交给新会话，不自动写回。',
-      'Runs remotely. Download the patch or hand it off to a new chat. No automatic write-back.')));
+    close.before(projectLabel(data.root));
     const composer = entry.closest('.composer');
-    const task = field(pane, t('任务', 'Task'), null,
+    const task = field(pane, '', null,
       draft ?? composer?.querySelector('.ProseMirror')?.innerText?.trim() ?? '', 'textarea');
-    task.placeholder = t('每位候选将独立完成这项任务…', 'Each candidate works on the entire task…');
+    task.setAttribute('aria-label', t('任务', 'Task'));
+    task.placeholder = t('描述任务，每个模型都会独立完成…', 'Describe the task for each model to complete independently…');
     task.className = 'xtools-parallel-task';
     const saved = retry ?? data.options ?? {};
-    const settings = grid(), extra = el('details', null, 'xtools-parallel-advanced');
-    const agents = grid(), bottom = grid();
-    extra.append(el('summary', t('高级选项 · 验收、上下文与预算', 'Advanced · criteria, context and limits')));
-    const team = groupHeading(t('候选方案', 'Candidates'));
-    const count = field(team, t('并行数量', 'Count'), [2, 3, 4].map(n => [n, '×' + n]), saved.candidates?.length);
+    const team = groupHeading(t('并行模型', 'Candidate models'));
+    const sizes = el('div', null, 'xtools-parallel-sizes');
+    sizes.setAttribute('role', 'radiogroup');
+    sizes.setAttribute('aria-label', t('并行数量', 'Candidate count'));
+    for (const n of [2, 3, 4]) {
+      const option = el('label'), radio = el('input');
+      radio.type = 'radio';
+      radio.name = 'xtools-parallel-size';
+      radio.value = n;
+      radio.checked = n === (saved.candidates?.length ?? 2);
+      option.append(radio, el('span', '×' + n));
+      sizes.append(option);
+    }
+    const count = () => Number(sizes.querySelector(':checked')?.value || 2);
+    team.append(sizes);
+    const agents = el('div', null, 'xtools-parallel-agents');
+    const settings = el('div', null, 'xtools-parallel-settings');
+    pane.append(team, agents, settings);
+    function disclosure(icon, label, value, cls) {
+      const details = el('details', null, cls);
+      const summary = el('summary');
+      summary.append(lineIcon(doc, icon), el('span', label), value, lineIcon(doc, 'down'));
+      details.append(summary);
+      settings.append(details);
+      return details;
+    }
+    function setting(icon, label, options, value) {
+      const input = field(settings, label, options, value);
+      input.parentNode.classList.add('xtools-parallel-inline');
+      input.parentNode.prepend(lineIcon(doc, icon));
+      return input;
+    }
+    const overview = el('span');
     const review = grid();
-    pane.append(team, agents, groupHeading(t('评审与整合', 'Review and integration')), review, settings);
+    disclosure('model', t('评审与整合', 'Review and merge'), overview).append(review);
     const merge = field(review, t('评审后', 'After review'), [
       ['auto', t('自动综合', 'Synthesize')], ['best', t('采用最佳候选', 'Best candidate')], ['manual', t('手动指定', 'Manual choice')],
     ], saved.merge);
-    const mode = field(settings, t('工作区隔离', 'Isolation'), [
-      ['auto', remote ? t('自动选择远端文件', 'Auto-select remote files') :
+    const mode = setting('folder', t('文件范围', 'Project files'), [
+      ['auto', remote ? t('自动匹配', 'Auto-select') :
         data.kind === 'p4' ? t('自动 · P4 独立副本', 'Auto · P4 copies') : t('自动 · 按需复制', 'Auto · on-demand copies')],
+      ['patch', t('手动选文件', 'Choose files')],
       ...(data.git ? [['git', t('原生 Git 工作树', 'Native Git worktrees')]] : []),
-      ['patch', t('指定文件', 'Selected files')], ['p4', t('P4 独立副本', 'P4 physical copies')],
+      ['p4', t('P4 独立副本', 'P4 copies')],
     ], saved.mode === 'git' && !data.git ? 'auto' : saved.mode);
+    const paths = picker = parallelFilePicker(settings, {
+      el, button, field, t, listFiles, signal: scope.signal, initial: retry?.paths ?? '',
+      target: { session: binding.session, id: data.workspace, host: binding.host, root: data.root },
+    });
+    const scopeNote = el('p', null, 'xtools-parallel-scope-note');
+    settings.append(scopeNote);
     const checks = data.checks ?? [], automatic = checks.filter(c => c.auto), scripts = checks.filter(c => c.script);
     const describe = c => (c.at ? c.at + ' · ' : '') + c.command + (c.missing ? ' · ' + tr('missing-tool') : '');
-    const test = field(settings, t('验证方式', 'Validation'), [
+    const test = setting('target', t('验证方式', 'Verification'), [
       ...(remote ? [['diff', t('仅静态评审', 'Static review only')], ['node', 'node --test --test-concurrency=1'],
         ['python', 'python -B -m unittest discover'], ['go', 'go test ./...'], ['rust', 'cargo test --offline']] :
         [['auto', t('自动识别', 'Auto-detect')], ['static', t('仅静态评审', 'Static review only')],
@@ -335,14 +418,16 @@ export function mountParallel(window, app, { scope, language, context, request, 
       ['custom', t('自定义命令', 'Custom command')],
     ], saved.test);
     if (!test.value) test.value = remote ? 'diff' : 'static';
-    const script = field(pane, t('项目脚本', 'Project script'), scripts.map(c => [c.id, describe(c)]), saved.script);
-    const command = field(pane, t('命令与参数（不经 Shell 拼接）', 'Command and arguments (no shell chaining)'), null, saved.command, 'text');
-    const cwd = field(pane, t('运行目录（项目相对路径，可留空）', 'Working directory (optional project-relative path)'), null, saved.cwd, 'text');
-    const paths = field(pane, remote ? tr('remote-files') + t('，每行一个相对路径', '. One relative path per line.') :
-      t('相对路径，每行一个。留空按需复制', 'Relative paths, one per line. Leave blank for on-demand copies'), null, retry?.paths ?? '', 'textarea');
+    const script = field(settings, t('项目脚本', 'Project script'), scripts.map(c => [c.id, describe(c)]), saved.script);
+    const command = field(settings, t('命令与参数（不经 Shell 拼接）', 'Command and arguments (no shell chaining)'), null, saved.command, 'text');
+    const cwd = field(settings, t('运行目录（项目相对路径，可留空）', 'Working directory (optional project-relative path)'), null, saved.cwd, 'text');
     const hint = el('p', null, 'xtools-parallel-plan');
     hint.setAttribute('role', 'status');
-    pane.append(hint, extra);
+    settings.append(hint);
+    const limits = el('span');
+    const extra = disclosure('adjust', t('高级设置', 'Advanced'), limits, 'xtools-parallel-advanced');
+    const strategies = grid(), bottom = grid();
+    extra.append(strategies);
     const acceptance = field(extra, t('验收条件（可选）', 'Acceptance criteria (optional)'), null, retry ? job.acceptance : '', 'textarea');
     const context = field(extra, t('共享上下文（不自动附带历史）', 'Shared context (history excluded)'), null, retry?.context ?? '', 'textarea');
     const models = data.models.map(m => [m.id, m.label + ' · ' + m.provider]);
@@ -350,7 +435,6 @@ export function mountParallel(window, app, { scope, language, context, request, 
     const judge = field(review, t('评审模型', 'Reviewer'), models, initial(saved.judge));
     review.prepend(judge.parentNode);
     extra.append(bottom);
-    agents.className = 'xtools-parallel-agents';
     const choices = Array.from('ABCD', (label, i) => {
       const previous = saved.candidates?.[i];
       const line = el('div', null, 'xtools-parallel-agent');
@@ -358,11 +442,10 @@ export function mountParallel(window, app, { scope, language, context, request, 
       agents.append(line);
       const model = field(line, '', models, initial(previous?.model));
       model.setAttribute('aria-label', t('候选模型 ', 'Candidate model ') + label);
-      const strategy = field(line, '', [
+      const strategy = field(strategies, t('方案 ' + label + ' 策略', 'Strategy ' + label), [
         ['same', t('独立尝试', 'Independent')], ['small', t('最小改动', 'Minimal changes')],
         ['design', t('架构优化', 'Design')], ['speed', t('性能优先', 'Performance')],
       ], previous?.strategy);
-      strategy.setAttribute('aria-label', label + t(' 的策略', ' strategy'));
       return { model, strategy, line };
     });
     const concurrency = field(bottom, t('同时执行上限', 'Concurrency'), null, saved.concurrency ?? 2);
@@ -373,54 +456,78 @@ export function mountParallel(window, app, { scope, language, context, request, 
     remember.input.checked = Boolean(data.options);
     extra.append(remember.wrap);
     const branches = toggle(t('允许 Kimi 为候选、评审和整合创建所需的独立 Git 分支与工作树。', 'Allow Kimi to create separate Git branches and worktrees as needed for candidates, review and integration.'));
-    const consent = toggle(remote ? t(
-      '我信任此设备和项目，允许创建远端会话与工作目录、按选择验证，并向所选模型发送任务、指定文件、差异和验证摘要。消耗远端额度，副本不是系统沙箱。',
-      'I trust this device and project. Create remote chats and folders, run the selected checks and send the task, selected files, diffs and check summaries to the models. Uses remote quota. Copies are not OS sandboxes.') :
-      t('我信任此项目，允许读取项目文本、在副本执行所选验证，并向模型提供任务、相关文件、差异和验证摘要。会消耗额度，副本不提供系统级沙箱。', 'I trust this project. Read project text, run the selected checks on copies and share the task, relevant files, diffs and check summaries with the models. Uses quota. Copies are not OS sandboxes.'));
+    const consent = toggle(remote ? t('我信任此设备和项目，允许创建远端会话与工作目录并按所选方式验证。',
+      'I trust this device and project. Allow remote chats, working folders and the selected checks.') :
+      t('我信任此项目，允许读取项目文本并在副本中执行所选验证。',
+        'I trust this project. Allow project text access and the selected checks on copies.'));
+    consent.wrap.lastChild.append(el('small', t('任务、相关文件、差异和验证摘要会发给所选模型。副本不提供系统级沙箱。',
+      'Models receive the task, relevant files, diffs and check summaries. Copies are not OS sandboxes.')));
     function update() {
-      choices.forEach(({ line }, i) => { line.hidden = i >= +count.value; });
-      concurrency.max = count.value;
-      if (+concurrency.value > +count.value) concurrency.value = count.value;
+      const size = count();
+      choices.forEach(({ line, strategy }, i) => {
+        line.hidden = strategy.parentNode.hidden = i >= size;
+      });
+      concurrency.max = size;
+      if (+concurrency.value > size) concurrency.value = size;
+      overview.textContent = [data.models.find(m => m.id === judge.value)?.label, merge.selectedOptions[0]?.textContent].join(' · ');
+      overview.title = [judge.selectedOptions[0]?.textContent, merge.selectedOptions[0]?.textContent].join(' · ');
+      limits.textContent = t('策略与预算 · ' + minutes.value + ' 分钟 / 次', 'Strategies and limits · ' + minutes.value + ' min each');
+      for (const select of pane.querySelectorAll('select')) select.title = select.selectedOptions[0]?.textContent ?? '';
       branches.wrap.hidden = mode.value !== 'git';
-      paths.parentNode.hidden = ['git', 'auto'].includes(mode.value);
+      if (branches.wrap.hidden) branches.input.checked = false;
+      paths.root.hidden = ['git', 'auto'].includes(mode.value);
+      if (paths.root.hidden) paths.close();
       script.parentNode.hidden = test.value !== 'script';
       command.parentNode.hidden = test.value !== 'custom';
       cwd.parentNode.hidden = remote || command.parentNode.hidden;
+      const scopeTips = [];
+      if (!remote && mode.value === 'auto') scopeTips.push(t('各用一份独立副本，包含未提交的改动。', 'Each copy includes local edits.'));
+      if (mode.value === 'p4' || data.kind === 'p4') scopeTips.push(t('写回前先在原工作区签出只读文件。', 'Check out read-only files before applying.'));
+      if (remote && mode.value === 'auto') scopeTips.push(t('按任务匹配远端文件，最多 24 个，共 96 KiB。', 'Match up to 24 remote files to this task, 96 KiB total.'));
+      scopeNote.textContent = scopeTips.join(' ');
       const tips = [];
-      if (!remote && mode.value === 'auto') tips.push(data.git ?
-        t('按需复制当前文件和未提交改动。如需独立分支，可选 Git 工作树。', 'Copy current files and local edits on demand. Select Git worktrees for separate branches.') :
-        t('每个候选使用独立副本，可按需搜索和读取项目文本。', 'Each candidate can search and read project text into a separate copy.'));
-      if (mode.value === 'p4' || data.kind === 'p4') tips.push(t('写回前请先在原工作区签出只读文件。', 'Check out read-only files before applying.'));
-      if (remote && mode.value === 'auto') tips.push(t('最多选取 24 个文件，共 96 KiB。', 'Up to 24 files, 96 KiB total.'));
       if (test.value === 'auto' && automatic.length) tips.push(automatic.map(describe).join('\n'));
       if (test.value === 'auto' && data.truncated) tips.push(t('已达探测上限，可手动指定命令。', 'Discovery limit reached. You can specify a command.'));
       if (['static', 'diff'].includes(test.value) || test.value === 'auto' && !automatic.length) {
-        tips.push(t('仅做静态评审，结果将标记为未验证。', 'Static review only. Results will be marked unverified.'));
+        tips.push(t('只评审改动，不运行测试。结果标为「未验证」。', 'Review changes without running tests. Results are marked unverified.'));
       } else tips.push(remote ? t('请在远端会话审批验证命令。', 'Approve checks in the remote chats.') :
         t('每份实现和最终版分别验证。缺少工具会标记未验证，执行失败会淘汰方案。', 'Checks run on each candidate and the final. Missing tools leave results unverified. Failed checks disqualify a solution.'));
       hint.textContent = tips.join('\n');
     }
-    for (const node of [task, count, review, agents, settings, extra, command, script, paths, cwd]) node.oninput = () => {
+    function edited(event) {
       consent.input.checked = false;
-      update();
-    };
-    count.onchange = mode.onchange = test.onchange = update;
+      notice.textContent = '';
+      if (event.target.matches('select, input[type=radio], input[type=number]')) update();
+    }
+    for (const node of [task, sizes, agents, review, mode, test, extra, command, script, paths.input, cwd]) {
+      node.addEventListener('input', edited);
+      node.addEventListener('change', edited);
+    }
     update();
     pane.append(branches.wrap, consent.wrap);
     consent.wrap.classList.add('xtools-parallel-consent');
+    const cost = el('span', remote ? t('消耗远端额度，不自动写回', 'Uses remote quota. No automatic write-back.') :
+      t('消耗额外额度', 'Uses additional quota'));
+    cost.prepend(lineIcon(doc, 'bolt'));
+    footer.append(cost);
     if (retry || job) footer.append(button(t('返回任务', 'Back to run'), inspect));
-    else footer.append(el('span', t('确认后消耗额外额度', 'Uses additional quota')));
-    primary(t('开始并行实现', 'Start Parallel'), () => {
-      if (mode.value === 'git' && !branches.input.checked) { notice.textContent = tr('branches'); return; }
-      if (remote && !paths.parentNode.hidden && !paths.value.trim()) { notice.textContent = tr('remote-files'); return; }
-      if (!consent.input.checked || !task.value.trim()) {
-        notice.textContent = t('请填写任务并确认授权。', 'Enter a task and confirm consent.');
-        return;
-      }
+    function invalid(node, message) {
+      notice.textContent = message;
+      node.focus();
+    }
+    primary(t('开始并行', 'Start Parallel'), () => {
+      if (!task.value.trim()) return invalid(task, t('请填写任务。', 'Enter a task.'));
+      if (mode.value === 'git' && !branches.input.checked) return invalid(branches.input, tr('branches'));
+      const files = paths.root.hidden ? [] : selectedPaths(paths.input.value);
+      if (remote && !paths.root.hidden && (!files.length || files.length > 24)) return invalid(paths.input, tr('remote-files'));
+      if (files.some(path => /(^|\/)\.{0,2}(\/|$)|:/.test(path))) return invalid(paths.input,
+        t('请填写相对项目根目录的路径，例如 src/main.ts。', 'Enter paths relative to the project root, such as src/main.ts.'));
+      if (test.value === 'custom' && !command.value.trim()) return invalid(command, t('请输入验证命令。', 'Enter a command.'));
+      if (!consent.input.checked) return invalid(consent.input, t('请先确认项目授权。', 'Confirm project access first.'));
       void act('start', { run: window.crypto.randomUUID(), previous: job?.id ?? null, config: {
         remote, workspace: data.workspace, root: data.root, remember: remember.input.checked,
-        task: task.value, context: context.value, acceptance: acceptance.value, paths: paths.parentNode.hidden ? '' : paths.value,
-        candidates: choices.slice(0, +count.value).map(c => ({ model: c.model.value, strategy: c.strategy.value })),
+        task: task.value, context: context.value, acceptance: acceptance.value, paths: files.join('\n'),
+        candidates: choices.slice(0, count()).map(c => ({ model: c.model.value, strategy: c.strategy.value })),
         judge: judge.value, merge: merge.value, mode: mode.value, test: test.value, concurrency: +concurrency.value,
         ...(test.value === 'custom' && { command: command.value, cwd: cwd.value }),
         ...(test.value === 'script' && { script: script.value }),
@@ -429,11 +536,12 @@ export function mountParallel(window, app, { scope, language, context, request, 
         confirm: true, zh: language() === 'zh',
       } });
     });
-    if (retry && !paths.parentNode.hidden) paths.focus();
-    else task.focus();
+    if (retry && !paths.root.hidden) paths.input.focus({ preventScroll: true });
+    else task.focus({ preventScroll: true });
   }
   async function act(action, args = {}) {
     if (busy || !binding) return;
+    const fromDialog = dialog.open;
     const captured = binding;
     const token = busy = {};
     notice.textContent = t('正在处理…', 'Working…');
@@ -450,10 +558,12 @@ export function mountParallel(window, app, { scope, language, context, request, 
     }
     busy = undefined;
     if (result) {
-      if (action === 'start') card.open = true;
-      if (dialog.open && page !== 'detail') inspect();
+      if (dialog.open && job && (action === 'start' || (page === 'confirm' && dock.active))) {
+        dialog.close();
+        openRun();
+      } else if (dialog.open && page !== 'detail') inspect();
       refresh();
-    } else if (!dialog.open && lost) { page = 'error'; dialog.showModal(); }
+    } else if (!fromDialog && !dialog.open && lost) { page = 'error'; dialog.showModal(); }
   }
   function diffView(row) {
     if (row.diff.length <= 32000) return el('pre', row.diff);
@@ -475,11 +585,13 @@ export function mountParallel(window, app, { scope, language, context, request, 
     return parts;
   }
   function confirm(action, row, text) {
+    const snapshot = job;
     setPage('confirm');
-    const git = job.mode === 'git' && ['review', 'retry', 'choose'].includes(action);
+    const git = job.mode === 'git' && ['review', 'retry', 'choose', 'synthesize'].includes(action);
     title.textContent = text;
-    pane.append(projectLabel(job.root), el('h3', job.task));
-    let limit;
+    dialog.setAttribute('aria-label', text);
+    pane.append(projectLabel(job.root, action === 'synthesize'), el('h3', job.task));
+    let limit, base, guidance, minutes, minimum;
     if (['apply', 'handoff'].includes(action)) {
       if (job.final.validation?.unverified) pane.append(el('strong', tr('unverified') + ' · ' + tr(job.final.validation.reason ?? 'static'), 'xtools-parallel-error'));
       if (job.kind === 'p4') pane.append(el('p', tr('readonly')));
@@ -494,11 +606,36 @@ export function mountParallel(window, app, { scope, language, context, request, 
     else if (action === 'recover') pane.append(el('p', t(
       '核对原请求和后台续轮，复验已有副本。不会重发候选，也不会自动发起付费评审。',
       'Check the original prompts and their background continuations, then validate the existing copies. No resubmission or paid review.')));
-    else {
+    else if (action === 'choose') pane.append(el('p', t(
+      '只采用候选 ' + row.label + ' 并复验，跳过综合。查看最终差异后再确认应用。',
+      'Validate candidate ' + row.label + ' alone, skipping synthesis. Review the final diff before applying.')));
+    else if (action === 'synthesize') {
+      const candidates = job.candidates.filter(c => ['passed', 'unverified'].includes(c.state));
+      const recommended = job.verdict.winner;
+      const initial = candidates.find(c => c.label === job.selected) ?? candidates.find(c => c.label === recommended);
+      base = field(pane, t('整合基准', 'Base candidate'), candidates.map(c => [
+        c.id, c.label + ' · ' + c.model + (c.label === recommended ? t('（评审推荐）', ' (recommended)') : ''),
+      ]), initial.id);
+      guidance = field(pane, t('综合要求（可选）', 'Merge instructions (optional)'), null, '', 'textarea');
+      guidance.maxLength = 2000;
+      guidance.placeholder = t('例如，沿用 A 的报告结构，补充 B 的数据和图表。',
+        'For example, keep A’s structure and add the data and charts from B.');
+      const limits = el('div', null, 'xtools-parallel-grid');
+      minutes = field(limits, t('每次尝试限时（分钟）', 'Minutes per attempt'), null, job.minutes);
+      Object.assign(minutes, { min: '1', max: '120', required: true });
+      limit = field(limits, t('本次任务提交上限（最多 16 次）', 'Prompt cap for this run (up to 16)'), null, job.calls);
+      Object.assign(limit, { min: String(job.calls), max: '16', required: true });
+      const required = job.minSynthesisCalls ?? 1;
+      minimum = job.used + required;
+      pane.append(limits, el('p', t(
+        '复用已有候选和评审，在新副本中综合并复验。已提交 ' + job.used + ' 次，确认后至少再提交 ' + required + ' 次，会消耗额外额度。长报告可能需要分段评审。等待审批也计入限时。',
+        'Reuse the candidates and review in a fresh copy. ' + job.used + ' prompts used. Synthesis and checks use at least ' + required + ' more and cost extra. Long reports may require section reviews. Approval waits count toward the time limit.')));
+    } else {
       pane.append(el('p', t('此操作会消耗额外额度。', 'This action uses additional quota.')));
       if (action === 'review') {
         const parts = job.reviewParts ?? 0;
         const min = parts + 1 + Number(job.merge === 'auto');
+        minimum = job.used + min;
         pane.append(el('p', t(
           '已用 ' + job.used + ' / ' + job.calls + ' 次。分段评审 ' + parts + ' 次，含择优和所选整合方式至少还需 ' + min + ' 次。最终复验可能需要额外额度。',
           job.used + ' of ' + job.calls + ' prompts used. ' + parts + ' section reviews, at least ' + min + ' more prompts including selection and integration. Final checks may use additional quota.')));
@@ -512,11 +649,17 @@ export function mountParallel(window, app, { scope, language, context, request, 
     if (git) pane.append(el('p', t('此次操作允许创建新的原生 Git 分支和工作树。', 'This allows new native Git branches and worktrees.')));
     footer.append(button(t('返回', 'Back'), inspect));
     primary(t('确认', 'Confirm') + ' · ' + text, () => {
-      if (limit && (!limit.reportValidity() || +limit.value < job.used + (job.reviewParts ?? 0) + 1 + Number(job.merge === 'auto'))) {
+      if (!dialog.open || page !== 'confirm' || !current(binding) || job !== snapshot) {
+        notice.textContent = tr('stale');
+        return;
+      }
+      if (minutes && !minutes.reportValidity()) return;
+      if (limit && (!limit.reportValidity() || +limit.value < minimum)) {
         notice.textContent = tr('budget');
         return;
       }
-      void act(action, { confirm: true, id: row?.id, branches: git, digest: job.final?.digest,
+      void act(action, { confirm: true, id: base?.value ?? row?.id, branches: git, digest: job.final?.digest,
+        ...(base && { guidance: guidance.value, minutes: +minutes.value }),
         ...(limit && { calls: +limit.value }) });
     });
   }
@@ -551,6 +694,58 @@ export function mountParallel(window, app, { scope, language, context, request, 
     });
     container.append(strip);
   }
+  function openChild(row) {
+    if (!current(binding) || !row.session || remoteIdOrigin(row.session)?.host !== binding.host) return;
+    parentChat = { id: binding.session, child: row.session, host: binding.host, profile: binding.defaults };
+    if (dialog.open) dialog.close();
+    openSession(row.session);
+  }
+  function renderDock() {
+    dockTitle.textContent = name();
+    dismiss.setAttribute('aria-label', t('关闭', 'Close'));
+    bar.querySelector('.xtools-parallel-badge')?.remove();
+    dismiss.before(badge(phaseLabel(), job.error ?? job.phase));
+    const focus = dock.pane.contains(doc.activeElement) && doc.activeElement.dataset.action;
+    const offset = compact.scrollTop;
+    compact.replaceChildren();
+    quick.replaceChildren();
+    const location = projectLabel(job.root, true);
+    const task = el('h3', job.task);
+    task.title = job.task;
+    compact.append(location, task);
+    progress(compact);
+    render(compact, false);
+    compact.scrollTop = offset;
+    // Polls must not move keyboard focus to a different action when rows change.
+    if (focus) [...dock.pane.querySelectorAll('button')].find(b => b.dataset.action === focus)?.focus({ preventScroll: true });
+  }
+  function dockRow(row, label, state, elapsed, metrics) {
+    const candidate = job.candidates.includes(row);
+    const node = button('', () => openChild(row), 'xtools-parallel-chat');
+    node.disabled = !row.session;
+    node.dataset.action = row.id ?? row.label;
+    const mark = el('span', null, 'xtools-parallel-letter');
+    mark.append(candidate ? label : lineIcon(doc, row === job.judge ? 'advisor' : 'target'));
+    const info = el('span', null, 'xtools-parallel-info');
+    const model = row.model?.split('/').at(-1);
+    const top = el('span', null, 'xtools-parallel-chat-title');
+    top.append(el('strong', candidate ? model : label));
+    if (row.state !== 'unknown' || job.error !== 'unknown') top.append(badge(state, row.state));
+    info.append(top);
+    const tokens = row.usage?.total;
+    const amount = tokens >= 1e6 ? +(tokens / 1e6).toFixed(2) + 'M' :
+      tokens >= 1e3 ? +(tokens / 1e3).toFixed(1) + 'K' : number(tokens);
+    const detail = el('span', null, 'xtools-parallel-metrics');
+    if (row.steps != null) detail.append(el('span', row.steps + t(' 步', ' steps'), 'xtools-parallel-steps'));
+    if (elapsed) detail.append(el('span', elapsed));
+    if (row.usage) detail.append(el('span', amount + ' tokens'));
+    if (detail.childElementCount) info.append(detail);
+    node.title = [row.session && t('打开会话', 'Open chat'), label, row.model, state, metrics].filter(Boolean).join(' · ');
+    node.setAttribute('aria-label', node.title);
+    node.append(mark, info);
+    if (row.session) node.append(lineIcon(doc, 'down'));
+    return node;
+  }
   function render(container, full) {
     const passed = job.candidates.filter(r => ['passed', 'unverified'].includes(r.state));
     const currentRows = [...job.candidates, ...(job.sections ?? []), job.judge, job.final, job.finalCheck].filter(Boolean);
@@ -573,7 +768,7 @@ export function mountParallel(window, app, { scope, language, context, request, 
       if (job.verdict) {
         const verdict = el('div', null, 'xtools-parallel-verdict');
         verdict.append(groupHeading(t('评审推荐 ', 'Recommended ') + (job.verdict.winner || '—'),
-          job.selected && t('采用 ', 'Selected ') + job.selected), el('p', job.verdict.reason));
+          job.selected && (job.merge === 'auto' ? t('整合基准 ', 'Base ') : t('采用 ', 'Selected ')) + job.selected), el('p', job.verdict.reason));
         if (job.verdict.borrow) verdict.append(el('p', job.verdict.borrow));
         container.append(verdict);
       }
@@ -581,15 +776,30 @@ export function mountParallel(window, app, { scope, language, context, request, 
         number(job.used) + '/' + number(job.calls) + t(' 次提交', ' prompts') + ' · ' +
         number(job.total) + (job.tokens ? '/' + number(job.tokens) : '') + ' tokens'));
     }
-    if (job.error) container.append(el('p', job.error === 'remote-offline' && !job.used ?
-      t('尚未发送任务。请先检查连接，设备在线时可以改用指定文件。', 'No tasks sent. Check connectivity or select files if the device is online.') :
-      tr(job.error), 'xtools-parallel-error'));
+    if (job.active && job.final?.state === 'approval') {
+      container.append(el('p', t('打开「最终版」处理审批或提问。等待时间计入限时。',
+        'Open Final to respond. Time spent waiting counts toward the time limit.'), 'xtools-parallel-error'));
+    }
+    if (job.error) {
+      const error = el('p', null, 'xtools-parallel-error');
+      if (!full) error.append(lineIcon(doc, 'time'));
+      error.append(job.canSynthesize && job.error === 'timeout' && job.final?.error === 'timeout' ?
+        t('整合超时。候选和评审已保留，可重新综合或在详情中单独采用一份。',
+          'Synthesis timed out. Use the saved candidates and review to synthesize again, or choose one candidate in Details.') :
+        !job.used && ['remote-offline', 'remote-timeout', 'remote-unreachable'].includes(job.error) ?
+        t('上次连接远端失败，未发送任务。恢复连接后可用原设置重试。', 'The last connection failed before sending. Reconnect and retry with your previous settings.') :
+        !full && job.error === 'unknown' ? t('回执尚未确认。核对只查询状态，不会重发。', 'No receipt yet. Checking will not resend the requests.') :
+          tr(job.error));
+      container.append(error);
+    }
     const rows = full ? currentRows.concat(job.history) :
-      [...job.candidates, job.finalCheck ?? job.final ?? job.judge ?? job.sections?.at(-1)].filter(Boolean);
+      [...job.candidates, job.judge ?? job.sections?.at(-1), job.final, job.finalCheck].filter(Boolean);
+    if (!full && job.candidates.some(r => job.used || job.active || r.state !== 'waiting')) {
+      container.append(groupHeading(t('候选方案', 'Candidates'), job.candidates.length));
+    }
     let reviews, previous;
     for (const row of rows) {
       if (!full && row.state === 'waiting' && !job.active && !job.used) continue;
-      const line = el('section', null, 'xtools-parallel-row');
       const seconds = row.started && Math.max(0, Math.round(((row.finished ?? Date.now()) - row.started) / 1000));
       const elapsed = row.started ? seconds >= 60 ? Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's' : seconds + 's' : '';
       const historical = job.history.includes(row);
@@ -599,31 +809,32 @@ export function mountParallel(window, app, { scope, language, context, request, 
         row.state === 'waiting' && !job.active && !job.used ? t('未启动', 'Not started') :
         row.state === 'passed' && row.validation?.kind === 'diff' ? t('已核对 Diff，未测试', 'Diff checked, untested') :
         row.state === 'passed' && row.validation?.kind === 'remote-tool' ? t('已核对远端测试记录', 'Remote test record checked') : tr(row.state);
+      const metrics = [row.steps != null && (row.steps + t(' 步', ' steps')), elapsed,
+        row.usage && number(row.usage.total) + ' tokens'].filter(Boolean).join(' · ');
+      if (!full) {
+        if (row === rows[job.candidates.length]) container.append(groupHeading(t('评审与整合', 'Review and merge')));
+        container.append(dockRow(row, label, state, elapsed, metrics));
+        continue;
+      }
+      const line = el('section', null, 'xtools-parallel-row');
       line.dataset.state = row.state;
       const info = el('div', null, 'xtools-parallel-info');
       const model = el('strong', row.model);
       model.title = row.model;
       info.append(model);
-      const metrics = [row.steps != null && (row.steps + t(' 步', ' steps')), elapsed,
-        row.usage && number(row.usage.total) + ' tokens'].filter(Boolean).join(' · ');
       if (metrics) info.append(el('span', metrics));
       line.append(el('strong', label, 'xtools-parallel-letter'), info, badge(state, row.state));
-      if (row.session) line.append(button(t('打开会话', 'Open chat'), () => {
-        if (!current(binding)) return;
-        parentChat = { id: binding.session, child: row.session, host: binding.host, profile: binding.defaults };
-        dialog.close();
-        openSession(row.session);
-      }));
+      if (row.session) line.append(button(t('打开会话', 'Open chat'), () => openChild(row)));
       if (job.candidates.includes(row)) {
         if (job.active && !['failed', 'passed', 'unverified', 'unknown', 'stopped'].includes(row.state)) {
           line.append(button(t('取消', 'Cancel'), () => act('cancel', { id: row.id })));
-        } else if (full && !job.active && !uncertain && ['ready', 'failed', 'choose', 'awaiting-review'].includes(job.phase)) {
+        } else if (!job.active && !uncertain && ['ready', 'failed', 'choose', 'awaiting-review'].includes(job.phase)) {
           if (job.used && ['failed', 'stopped'].includes(row.state)) line.append(choice('retry', row, t('重试 ', 'Retry ') + label));
           if (passed.includes(row) && job.verdict?.winner) line.append(choice('choose', row, t('采用 ', 'Use ') + label));
         }
       }
       if (row.error && row.error !== job.error) line.append(el('p', tr(row.error), 'xtools-parallel-error'));
-      if (full && (row.root || row.answer || row.diff || row.validation)) {
+      if (row.root || row.answer || row.diff || row.validation) {
         const detail = el('details');
         detail.dataset.id = row.id;
         detail.append(el('summary', row === job.final ? t('最终 Diff 与复验', 'Final diff and checks') : t('说明、Diff 与验证', 'Notes, diff and checks')));
@@ -643,7 +854,7 @@ export function mountParallel(window, app, { scope, language, context, request, 
           [item.step ?? '–', item.name, item.status].join(' · ')).join('\n')));
         line.append(detail);
       }
-      if (full && (historical || job.sections?.includes(row))) {
+      if (historical || job.sections?.includes(row)) {
         let group = historical ? previous : reviews;
         if (!group) {
           group = el('details', null, 'xtools-parallel-history');
@@ -657,24 +868,37 @@ export function mountParallel(window, app, { scope, language, context, request, 
         group.append(line);
       } else container.append(line);
     }
+    if (!full && job.verdict?.reason) {
+      container.append(groupHeading(t('评审推荐 ', 'Recommended ') + (job.verdict.winner || '—')),
+        el('p', job.verdict.reason, 'xtools-parallel-reason'));
+    }
     const actions = full ? footer : quick;
-    if (!full) actions.append(button(t('查看详情', 'Details'), show));
+    if (!full) actions.append(button(job.phase === 'ready' ? t('查看最终差异', 'Review final diff') :
+      job.phase === 'choose' ? t('选择候选', 'Choose candidate') : t('查看详情', 'Details'), show));
     if (job.phase === 'implementing' && passed.length) actions.append(button(t('停止其余并评审', 'Stop others and review'), () => act('finish')));
     if (!job.active) {
       const next = (text, action) => full ? primary(text, action) : actions.append(button(text, action, 'xtools-workspace-button xtools-parallel-primary'));
       if (job.phase === 'interrupted' || uncertain) {
         const label = t('核对原请求', 'Check original requests');
         next(label, () => confirm('recover', null, label));
+      } else if (job.canSynthesize) {
+        const label = job.final ? t('重新综合', 'Synthesize again') : t('综合候选', 'Synthesize');
+        if (full && job.phase === 'failed') actions.append(choice('review', null, t('重新评审', 'Review again')));
+        if (job.phase === 'ready') {
+          if (full) actions.append(choice('synthesize', null, label));
+        } else next(label, () => confirm('synthesize', null, label));
       } else if (['failed', 'awaiting-review'].includes(job.phase) && passed.length) {
         const label = job.judge ? t('重新评审', 'Review again') : t('继续评审', 'Continue to review');
         next(label, () => confirm('review', null, label));
       } else if (job.retryOptions) {
-        const pick = job.host && job.mode === 'auto' && ['remote-files', 'remote-scan', 'remote-offline', 'remote-timeout', 'remote-unreachable'].includes(job.error);
-        next(pick ? t('指定文件', 'Select files') : t('调整设置', 'Edit setup'), () =>
+        const pick = job.host && job.mode === 'auto' && ['remote-files', 'remote-scan'].includes(job.error);
+        next(pick ? t('手动选文件', 'Choose files') : t('重新配置', 'Edit setup'), () =>
           configure(job.task, { ...job.retryOptions, ...(pick && { mode: 'patch' }) }));
       }
     }
-    if (full && !job.active) {
+    if (!full) {
+      for (const control of actions.children) control.dataset.action = control.textContent;
+    } else if (!job.active) {
       if (job.phase === 'ready' && job.host) {
         footer.append(button(t('下载补丁', 'Download patch'), () => savePatch(job)));
         primary(t('交给远端新会话', 'Hand off to remote chat'), () => confirm('handoff', null, t('在远端创建交接草稿', 'Create remote draft')));
@@ -685,18 +909,8 @@ export function mountParallel(window, app, { scope, language, context, request, 
     }
   }
   function refresh() {
-    if (!job) { card.remove(); return; }
-    const text = el('span', job.task, 'xtools-parallel-summary');
-    text.title = job.task;
-    summary.replaceChildren(lineIcon(doc, 'parallel'), el('strong', name()), text,
-      badge(phaseLabel(), job.error ?? job.phase), lineIcon(doc, 'down'));
-    const compactFocus = [...card.querySelectorAll('button')].indexOf(doc.activeElement);
-    const offset = compact.scrollTop;
-    compact.replaceChildren();
-    quick.replaceChildren();
-    render(compact, false);
-    compact.scrollTop = offset;
-    if (compactFocus >= 0) card.querySelectorAll('button')[compactFocus]?.focus({ preventScroll: true });
+    if (!job) { paint(); return; }
+    if (dock.active) renderDock();
     if (page === 'detail' && dialog.open && !busy) {
       const open = [...pane.querySelectorAll('details[open]')].map(d => d.dataset.id);
       const focus = [...dialog.querySelectorAll('button,summary')].indexOf(doc.activeElement);
@@ -715,41 +929,28 @@ export function mountParallel(window, app, { scope, language, context, request, 
         const expected = resume;
         resume = undefined;
         if (expected.id === job?.id && expected.expires > Date.now() && !dialog.open) {
-          card.open = true;
-          inspect();
+          if (!dock.active) openRun();
         }
       }
     }
   }
-  const hidden = new Set();
-  function hideLegacyCopies() {
-    const panel = app.querySelector('.session-list-panel');
-    const present = new Set();
-    for (const group of panel ? nativeInstances(app, 'WorkspaceGroup', panel) : []) {
-      if (!isLegacyCopy(group.props.group)) continue;
-      const row = group.subTree?.el?.closest?.('[data-ws-id]') ?? group.subTree?.el;
-      if (!row?.dataset || !panel.contains(row)) continue;
-      if (!row.hasAttribute('data-xtools-parallel-copy')) row.setAttribute('data-xtools-parallel-copy', '');
-      present.add(row);
-    }
-    for (const row of hidden) if (!present.has(row)) row.removeAttribute('data-xtools-parallel-copy');
-    hidden.clear();
-    for (const row of present) hidden.add(row);
-  }
   function paint() {
     if (page === 'history' && historyTicket && historyContext()?.profile !== historyTicket.profile) dialog.close();
-    hideLegacyCopies();
+    sidebar?.paint();
     const next = target();
     if (next?.key !== binding?.key) {
       binding = next;
       pending = busy = job = lost = undefined;
       if (dialog.open) dialog.close();
-      card.remove();
-      card.open = false;
+      closeRun();
+      dock.sync(false);
       void sync();
     }
     const toolbar = [...app.querySelectorAll('.composer .toolbar-right')].find(node => !node.closest('.sc-composer'));
-    if (!toolbar || !binding) { entry.remove(); card.remove(); return; }
+    const hasRun = Boolean(job && !isChild());
+    if (!hasRun && dock.active) closeRun();
+    dock.sync(hasRun, name());
+    if (!toolbar || !binding) { entry.remove(); return; }
     if (entry.parentNode !== toolbar) toolbar.prepend(entry);
     if (handoff && (handoff.expires < Date.now() || binding.session && handoff.key !== binding.key)) handoff = undefined;
     if (handoff && handoff.key === binding.key && !dialog.open) {
@@ -764,14 +965,22 @@ export function mountParallel(window, app, { scope, language, context, request, 
     entry.setAttribute('aria-label', label);
     const value = compactMode ? isChild() ? t('返回', 'Back') : '×' + (job?.candidates.length ?? 2) : label;
     if (caption.textContent !== value) caption.textContent = value;
-    if (job && card.parentNode !== composer) composer.prepend(card);
+    if (hasRun && dock.available) {
+      entry.removeAttribute('aria-haspopup');
+      entry.setAttribute('aria-controls', dock.pane.id);
+      if (autoOpen && !dock.active) openRun(true);
+    } else {
+      entry.setAttribute('aria-haspopup', 'dialog');
+      entry.setAttribute('aria-controls', dialog.id);
+    }
+    entry.setAttribute('aria-expanded', String(dock.active || dialog.open));
     if (last !== language()) { last = language(); if (job) refresh(); }
   }
   scope.listen(dialog, 'keydown', e => e.stopPropagation());
   scope.listen(dialog, 'close', () => {
     if (dialog.open) return;
     historyTicket = undefined;
-    entry.setAttribute('aria-expanded', 'false');
+    entry.setAttribute('aria-expanded', String(dock.active));
     page = undefined;
     clear();
   });
@@ -783,8 +992,9 @@ export function mountParallel(window, app, { scope, language, context, request, 
   }
   scope.interval(window, () => { if (job?.active || lost) return sync(); }, 2000);
   scope.own(() => {
-    clear(); entry.remove(); card.remove();
-    for (const row of hidden) row.removeAttribute('data-xtools-parallel-copy');
+    closeRun();
+    clear();
+    entry.remove();
   });
   return { paint, open: show, openHistory };
 }

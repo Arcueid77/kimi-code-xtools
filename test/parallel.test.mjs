@@ -74,7 +74,12 @@ async function fixture(t, settings = {}) {
           settings.onWaiting?.();
           await delay(10000, undefined, { signal });
         }
-        await delay(15);
+        if (settings.expectOverlap && sends.length === 1) {
+          // The second workspace can take longer than a 15 ms mock response
+          // to prepare. Keep the first request in flight until it starts.
+          const deadline = Date.now() + 3000;
+          while (sends.length === 1 && Date.now() < deadline) await delay(10, undefined, { signal });
+        } else await delay(15);
         if (label !== 'Review' && settings.implement) {
           try { await settings.implement(row, prompt); }
           catch (error) { implementationError = error; throw error; }
@@ -363,7 +368,7 @@ test('long diffs receive independent section reviews before selection, within th
 });
 
 test('same task, physical copies, anonymous review, real node tests and a separate final validation before explicit apply', async t => {
-  const f = await fixture(t, { validate: validateCode, lost: 'A' });
+  const f = await fixture(t, { validate: validateCode, lost: 'A', expectOverlap: true });
   await Promise.all([f.start(), f.start()]);
   const job = await f.wait();
   assert.equal(job.phase, 'ready', JSON.stringify(job));
@@ -507,6 +512,93 @@ test('existing uncertain reports reconcile without new prompts and complete stat
   assert.equal(await read(f.root, 'report.md'), 'initial');
 });
 
+test('a timed-out synthesis can reuse the four section reviews and start once from B after reload', async t => {
+  let deadline;
+  const settings = { wait: 'Final', timeout() { deadline = new AbortController(); return deadline.signal; },
+    onWaiting: () => deadline.abort(), validate: validateCode,
+    setup: root => writeFile(join(root, 'report.md'), 'initial'),
+    async implement({ root, label }) {
+      if (label === 'Final') assert.match(await read(root, 'report.md'), /^Report B/);
+      await writeFile(join(root, 'report.md'), label === 'Final' ? 'Combined' :
+        label === 'B' ? 'Report B with examples and results.\n'.repeat(5894) : 'Report A with examples and results.\n'.repeat(2374));
+    } };
+  const f = await fixture(t, settings);
+  await f.start(automatic);
+  const failed = await f.wait();
+  checkPhase(failed, 'failed');
+  assert.equal(failed.final.error, 'timeout');
+  assert.deepEqual(f.stopped, ['Final']);
+  assert.equal(failed.used, 8);
+  assert.equal(failed.calls, 12);
+  assert.equal(failed.verdict.winner, 'A');
+  assert.equal(failed.sections.length, 4);
+  await f.restart();
+  const saved = await f.wait();
+  assert.equal(saved.canSynthesize, true);
+  assert.equal(saved.minSynthesisCalls, 2);
+  settings.wait = null;
+  const resume = overrides => f.request('synthesize', { id: saved.candidates[1].id, epoch: saved.epoch,
+    confirm: true, guidance: 'Keep both data tables.', minutes: 45, calls: 12, ...overrides });
+  await assert.rejects(resume({ confirm: false }), /stale/);
+  await assert.rejects(resume({ id: saved.final.id }), /verdict/);
+  await assert.rejects(resume({ minutes: 121 }), /invalid/);
+  await assert.rejects(resume({ calls: 17 }), /budget/);
+  await assert.rejects(resume({ guidance: 'Bearer abcdef1234567890' }), /sensitive/);
+  assert.equal(f.sends.length, 8);
+  const attempts = await Promise.allSettled([resume(), resume()]);
+  assert.deepEqual(attempts.map(a => a.status), ['fulfilled', 'rejected']);
+  const ready = await f.wait();
+  checkPhase(ready, 'ready');
+  assert.equal(ready.minutes, 45);
+  assert.equal(ready.selected, 'B');
+  assert.equal(ready.judge.id, saved.judge.id);
+  assert.deepEqual(ready.sections, saved.sections);
+  assert.deepEqual(ready.candidates, saved.candidates);
+  assert.equal(ready.history.at(-1).id, saved.final.id);
+  assert.notEqual(ready.final.root, saved.final.root);
+  assert.equal(ready.finalCheck.state, 'passed');
+  assert.deepEqual(f.sends.slice(8).map(s => s.row.label), ['Final', 'Review']);
+  assert.match(f.sends[8].prompt, /Keep both data tables/);
+  assert.match(f.sends[8].prompt, /"selectedBase":"B"/);
+  await assert.rejects(resume(), /stale/);
+  assert.equal(await read(f.root, 'report.md'), 'initial');
+});
+
+test('resynthesis reserves the final static review before making a paid request', async t => {
+  const f = await fixture(t, { validate: validateCode });
+  await f.start({ test: 'static', merge: 'manual', calls: 4 });
+  const saved = await f.wait();
+  checkPhase(saved, 'choose');
+  assert.equal(saved.calls - saved.used, 1);
+  assert.equal(saved.minSynthesisCalls, 2);
+  await assert.rejects(f.act('synthesize', saved, saved.candidates[0]), /budget/);
+  assert.equal(f.sends.length, 3);
+  await f.request('synthesize', { id: saved.candidates[0].id, epoch: saved.epoch, confirm: true, calls: 5 });
+  checkPhase(await f.wait(), 'ready');
+  assert.deepEqual(f.sends.slice(3).map(s => s.row.label), ['Final', 'Review']);
+});
+
+test('direct adoption after timeout works even with no paid calls left, unknown receipts block new synthesis', async t => {
+  let timer;
+  const f = await fixture(t, { wait: 'Final', timeout() { timer = new AbortController(); return timer.signal; },
+    onWaiting: () => timer.abort() });
+  await f.start({ calls: 4 });
+  const stopped = await f.wait();
+  assert.equal(stopped.error, 'timeout');
+  await assert.rejects(f.act('synthesize', stopped, stopped.candidates[1]), /budget/);
+  await f.act('choose', stopped, stopped.candidates[1]);
+  const ready = await f.wait();
+  checkPhase(ready, 'ready');
+  assert.match(ready.final.diff, /\/\/ B/);
+  assert.equal(f.sends.length, 4);
+  const other = await fixture(t, { lost: 'Final', hidden: 'Final' });
+  await other.start();
+  const unknown = await other.wait();
+  assert.equal(unknown.canSynthesize, false);
+  await assert.rejects(other.act('synthesize', unknown, unknown.candidates[0]), /unknown/);
+  assert.equal(other.sends.length, 4);
+});
+
 test('a run with an empty parent is discoverable by account and space after reload without submitting', async t => {
   const settings = { lost: 'B', hidden: 'B' };
   const f = await fixture(t, settings);
@@ -521,6 +613,11 @@ test('a run with an empty parent is discoverable by account and space after relo
   assert.equal(runs[0].parent, 'session_parent');
   assert.equal(runs[0].error, 'unknown');
   assert.ok(!('config' in runs[0] || 'candidates' in runs[0]));
+  assert.equal(runs[0].workspace, 'repo');
+  assert.equal(runs[0].count, 2);
+  assert.deepEqual(runs[0].children.map(c => c.session), original.candidates.map(c => c.session));
+  assert.ok(runs[0].children.every(c => c.copy && !('root' in c || 'answer' in c || 'diff' in c)));
+  assert.deepEqual((await f.request('status')).sidebar, runs[0]);
   settings.space = 'other';
   await assert.rejects(recent(), /account/);
   assert.deepEqual((await recent('other')).runs, []);

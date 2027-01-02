@@ -1,0 +1,46 @@
+name: Warm the pinned Desktop installer cache
+
+# Recovery for regional CDN outages. This workflow only downloads official
+# packages. It cannot publish releases or provide compatibility test results.
+on:
+  workflow_dispatch:
+    inputs:
+      edge:
+        description: 'Optional public IPv4 from a working cdn.kimi.com DNS answer'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  installer-cache:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - id: pins
+        run: echo "id=$(git rev-parse HEAD:scripts/desktop-builds.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: .xtools-installers
+          key: desktop-installers-v2-${{ steps.pins.outputs.id }}
+          restore-keys: desktop-prefetch-v2-${{ steps.pins.outputs.id }}-
+          enableCrossOsArchive: true
+      - run: npm ci --ignore-scripts
+      - name: Check every installer against its pinned SHA-512
+        run: node scripts/compatibility-check.mjs --prefetch
+        env:
+          XTOOLS_INSTALLER_CACHE: .xtools-installers
+          XTOOLS_CDN_EDGE: ${{ inputs.edge }}
+      - uses: actions/cache/save@v4
+        with:
+          path: .xtools-installers
+          key: desktop-prefetch-v2-${{ steps.pins.outputs.id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true

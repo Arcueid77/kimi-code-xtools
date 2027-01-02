@@ -46,6 +46,12 @@ npm test -- --test-concurrency=1
 
 每小时监测按分支分别拉取官方清单，使用独立的缓存和报告。未知正式版继续触发审核错误。新 Canary 只在对应任务预警。已审核构建的资源或接口回归会阻止所属分支发版。
 
+### 官方安装包下载中断
+
+如果 Windows 检查反复在下载同一份安装包时中断，可从 `main` 手动运行 [Warm the pinned Desktop installer cache](../.github/workflows/prefetch-desktop.yml)。默认使用执行机的 DNS。遇到区域性 CDN 故障时，`edge` 可填另一处刚刚验证能下载该版本的 `cdn.kimi.com` 官方公共 IPv4 解析结果，仅本次取包使用。域名、HTTPS 证书和 SHA-512 校验不变。
+
+完成后在原提交上重跑失败的 Windows 检查。缓存只保存安装包，Windows 每次都会核对大小、摘要，提取前端并运行浏览器检查。手动缓存任务不能代替发布检查。
+
 ## 发布前后
 
 1. 在来源分支更新 `package.json` 和 `package-lock.json` 版本，核对变更记录，并按 [发布说明指南](../.github/RELEASE_NOTES.md) 写入 `docs/releases/<标签>.md`。先推送分支并核对 CI。普通推送不创建 Release。

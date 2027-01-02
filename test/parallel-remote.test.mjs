@@ -165,6 +165,12 @@ test('RC on Windows uses only the selected device, independent directories and o
   assert.match(job.final.diff, /\+A/);
   assert.deepEqual(remoteIdOrigin(job.final.session), { host, id: 'session_A' });
   assert.equal(job.workspace, remoteId(host, 'ws'));
+  const { sidebar } = await f.request('status');
+  assert.equal(sidebar.workspace, job.workspace);
+  assert.equal(sidebar.parent, binding(host).parent);
+  assert.equal(sidebar.children.length, 3);
+  assert.deepEqual(sidebar.children.map(c => remoteIdOrigin(c.session)?.host), [host, host, host]);
+  assert.equal(new Set(sidebar.children.map(c => c.session)).size, 3);
   await f.reload();
   assert.equal((await f.result()).final.digest, job.final.digest);
   const legacy = binding(host).parent.replace('xrc_', 'xrc.');
@@ -179,6 +185,34 @@ test('RC on Windows uses only the selected device, independent directories and o
   f.state.source = 'new baseline';
   await assert.rejects(f.request('handoff', confirm), /baseline/);
   assert.equal(f.prompts.length, 3);
+});
+
+test('resynthesis stays on the selected RC host, verifies both candidates and only dispatches Final', async t => {
+  for (const tamper of [false, true]) {
+    const f = await fixture(t);
+    await f.start({ merge: 'manual', test: 'node' });
+    const job = await f.result();
+    assert.equal(job.phase, 'choose');
+    assert.equal(job.canSynthesize, true);
+    await f.reload();
+    const args = { epoch: job.epoch, confirm: true, id: job.candidates[1].id };
+    await assert.rejects(f.request('synthesize', { ...args, host: other }), /account/);
+    if (tamper) f.state.changed = 'tampered';
+    await f.request('synthesize', args);
+    const next = await f.result();
+    if (tamper) {
+      assert.equal(next.error, 'conflict');
+      assert.equal(f.prompts.length, 3);
+    } else {
+      assert.equal(next.phase, 'ready');
+      assert.equal(next.selected, 'B');
+      assert.equal(next.judge.id, job.judge.id);
+      assert.equal(f.prompts.length, 4);
+      assert.deepEqual(remoteIdOrigin(next.final.session), { host, id: 'session_Final' });
+      assert.match(f.prompts.at(-1).content[0].text, /"selectedBase":"B"/);
+      await assert.rejects(f.request('apply', { epoch: next.epoch, confirm: true, digest: next.final.digest }), /remote-write/);
+    }
+  }
 });
 
 test('RC on Linux uses native worktrees for a clean Git branch and checks test output for the synthesis too', async t => {

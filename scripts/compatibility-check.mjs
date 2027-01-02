@@ -4,6 +4,9 @@ import { createHash } from 'node:crypto';
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { get } from 'node:https';
+import { isIPv4 } from 'node:net';
+import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { canaryBuild, desktopPolicy, desktopSupport, isDesktopCanary } from '../src/compatibility.mjs';
 import { promptRoute } from './remote-bridge.mjs';
@@ -164,35 +167,140 @@ export async function inspectInstaller(bytes, file, browser = false) {
 
 async function installerBytes(path, size) {
   return process.env.XTOOLS_DESKTOP_FIXTURES ? readFile(join(process.env.XTOOLS_DESKTOP_FIXTURES, path.split('/').pop())) :
-    download(path, size);
+    downloadInstaller(path, size);
+}
+
+export async function pinnedInstaller(path, record, cache, load = installerBytes) {
+  if (!cache) return load(path, record.size);
+  const target = join(cache, path.split('/').pop());
+  const bytes = await readFile(target).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (bytes?.length === record.size && sha(bytes) === record.digest) return bytes;
+  const downloaded = await load(path, record.size);
+  if (downloaded.length !== record.size || sha(downloaded) !== record.digest) {
+    throw new Error('Official installer integrity mismatch');
+  }
+  await mkdir(cache, { recursive: true });
+  await writeFile(target, downloaded);
+  return downloaded;
+}
+
+function installerPath(version) {
+  const file = `KimiCode${version.includes('canary') ? 'Canary' : ''}-${version}-win-x64.exe`;
+  return `binaries/${version}/${file}`;
+}
+
+// A maintainer can supply a different public DNS answer for one cache job.
+// Keep the HTTPS authority, certificate check and installer digest fixed.
+export function desktopEdge(edge) {
+  const [a, b, c] = edge.split('.').map(Number);
+  if (!isIPv4(edge) || a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b < 32) || (a === 192 && [0, 88, 168].includes(b)) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113)) throw new Error('Expected public CDN IPv4');
+  return (url, { headers, signal }) => new Promise((resolve, reject) => {
+    assert.equal(new URL(url).origin, new URL(cdn).origin);
+    get(url, {
+      headers, signal, family: 4, agent: false,
+      lookup: (_host, _options, done) => done(null, edge, 4),
+    }, res => resolve({
+      ok: res.statusCode === 200 || res.statusCode === 206,
+      status: res.statusCode, headers: new Headers(res.headers), body: Readable.toWeb(res),
+    })).on('error', reject);
+  });
+}
+
+async function prefetchInstallers(rows) {
+  const cache = process.env.XTOOLS_INSTALLER_CACHE;
+  assert.ok(cache, 'Expected a CI installer cache directory');
+  const edge = process.env.XTOOLS_CDN_EDGE;
+  const fetcher = edge ? desktopEdge(edge) : fetch;
+  for (const row of rows) {
+    await pinnedInstaller(installerPath(row.version), row, cache, (path, size) => downloadInstaller(path, size, fetcher));
+    console.log('Cached verified installer', row.version);
+  }
 }
 
 async function verifyInstallers(rows) {
   for (const record of rows) {
     const { version, size, digest, ...expected } = record;
-    const canary = version.includes('canary');
-    const file = `KimiCode${canary ? 'Canary' : ''}-${version}-win-x64.exe`;
-    const relative = `binaries/${version}/${file}`;
-    const input = await installerBytes(relative, size);
+    const relative = installerPath(version);
+    const input = await pinnedInstaller(relative, record, process.env.XTOOLS_INSTALLER_CACHE);
     const observed = await inspectInstaller(input, record, true);
     assert.deepEqual(observed, { version, ...expected });
     await summary(`✓ ${version} · official package, feature probes, native stores, drop, undo, reconnect, bilingual selection and remount`);
   }
 }
 
-async function download(path, max) {
+async function readDownload(response, max) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('Desktop CDN ' + response.status);
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > max) throw new Error('Desktop CDN response exceeded size limit');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+// Some CDN edges stall repeatedly on the same full installer. Only request
+// ranges for pinned-size binaries. inspectInstaller still checks the whole SHA-512.
+export async function downloadInstaller(path, size, fetcher = fetch) {
+  assert.ok(Number.isSafeInteger(size) && size > 0 && size <= 500_000_000, 'Invalid Desktop installer size');
+  try {
+    const response = await fetcher(cdn + path, { redirect: 'error', signal: AbortSignal.timeout(45_000) });
+    const bytes = await readDownload(response, size);
+    if (bytes.length !== size) throw new Error('Truncated Desktop installer');
+    return bytes;
+  } catch (error) {
+    console.warn(`Desktop CDN ${path}: ${error.message}. Retrying in ranges.`);
+  }
+  const block = 8 * 1024 * 1024;
+  const bytes = Buffer.alloc(size);
+  async function part(start, end) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const suffix = attempt === 1 ? '' : '?part=' + start + '&attempt=' + attempt;
+        const response = await fetcher(cdn + path + suffix, {
+          headers: { Range: `bytes=${start}-${end}` }, redirect: 'error', signal: AbortSignal.timeout(25_000),
+        });
+        if (response.status !== 206 || response.headers.get('content-range') !== `bytes ${start}-${end}/${size}`) {
+          await response.body?.cancel();
+          throw new Error('Invalid Desktop CDN range response ' + response.status);
+        }
+        const data = await readDownload(response, end - start + 1);
+        if (data.length !== end - start + 1) throw new Error('Truncated Desktop CDN range');
+        data.copy(bytes, start);
+        return;
+      } catch (error) {
+        // Retry a stalled block in smaller pieces, without multiplying concurrency.
+        const piece = 1024 * 1024;
+        if (end - start + 1 > piece) {
+          for (let at = start; at <= end; at += piece) await part(at, Math.min(at + piece - 1, end));
+          return;
+        }
+        if (attempt >= 3) throw new Error(`Desktop CDN ${path} bytes ${start}-${end}: ${error.message}`, { cause: error });
+      }
+    }
+  }
+  for (let start = 0; start < size; start += 3 * block) {
+    await Promise.all([start, start + block, start + 2 * block].filter(at => at < size)
+      .map(at => part(at, Math.min(at + block, size) - 1)));
+  }
+  return bytes;
+}
+
+async function downloadFeed(name) {
   for (let attempt = 1; ; attempt++) {
     try {
-      const response = await fetch(cdn + path, { redirect: 'error', signal: AbortSignal.timeout(max > 65536 ? 240_000 : 20_000) });
-      if (!response.ok) throw new Error('Desktop CDN ' + response.status);
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of response.body) {
-        size += chunk.length;
-        if (size > max) throw new Error('Desktop CDN response exceeded size limit');
-        chunks.push(chunk);
-      }
-      return Buffer.concat(chunks);
+      const response = await fetch(cdn + name + '.yml', { redirect: 'error', signal: AbortSignal.timeout(20_000) });
+      return await readDownload(response, 65536);
     } catch (error) { if (attempt >= 3) throw error; }
   }
 }
@@ -220,7 +328,7 @@ async function monitor(rows) {
   await mkdir(cache, { recursive: true });
   const names = monitorFeeds(canaryBuild);
   const feeds = await Promise.allSettled(names.map(async name =>
-    parseFeed(name, (await download(name + '.yml', 65536)).toString('utf8'))));
+    parseFeed(name, (await downloadFeed(name)).toString('utf8'))));
   const report = [];
   let failed = false;
   const signature = createHash('sha256');
@@ -291,6 +399,7 @@ async function main(action) {
   if (action === '--inspect') return summary(JSON.stringify(inspectResources(process.argv[3])));
   const pinned = verifyMatrix(rows);
   const content = generate(rows);
+  if (action === '--prefetch') return prefetchInstallers(pinned);
   if (action === '--verify') await verifyInstallers(pinned);
   else if (action === '--write') await writeFile(matrix, content);
   else if (action === '--check') assert.equal((await readFile(matrix, 'utf8')).replaceAll('\r\n', '\n'), content, 'Regenerate docs/compatibility.md');
