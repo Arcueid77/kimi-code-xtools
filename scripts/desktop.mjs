@@ -33,7 +33,8 @@ const files = ['xtools.mjs', 'workspace.mjs', 'tps.mjs', 'tps-strip.mjs', 'style
   'project-files.mjs', 'project-file-panel.mjs', 'project-references.mjs',
   'file-references.mjs', 'preview-tools.mjs', 'history-images.mjs', 'sidebar-tools.mjs', 'request-metrics.mjs', 'runtime-bootstrap.mjs',
   'diagnostic-insights.mjs', 'editor-flow.mjs', 'local-search.mjs', 'appearance.mjs', 'workflow-page.mjs',
-  'advisor.mjs', 'advisor-kap.mjs', 'advisor-engine.mjs', 'advisor-sessions.mjs', 'advisor-instructions.mjs', 'advisor-panel.mjs', 'parallel-panel.mjs',
+  'advisor.mjs', 'advisor-kap.mjs', 'advisor-engine.mjs', 'advisor-sessions.mjs', 'advisor-instructions.mjs', 'advisor-panel.mjs',
+  'parallel-panel.mjs', 'parallel-sidebar.mjs', 'parallel-file-picker.mjs',
   'advisor-ui.mjs', 'advisor-settings.mjs', 'advisor-sidebar.mjs', 'advisor-records.mjs',
   'secret-redaction.mjs', 'cli-sources.mjs', 'prompt-snippets.mjs', 'config-repair.mjs', 'compatibility.mjs'];
 const cacheScripts = ['desktop.mjs', 'desktop-bridge-install.mjs', 'terminal-entry.mjs', 'repair-notice.mjs',

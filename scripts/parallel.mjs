@@ -5,7 +5,7 @@ import { readJson, writeJson } from './update-state.mjs';
 import { isSafeMode } from './feature-settings.mjs';
 import { applyFinal, check, checkedRoot, cleanCopy, disjoint, hash, same } from './parallel-files.mjs';
 import { connectDesktop, localId } from './parallel-kap.mjs';
-import { configuration } from './parallel-review.mjs';
+import { configuration, mergeGuidance } from './parallel-review.mjs';
 import { projectKind } from './parallel-source.mjs';
 import { discoverValidation, selectedChecks } from './parallel-validation.mjs';
 import { attempt, available, participants, reviewBatches, runner, usage } from './parallel-runner.mjs';
@@ -19,6 +19,48 @@ const remembered = config => ({
   test: config.test, command: config.command, script: config.script, cwd: config.cwd,
   concurrency: config.concurrency, minutes: config.minutes, calls: config.calls, tokens: config.tokens,
 });
+
+// Keep the sidebar independent of the full status payload (patches, replies,
+// commands and absolute paths). Only emit session IDs in their owning scope.
+function sidebarRun(job, active) {
+  const scoped = id => job.host ? remoteId(job.host, id) : id;
+  const seen = new Set();
+  const children = [...participants(job), ...(job.previous ?? [])].filter(row => {
+    // Adopting a remote winner can reuse its session for the final result.
+    if (!row.session) return true;
+    if (seen.has(row.session)) return false;
+    seen.add(row.session);
+    return true;
+  }).map(row => ({
+    id: row.id, label: row.label, state: row.state, model: row.model?.split('/').pop(),
+    session: localId(row.session) && row.session !== job.parent ? scoped(row.session) : undefined,
+    copy: !row.native && Boolean(row.root) && uuid(row.id),
+    previous: job.previous?.includes(row) || undefined,
+  }));
+  return {
+    id: job.id, parent: scoped(job.parent), workspace: scoped(job.workspace), host: job.host,
+    created: job.created, active, phase: !active && moving.includes(job.phase) ? 'interrupted' : job.phase,
+    error: job.error, used: job.used, task: redactSecrets(job.config.task).slice(0, 160),
+    count: job.candidates.length, children,
+  };
+}
+
+// A new synthesis is a billable action. It may reuse a completed verdict,
+// never a partial review, a stale receipt or an in-progress attempt.
+function canSynthesize(job) {
+  const rows = job.candidates.filter(available);
+  return ['failed', 'choose', 'ready'].includes(job.phase) && job.judge?.state === 'passed' &&
+    rows.length > 1 && rows.some(r => r.label === job.verdict?.winner) &&
+    !participants(job).some(r => r.state === 'unknown');
+}
+
+// With no executable checks, integrate() must also request an independent
+// final review. Additional sections depend on the as-yet unknown final diff.
+function minSynthesisCalls(job) {
+  return job.config.test === 'diff' || job.config.test === 'static' ||
+    (Array.isArray(job.plan) && !job.plan.length) ? 2 : 1;
+}
+
 function present(job, active) {
   if (!job) return null;
   const phase = !active && moving.includes(job.phase) ? 'interrupted' : job.phase;
@@ -38,6 +80,7 @@ function present(job, active) {
     ...(!active && phase === 'failed' && !job.used && { retryOptions: {
       ...remembered(job.config), context: job.config.context, paths: job.config.paths.join('\n'),
     } }),
+    canSynthesize: !active && canSynthesize(job), minSynthesisCalls: minSynthesisCalls(job), minutes: job.config.minutes,
     calls: job.config.calls, used: job.used, tokens: job.config.tokens, total: usage(job),
     candidates: job.candidates.map(show), judge: show(job.judge), final: show(job.final),
     selected: job.selected, verdict: job.verdict, cleaned: job.cleaned, history: job.previous.map(show),
@@ -84,9 +127,7 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
       const parent = job.host ? remoteId(job.host, job.parent) : job.parent;
       const scope = JSON.stringify([account, space, job.host, parent]);
       if (hash(JSON.stringify([scope, job.parent])) !== key) continue;
-      const phase = active?.job !== job && moving.includes(job.phase) ? 'interrupted' : job.phase;
-      runs.push({ id: job.id, parent, host: job.host, created: job.created, phase, error: job.error, used: job.used,
-        task: redactSecrets(job.config.task).slice(0, 160) });
+      runs.push(sidebarRun(job, active?.job === job));
     }
     check(await allowed(), 'disabled');
     return { runs: runs.sort((a, b) => b.created - a.created) };
@@ -135,7 +176,8 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
     const key = hash(JSON.stringify([partition, parent]));
     let job = await read(key);
     check(!job || job.host === host && job.parent === parent, 'session');
-    const result = () => ({ job: present(job, !!active && active.job === job) });
+    const result = () => ({ job: present(job, !!active && active.job === job),
+      ...(job && { sidebar: sidebarRun(job, active?.job === job) }) });
     if (action === 'status') return result();
     if (action === 'cancel' || action === 'finish') {
       check(active && active.job === job && job.id === run && job.phase === 'implementing', 'stale');
@@ -267,11 +309,28 @@ export function createParallel(base, { enabled, connect = connectDesktop, connec
       job.config.merge = 'manual';
       return begin('integrating', engine => engine.integrate(row.label));
     }
-    if (action === 'review' && passed.length && input.calls != null) {
+    if (['review', 'synthesize'].includes(action) && passed.length && input.calls != null) {
       check(Number.isSafeInteger(input.calls) && input.calls >= job.config.calls && input.calls <= 16, 'budget');
       job.config.calls = input.calls;
     }
     check(job.used < job.config.calls, 'budget');
+    if (action === 'synthesize') {
+      check(canSynthesize(job) && passed.includes(row), 'verdict');
+      check(job.used + minSynthesisCalls(job) <= job.config.calls, 'budget');
+      const guidance = mergeGuidance(input.guidance);
+      if (input.minutes != null) {
+        check(Number.isSafeInteger(input.minutes) && input.minutes >= 1 && input.minutes <= 120, 'invalid');
+        job.config.minutes = input.minutes;
+      }
+      job.config.merge = 'auto';
+      return begin('integrating', async engine => {
+        if (host) for (const candidate of passed) {
+          await engine.guard();
+          await kap.remote.confirm(job, candidate);
+        }
+        await engine.integrate(row.label, guidance);
+      });
+    }
     if (action === 'retry') {
       check(row && job.baseline && ['failed', 'stopped'].includes(row.state), 'stale');
       job.previous.push(row);

@@ -615,25 +615,241 @@ async function exercise(manifest, boot) {
       for (const id in defaults.features) defaults.features[id] = id === 'chat.parallel' ? 'on' : 'off';
       const resumed = createFeatureRuntime(background, app, { ...boot, nativeUi: manifest }, defaults);
       await resumed.nativeUi.load();
-      let evidence, requests = 0;
+      let evidence, reads = 0, requests = 0;
       resumed.control.requestIdentity = async () => ({ account: 'account' });
       resumed.control.settings = async () => ({ settings: defaults });
       resumed.control.report = async data => { evidence = data.features['chat.parallel'].evidence; };
-      resumed.control.parallel = async () => { requests++; };
+      resumed.control.parallel = async ({ action }) => {
+        if (action === 'recent') { reads++; return { runs: [] }; }
+        requests++;
+      };
       resumed.start();
       await tick();
-      if (evidence !== 'parallel-trigger-visible' || !composer.querySelector('.xtools-parallel-trigger') || requests) {
+      if (evidence !== 'parallel-trigger-visible' || !composer.querySelector('.xtools-parallel-trigger') || requests || reads > 1) {
         throw new Error('Parallel unavailable after background reload: ' + evidence);
       }
       await resumed.close();
       if (app.querySelector('.xtools-parallel-trigger')) throw new Error('Residual Parallel entry');
       const { mountParallel } = await import('/src/parallel-panel.mjs');
+      // 1.9 projects omit kind in the Vue projection. An empty parent is
+      // missing from has_prompt lists while old candidate sessions are not.
+      {
+        const runScope = createScope();
+        const runId = crypto.randomUUID(), copyId = crypto.randomUUID();
+        const parent = 'session_origin', child = 'session_child';
+        const run = { id: runId, parent, workspace: 'home', task: 'Review rendering performance in the project',
+          created: 200, count: 2, phase: 'failed', error: 'unknown', children: [
+            { id: copyId, label: 'A', model: 'model-with-long-name-for-small-panels', session: child, copy: true, state: 'unknown' },
+            { id: crypto.randomUUID(), label: 'B', model: 'model', state: 'passed' },
+          ] };
+        const main = { id: 'home', kind: 'implicit', name: 'No project', root: '/home/demo' };
+        const scratch = { id: 'copy', kind: 'implicit', name: copyId, sessionCount: 1,
+          root: '/home/.kimi-xtools-parallel/' + runId + '/' + copyId };
+        const entry = { id: child, title: 'Parallel · A · ' + runId.slice(0, 8), workspaceId: scratch.id };
+        const workspaces = [main, scratch];
+        const ordered = workspaces.map(({ kind, ...w }) => ({ ...w, shortPath: w.root }));
+        const option = document.createElement('button');
+        option.className = 'ws-row';
+        option.dataset.xtoolsWorkspace = scratch.id;
+        app.querySelector('.ws-list').append(option);
+        const group = {
+          __name: 'WorkspaceGroup', props: ['group', 'visibleLimit'], emits: ['expand'],
+          render() {
+            return h('div', { class: 'group' }, [
+              h('div', { class: 'gh' }, this.group.workspace.name),
+              h('div', { class: 'group-sessions' }, [...this.group.sessions.slice(0, this.group.limit).map(s =>
+                h('div', { key: s.id, 'data-session-id': s.id, class: s.id === active ? 'se on' : 'se' }, [h('div', { class: 'row-main' }, [
+                  h('span', { class: 'lead' }), h('div', { class: 'left' }, [h('span', { class: 't' }, s.title)]),
+                ])])), this.group.hasMore && h('div', { class: 'show-more-row' }, 'More')]),
+            ]);
+          },
+        };
+        const tree = createApp({
+          data: () => ({ replace: 0, withParent: false, title: 'Parallel', limit: 5, olderAt: 100, paged: false, more: true }),
+          render() {
+            const rows = [{ id: 'new', title: 'New', updatedAt: 300 },
+              ...(this.withParent ? [{ id: parent, title: this.title, updatedAt: run.created }] : []),
+              { id: 'old', title: 'Old', updatedAt: this.olderAt }];
+            return ordered.map(workspace => h('div', { key: workspace.id + this.replace, 'data-ws-id': workspace.id }, [
+              h(group, { visibleLimit: id => this.paged && id === main.id && this.limit > 2 ? this.limit : undefined,
+                onExpand: () => { this.limit += 2; },
+                group: { workspace, limit: this.limit, initialCount: this.paged ? 2 : 5, hasMore: workspace.id !== 'copy' && this.more && this.paged,
+                  sessions: workspace.id === 'copy' ? [entry] :
+                rows.sort((a, b) => b.updatedAt - a.updatedAt) } }),
+            ]));
+          },
+        });
+        let account = 'fixture', active = child, loads = 0, writes = 0, sortable = false;
+        const model = tree.mount(list);
+        const old = app._vnode;
+        app._vnode = list._vnode;
+        const orderInList = () => [...list.querySelectorAll('[data-ws-id="home"] [data-session-id]')].map(n => n.dataset.sessionId).join(',');
+        const panel = mountParallel(window, app, {
+          scope: runScope, language: () => document.documentElement.lang,
+          historyContext: () => ({ profile: account, hosts: [] }),
+          sidebarContext: () => ({ workspaces, ordered, sessions: [entry], active, sortable }),
+          context: () => ({ key: account + active, session: active, defaults: account }),
+          changed: () => panel.paint(),
+          request: async ({ action, profile }) => {
+            if (action === 'recent') { loads++; return { runs: profile === 'fixture' ? [run] : [] }; }
+            if (action !== 'status') writes++;
+            return { job: null };
+          },
+        });
+        panel.paint();
+        await tick();
+        for (const [locale, theme, width] of [['zh', 'dark', 264], ['en', 'light', 170]]) {
+          document.documentElement.lang = locale;
+          document.documentElement.dataset.colorScheme = theme;
+          list.style.width = width + 'px';
+          model.replace++;
+          await tick();
+          panel.paint();
+          panel.paint();
+          const task = list.querySelector('.xtools-run-main');
+          if (orderInList() !== 'new,' + parent + ',old' || list.querySelectorAll('.xtools-run-icon').length !== 1 ||
+              list.querySelectorAll('.xtools-run-main').length !== 1 || task.scrollWidth > task.clientWidth + 1 ||
+              !task.textContent.includes(run.task) || !task.hasAttribute('aria-current') ||
+              app.querySelector('.xtools-run-child, .xtools-run-history, .xtools-run-badge, .xtools-run-toggle') ||
+              !list.querySelector('[data-ws-id="copy"][data-xtools-parallel-copy]') ||
+              !option.hasAttribute('data-xtools-parallel-copy') ||
+              !composer.querySelector('.xtools-parallel-trigger').title.includes(locale === 'zh' ? '返回' : 'Back')) {
+            throw new Error('Missing parallel parent, recovery link or copy filtering');
+          }
+        }
+        model.olderAt = 400;
+        model.paged = true;
+        model.limit = 2;
+        await tick();
+        panel.paint();
+        const pageIds = () => [...list.querySelectorAll('[data-ws-id="home"] [data-session-id]')]
+          .filter(n => getComputedStyle(n).display !== 'none').map(n => n.dataset.sessionId).join(',');
+        if (pageIds() !== 'old,new' || list.querySelector('.xtools-run-more')) throw new Error('Empty parent bypassed first page');
+        model.more = false;
+        await tick();
+        panel.paint();
+        if (pageIds() !== 'old,new' || !list.querySelector('.xtools-run-more')) throw new Error('Last page lost access to parent');
+        model.limit = 4;
+        await tick();
+        panel.paint();
+        if (pageIds() !== 'old,new,' + parent || list.querySelector('.xtools-run-more')) throw new Error('Expand did not reveal parent');
+        model.limit = 2;
+        model.olderAt = 100;
+        await tick();
+        panel.paint();
+        if (pageIds() !== 'new,' + parent) throw new Error('A parent in the current page needs one regular slot');
+        model.paged = false;
+        model.limit = 5;
+        model.olderAt = 400;
+        await tick();
+        panel.paint();
+        if (pageIds() !== 'old,new,' + parent || list.querySelector('[data-xtools-page-overflow]')) {
+          throw new Error('Empty parallel parent ignored recent activity or displaced pagination');
+        }
+        model.olderAt = 100;
+        await tick();
+        const { installSessionOrder } = await import('/src/sidebar-tools.mjs');
+        const storage = new Map();
+        const orderScope = createScope();
+        const orderWindow = new EventTarget();
+        orderWindow.localStorage = { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) };
+        const sort = installSessionOrder(orderWindow, app, {
+          scope: orderScope, nativeUi: { available: false }, changed() {}, language: () => 'en',
+        });
+        sortable = true;
+        panel.paint();
+        sort();
+        if (orderInList() !== 'new,' + parent + ',old') throw new Error('Automatic order disagrees with manual ordering enabled');
+        const mainButton = list.querySelector('.xtools-run-main');
+        mainButton.focus();
+        mainButton.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, altKey: true, key: 'ArrowDown' }));
+        sort();
+        if (orderInList() !== 'new,old,' + parent || !storage.size || document.activeElement !== mainButton) {
+          throw new Error('Parallel parent keyboard ordering failed');
+        }
+        model.replace++;
+        await tick();
+        panel.paint();
+        sort();
+        if (orderInList() !== 'new,old,' + parent) throw new Error('Parallel order lost on group replacement');
+        model.paged = true;
+        model.limit = 2;
+        await tick();
+        panel.paint();
+        sort();
+        if (pageIds() !== 'new,old') throw new Error('Saved manual position bypassed native page size');
+        model.paged = false;
+        model.limit = 5;
+        active = parent;
+        model.withParent = true;
+        await tick();
+        panel.paint();
+        sort();
+        await tick();
+        panel.paint();
+        if (orderInList() !== 'new,old,' + parent || !list.querySelector('.se.on .lead > .xtools-run-icon') ||
+            list.querySelector('.xtools-run-main') || list.querySelectorAll('.xtools-run-alias').length !== 1 ||
+            list.querySelector('.xtools-run-alias')?.textContent !== run.task || loads !== 1) {
+          throw new Error('Duplicate native parallel parent or background requests');
+        }
+        await orderScope.dispose();
+        sortable = false;
+        model.title = 'My report';
+        model.replace++;
+        await tick();
+        panel.paint();
+        panel.paint();
+        if (list.querySelectorAll('.xtools-run-icon').length !== 1 || list.querySelector('.xtools-run-alias') ||
+            list.querySelector('.se.on .left .t')?.textContent !== 'My report') throw new Error('Native parallel icon depends on title alias');
+        active = 'new';
+        model.limit = 1;
+        await tick();
+        panel.paint();
+        if (orderInList() !== 'new' || list.querySelector('.xtools-run-icon')) throw new Error('Off-page parallel parent was pinned');
+        model.limit = 5;
+        model.title = 'Parallel';
+        await tick();
+        panel.paint();
+        account = 'another';
+        panel.paint();
+        if (list.querySelector('.xtools-run-icon, .xtools-run-alias, [data-xtools-parallel-copy]')) throw new Error('Parallel leaked on account switch');
+        account = 'fixture';
+        panel.paint();
+        await tick();
+        if (!list.querySelector('.xtools-run-alias')) throw new Error('Parallel not restored');
+        await runScope.dispose();
+        if (list.querySelector('.xtools-run-icon, .xtools-run-alias, .xtools-run-main, [data-xtools-parallel-copy]') ||
+            option.hasAttribute('data-xtools-parallel-copy') || writes) throw new Error('Parallel residual rows or unexpected action');
+        tree.unmount();
+        list.style.removeProperty('width');
+        option.remove();
+        app._vnode = old;
+      }
       const parallelScope = createScope();
+      const savedTree = app._vnode;
+      const preview = document.createElement('aside');
+      preview.className = 'global-preview';
+      preview.innerHTML = '<div class="pt-shell" style="display:flex;flex-direction:column;width:308px;height:510px">' +
+        '<div><button class="ptb-tab-main">File</button><span class="ptb-tail"></span></div>' +
+        '<div class="pt-body"><textarea>Draft</textarea></div></div>';
+      const previewShell = preview.firstElementChild;
+      const tabs = {
+        panelTabs: { value: [] }, activeTab: { value: undefined }, activeTabId: { value: undefined }, panelVisible: { value: false },
+        showPanel() { this.panelVisible.value = true; preview.classList.add('open'); },
+        hidePanel() { this.panelVisible.value = false; preview.classList.remove('open'); },
+      };
+      app.append(preview);
+      app._vnode = { children: [savedTree, { component: { type: { __name: 'PanelTabs' }, props: { panel: tabs },
+        subTree: { type: 'aside', el: preview } } }] };
+      const runPane = () => previewShell.querySelector(':scope > .xtools-parallel-sidebar');
+      const runToggle = () => previewShell.querySelector('.ptb-tail .xtools-parallel-toggle');
       let target = { session: 'session_fixture', key: 'account/fixture' }, job, sends = 0;
+      let directoryReads = 0;
       const current = () => document.documentElement.lang;
       const parallel = mountParallel(window, app, {
         scope: parallelScope, context: () => target, language: current, nativeUi: runtime.nativeUi,
         historyContext: () => ({ profile: 'fixture', hosts: [{ id: hostId, online: true, name: 'Office' }] }),
+        listFiles() { directoryReads++; throw new Error('Unexpected directory read'); },
         createParent() { sends++; },
         request: async ({ action, host, parent }) => {
           if (action === 'recent') return { runs: [
@@ -643,6 +859,7 @@ async function exercise(manifest, boot) {
           if (host !== target.host || parent !== target.session) throw new Error('Wrong Parallel device');
           if (action === 'status') return { job };
           if (action === 'catalog') return { idle: true, host, git: false, root: host ? '/srv/sample' : 'C:/sample',
+            workspace: host ? remoteId(host, 'sample') : 'sample',
             checks: host ? [] : [{ at: 'apps/web', id: 'test-fixture', auto: true, script: true, command: 'npm run test' }],
             models: [{ id: 'model', label: 'A', provider: 'Local' }] };
           sends++;
@@ -676,7 +893,7 @@ async function exercise(manifest, boot) {
         await parallel.open();
         await tick();
         const setup = document.querySelector('dialog.xtools-parallel[open]');
-        if (!setup?.textContent.includes(project.root) || sends) throw new Error('Parallel draft target mismatch');
+        if (!setup?.textContent.includes(project.root) || setup.getAttribute('closedby') !== 'any' || sends) throw new Error('Parallel draft target mismatch');
         setup.close();
         await tick();
       }
@@ -724,10 +941,42 @@ async function exercise(manifest, boot) {
       target = { key: 'account/next', session: 'session_next' };
       parallel.paint();
       await tick();
-      if (composer.querySelectorAll('.xtools-parallel-card').length !== 1) throw new Error('Parallel card not restored');
+      parallel.paint();
+      if (!runPane() || !tabs.panelVisible.value || !runToggle() || composer.querySelector('.xtools-parallel-card') ||
+          previewShell.querySelectorAll('.xtools-parallel-sidebar').length !== 1) throw new Error('Parallel dock not restored');
+      const { advisorSidebar } = await import('/src/advisor-sidebar.mjs');
+      const other = advisorSidebar(window, app, parallelScope, { open() {}, close() {}, schedule() {} });
+      other.sync(true, 'Advisor');
+      if (other.reveal(true) || !runPane() || !other.reveal(false) || runPane()) throw new Error('Parallel dock was not exclusive');
+      runToggle().click();
+      if (!runPane() || other.active || !tabs.panelVisible.value) throw new Error('Could not switch from Advisor to Parallel');
+      runPane().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      parallel.paint();
+      if (runPane() || tabs.panelVisible.value) throw new Error('Parallel reopened after closing');
+      tabs.showPanel();
+      tabs.activeTab.value = { type: 'file', id: 'existing' };
+      tabs.panelTabs.value = [tabs.activeTab.value];
+      tabs.activeTabId.value = 'existing';
+      target = { key: 'account/existing', session: 'session_existing' };
+      parallel.paint();
+      await tick();
+      if (runPane() || !runToggle()) throw new Error('Parallel took over existing file preview');
+      runToggle().click();
+      if (!runPane()) throw new Error('Parallel cannot open above active file preview');
+      previewShell.querySelector('.ptb-tab-main').click();
+      parallel.paint();
+      if (runPane() || !tabs.panelVisible.value || previewShell.querySelector('textarea').value !== 'Draft') {
+        throw new Error('Parallel did not restore original tab');
+      }
+      tabs.activeTab.value = { type: 'browser' };
+      parallel.paint();
+      if (runToggle() || runPane()) throw new Error('Parallel overlapped browser view');
+      tabs.activeTab.value = tabs.activeTabId.value = undefined;
+      tabs.panelTabs.value = [];
+      tabs.hidePanel();
       target = { ...target, host: 'remote' };
       parallel.paint();
-      if (app.querySelector('.xtools-parallel-card, .xtools-parallel-trigger') || sends) throw new Error('Parallel leaked across hosts');
+      if (runPane() || runToggle() || app.querySelector('.xtools-parallel-card, .xtools-parallel-trigger') || sends) throw new Error('Parallel leaked across hosts');
       const remoteJob = { ...job, host: hostId };
       for (const lang of ['zh', 'en']) {
         document.documentElement.lang = lang;
@@ -742,6 +991,48 @@ async function exercise(manifest, boot) {
             panel.querySelector('option[value="git"]') || panel.scrollWidth > panel.clientWidth + 1) {
           throw new Error('Remote Parallel project, isolation or narrow layout mismatch');
         }
+        const files = panel.querySelector('.xtools-parallel-files');
+        const mode = panel.querySelector('option[value="patch"]').parentElement;
+        const consent = panel.querySelector('.xtools-parallel-consent input');
+        const count = panel.querySelector('.xtools-parallel-sizes input[value="4"]');
+        const hint = panel.querySelector('.xtools-parallel-plan');
+        const body = panel.querySelector('.xtools-parallel-body');
+        if (mode.value !== 'auto' || !files.hidden || consent.checked ||
+            panel.querySelectorAll('.xtools-parallel-agent:not([hidden])').length !== 2 ||
+            panel.querySelector('.xtools-parallel-settings details[open]')) throw new Error('Parallel defaults not compact');
+        consent.checked = true;
+        count.checked = true;
+        count.dispatchEvent(new Event('input', { bubbles: true }));
+        if (consent.checked || panel.querySelectorAll('.xtools-parallel-agent:not([hidden])').length !== 4) {
+          throw new Error('Parallel count did not reset consent');
+        }
+        mode.value = 'patch';
+        mode.dispatchEvent(new Event('change'));
+        panel.style.maxHeight = '430px';
+        for (const width of [330, 574]) {
+          panel.style.width = width + 'px';
+          await tick();
+          if (files.hidden || !files.querySelector('button').getClientRects().length ||
+              !hint.clientHeight || hint.clientHeight + 1 < hint.scrollHeight || body.scrollWidth > body.clientWidth + 1 ||
+              body.scrollHeight <= body.clientHeight || !/未验证|unverified/.test(hint.textContent)) {
+            throw new Error('Parallel layout ' + [width, files.hidden, files.querySelector('button').hidden,
+              hint.clientHeight, hint.scrollHeight, body.scrollWidth, body.clientWidth, body.scrollHeight, body.clientHeight].join('/'));
+          }
+        }
+        panel.style.maxHeight = '';
+        panel.style.width = '330px';
+        // A synthetic click cannot request a local or remote directory listing.
+        files.querySelector('button').click();
+        consent.checked = true;
+        const input = files.querySelector('textarea');
+        input.value = 'src/a.ts';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        if (directoryReads || consent.checked || !files.textContent.includes('1 / 24')) {
+          throw new Error('Parallel file selection mismatch');
+        }
+        mode.value = 'auto';
+        mode.dispatchEvent(new Event('change'));
+        if (!files.hidden || sends) throw new Error('File scope leaked into automatic selection');
         panel.close();
         await tick();
         job = remoteJob;
@@ -763,9 +1054,13 @@ async function exercise(manifest, boot) {
           target = { session: 'session_recover', key: lang + '/' + ready };
           parallel.paint();
           await tick();
-          const card = composer.querySelector('.xtools-parallel-card');
-          if (!card?.open || !card.querySelector('.xtools-parallel-quick')?.textContent.includes(call) ||
-              card.querySelectorAll('.xtools-parallel-error').length !== Number(!ready)) {
+          previewShell.style.width = lang === 'zh' ? '315px' : '240px';
+          const dock = runPane();
+          if (!dock || !dock.querySelector('.xtools-parallel-quick')?.textContent.includes(call) ||
+              dock.querySelectorAll('.xtools-parallel-error').length !== Number(!ready) ||
+              dock.querySelectorAll('.xtools-parallel-chat').length !== 2 ||
+              [dock, dock.querySelector('.xtools-parallel-compact')].some(n => n.scrollWidth > n.clientWidth + 1) ||
+              composer.querySelector('.xtools-parallel-card')) {
             throw new Error('Missing Parallel recovery action or duplicate error');
           }
           await parallel.open();
@@ -777,9 +1072,33 @@ async function exercise(manifest, boot) {
           panel.close();
           await tick();
         }
+        job = { phase: 'failed', error: 'timeout', canSynthesize: true, merge: 'auto', minutes: 30,
+          task: 'Report', used: 8, calls: 12, total: 40, history: [], root: 'C:/sample',
+          candidates: ['A', 'B'].map(label => ({ id: label, label, model: 'test', state: 'unverified' })),
+          judge: { id: 'judge', label: 'Review', model: 'test', state: 'passed' },
+          final: { id: 'final', label: 'Final', model: 'test', state: 'failed', error: 'timeout' },
+          selected: 'A', verdict: { winner: 'A', reason: 'Score', borrow: 'Reuse B tests' } };
+        target = { session: 'session_timeout', key: lang + '/timeout' };
+        parallel.paint();
+        await tick();
+        await parallel.open();
+        await tick();
+        const merge = lang === 'zh' ? '重新综合' : 'Synthesize again';
+        const use = lang === 'zh' ? '采用 ' : 'Use ';
+        const actions = [...panel.querySelectorAll('button')].map(button => button.textContent.trim());
+        if (![merge, use + 'A', use + 'B'].every(label => actions.includes(label)) ||
+            !runPane()?.querySelector('.xtools-parallel-quick')?.textContent.includes(merge) ||
+            panel.scrollWidth > panel.clientWidth + 1 || sends) throw new Error('Missing synthesis or choice after timeout');
+        panel.close();
+        await tick();
         job = remoteJob;
       }
       await parallelScope.dispose();
+      if (runPane() || runToggle() || previewShell.hasAttribute('data-xtools-parallel') || tabs.panelVisible.value) {
+        throw new Error('Parallel left the right pane open on disposal');
+      }
+      preview.remove();
+      app._vnode = savedTree;
       if (document.querySelector('dialog.xtools-parallel') || editor.textContent !== 'Task draft') throw new Error('Parallel leaked UI or changed draft');
       editor.textContent = '';
       composer.style.removeProperty('width');

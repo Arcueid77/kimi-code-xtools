@@ -1,16 +1,22 @@
 import { lineIcon as glyph, nativeInstances } from './native-ui.mjs';
 import { ui, button } from './advisor-ui.mjs';
 
-// PanelTabs only accepts built-in tab types. Use its visibility and resize
-// controls, leaving its tab list, selection and mounted contents intact.
+// PanelTabs only accepts built-in tab types. Share one slot and preserve the
+// original native selection and visibility when switching between tools.
+const occupants = new WeakMap();
 export function advisorSidebar(window, app, scope, { open, close, schedule }) {
+  return toolSidebar(window, app, scope, { tool: 'advisor', open, close, schedule });
+}
+export function toolSidebar(window, app, scope, { tool, open, close, schedule }) {
   const doc = window.document;
-  const pane = ui(doc, 'section', '', 'xtools-prompt-dialog xtools-advisor-dialog xtools-advisor-sidebar');
-  pane.id = 'xtools-advisor-sidebar';
-  pane.setAttribute('aria-labelledby', 'xtools-advisor-title');
+  const attr = 'data-xtools-' + tool;
+  const pane = ui(doc, 'section', '', 'xtools-' + tool + '-sidebar');
+  if (tool === 'advisor') pane.classList.add('xtools-prompt-dialog', 'xtools-advisor-dialog');
+  pane.id = 'xtools-' + tool + '-sidebar';
+  pane.setAttribute('aria-labelledby', 'xtools-' + tool + '-title');
   const toggle = button(doc, '', () => selected ? close() : open());
-  toggle.className = 'xtools-icon-button xtools-advisor-toggle';
-  toggle.append(glyph(doc, 'advisor'));
+  toggle.className = 'xtools-icon-button xtools-' + tool + '-toggle';
+  toggle.append(glyph(doc, tool));
   toggle.setAttribute('aria-controls', pane.id);
   toggle.setAttribute('aria-pressed', 'false');
   let host;
@@ -40,7 +46,8 @@ export function advisorSidebar(window, app, scope, { open, close, schedule }) {
     const hide = restore && current() && selected.opened;
     selected = undefined;
     visibility.disconnect();
-    delete host.shell.dataset.xtoolsAdvisor;
+    occupants.delete(host.shell);
+    host.shell.removeAttribute(attr);
     pane.remove();
     toggle.setAttribute('aria-pressed', 'false');
     if (hide) host.panel.hidePanel();
@@ -61,15 +68,24 @@ export function advisorSidebar(window, app, scope, { open, close, schedule }) {
     if (selected) return true;
     if (!host?.shell.isConnected || host.shell.closest('[data-xtools-workspace-active]')) return false;
     const { panel, shell } = host;
-    const opened = !panel.panelVisible.value;
-    if (automatic && ((!opened && panel.panelTabs.value.length) || doc.querySelector('dialog:modal'))) return false;
-    if (opened) panel.showPanel();
+    const previous = occupants.get(shell);
+    if (panel.activeTab?.value?.type === 'browser' ||
+        (automatic && (previous || (panel.panelVisible.value && panel.panelTabs.value.length) ||
+          doc.querySelector('dialog:modal')))) return false;
+    const opened = !panel.panelVisible.value || Boolean(previous?.restoreHidden());
+    previous?.dismiss();
+    if (!panel.panelVisible.value) panel.showPanel();
     if (!panel.panelVisible.value) return false;
     selected = { id: panel.activeTabId.value, payload: panel.activeTab?.value?.payload, opened };
-    shell.dataset.xtoolsAdvisor = '';
+    occupants.set(shell, {
+      restoreHidden: () => current() && selected.opened,
+      dismiss() { release(false); close(); },
+    });
+    shell.setAttribute(attr, '');
     shell.append(pane);
     toggle.setAttribute('aria-pressed', 'true');
     visibility.observe(shell.parentElement, { attributes: true, attributeFilter: ['class', 'aria-hidden'] });
+    visibility.observe(shell, { subtree: true, attributes: true, attributeFilter: ['aria-selected'] });
     return true;
   }
   // Clicking the already active native tab need not change its selection.

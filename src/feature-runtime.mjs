@@ -34,6 +34,7 @@ import { createSessionTools } from './session-tools.mjs';
 import { createTurnBookmarks } from './bookmarks.mjs';
 import { installProjectReferences } from './project-references.mjs';
 import { installDraftFiles, draftProject } from './project-file-panel.mjs';
+import { listParallelFiles } from './parallel-file-picker.mjs';
 import { installFileReferences, suggestReferenceFiles } from './file-references.mjs';
 import { installPreviewTools } from './preview-tools.mjs';
 import { installHistoryImages, supportsHistoryImages } from './history-images.mjs';
@@ -56,8 +57,8 @@ const nativeAddProject = ':scope > .ui-menu-item[role="button"]:not(.xtools-no-p
 const localeText = '.sidebar-actions .search-input, .ws-ghost, .ws-panel > .ui-menu-item[role="button"]:not(.xtools-no-project)';
 const hostElements = [sidebarSearch, '.composer-card', '.toolbar-right', '.ctx-group', '.model-pill', projectRow, projectMenu, '.ws-ghost',
   '.session-list-panel', '.chat-scroll', '.chat-header', '[data-turn-id]', '.ws-dir', '.file-preview', '.fp-body', '.ptb-tab-main',
-  '.dv-detail-body', '.dv-lines-wrap', '.td-body', '.td-body .hl-code'].join(', ');
-const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .done-group, .gh';
+  '.pt-shell', '.ptb-tail', '.dv-detail-body', '.dv-lines-wrap', '.td-body', '.td-body .hl-code'].join(', ');
+const sidebarContent = '.sessions, [data-ws-id], [data-session-id], .show-more-row, .done-group, .gh';
 const bridgeFeatures = ['remote.core', 'remote.sessions', 'remote.attachments', 'remote.search',
   'appearance.user-css', 'appearance.user-scripts', 'attention.webhook', 'settings.webdav'];
 const languageKey = 'kimi-code-xtools.language.v1';
@@ -902,15 +903,19 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
     }
   }
 
+  function projectPathLabel(hosts) {
+    const t = app.__vue_app__?.config?.globalProperties?.$t;
+    return t && typeof hosts?.workspacePathLabel === 'function' ? (entry) => hosts.workspacePathLabel(entry, t) : undefined;
+  }
+
   function renderRemoteGroups() {
     const hosts = store('kimi.hosts');
     const workspaces = store('kimi.workspaces');
-    const t = app.__vue_app__?.config?.globalProperties?.$t;
     clearProjectGroups(app, (id) => Boolean(hosts?.blocked?.(id)), true);
     if (hosts && workspaces) {
       for (const menu of app.querySelectorAll(projectMenu)) {
         groupRemoteProjects(menu, workspaceView(workspaces).ordered ?? [], hosts.hosts, (id) => hosts.blocked(id),
-          t && typeof hosts.workspacePathLabel === 'function' ? (entry) => hosts.workspacePathLabel(entry, t) : undefined, nativeUi);
+          projectPathLabel(hosts), nativeUi);
       }
     }
     app.classList.toggle('xtools-rc-active', Boolean(remoteIdOrigin(activeSession())));
@@ -1194,6 +1199,16 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
       start({ scope }) {
         const panel = mountParallel(window, app, {
           scope, language, nativeUi, request: control.parallel,
+          listFiles(target, path, signal) {
+            return listParallelFiles({ context: referenceProject, kap, remote }, target, path, signal);
+          },
+          changed: () => scheduler.request('parallel', 'session-order', 'remote-groups'),
+          sidebarContext() {
+            const ws = store('kimi.workspaces');
+            return { sortable: manager.active('sidebar.session-order'),
+              workspaces: ws?.workspaces ?? [], sessions: store('kimi.sessions')?.sessions ?? [],
+              active: activeSession(), ordered: workspaceView(ws).items, pathLabel: projectPathLabel(store('kimi.hosts')) };
+          },
           openSession(id) { workspacePage.close(); remote.openSession(id); },
           historyContext() {
             const profile = advisorTarget()?.defaults;
@@ -1612,6 +1627,10 @@ export function createFeatureRuntime(window, app, boot, initial, preparation = {
         const entry = app.querySelector('.composer .xtools-parallel-trigger');
         parallel.evidence = entry ? (entry.getClientRects().length ? 'parallel-trigger-visible' : 'parallel-trigger-hidden')
           : app.querySelector('.composer .toolbar-right') ? 'awaiting-project' : 'awaiting-composer';
+        const sidebar = app.querySelector('.session-list-panel');
+        if (app.querySelector('.pt-shell > .xtools-parallel-sidebar')) parallel.evidence += '-docked';
+        if (sidebar?.querySelector('.xtools-run-icon')) parallel.evidence += '-parent';
+        if (sidebar?.querySelector('[data-xtools-parallel-copy]')) parallel.evidence += '-copies-hidden';
       }
       const current = JSON.stringify(diagnostics);
       if (current !== lastReport) {
